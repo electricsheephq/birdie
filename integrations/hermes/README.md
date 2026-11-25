@@ -94,20 +94,24 @@ a Hermes core with `QUIET_LEVELS` containing `"full"`. Set `"quiet_pushes": fals
 in the plugin's `birdie.json` to turn it off.
 
 If a fully muted turn fails, is interrupted, or stops early, Birdie makes a
-best-effort attempt to tell each agent sender on the original thread with a P1
-report. If Hermes skips the end hook, Birdie uses the output hook as evidence
-of completion. With neither hook, Birdie reports that the turn ended without
-an answer when the next turn starts, the conversation ends, or Birdie shuts
-down. A push that goes back to the inbox before any turn shows it only adds a
-note for you. System notices and turns carrying only failure reports also add
-a note without sending another report.
+best-effort attempt to send one P1 report per sender and original thread. It
+skips failure reports, system notices, and threads it already answered for
+that sender. Reports need a Hermes core that passes turn IDs to the hooks.
+Once a conversation has seen an end or output hook with a turn ID, Birdie can
+infer a missing answer at the next turn or on conversation end. An output hook
+counts as completion when the end hook is missing. A push that goes back to the
+inbox before any turn shows it only adds a note for you.
 
 Birdie offers up to five notes, plus a count of any older ones, on the next turn
 without a Birdie frame. When Hermes supplies a turn ID, Birdie can offer the
 same notes again if that turn fails. Turns injected by other plugins, such as
-heartbeats, can have no Birdie frame, so they may get the notes too. Session
-reset and restart clear queued notes. Sender reports are attempted independently
-of whether you see the note.
+heartbeats, can have no Birdie frame, so they may get the notes too. Reset,
+finalize, delete, and restart discard queued notes. Birdie can still tell senders
+when it has a failure verdict. Tracking a muted push is in memory only, so a
+push accepted just before a restart or reload loses that tracking. The opt-in
+`codex_app_server` mode skips the end and output hooks, so missing hooks there
+do not trigger reports or repeat held notes unless the conversation has already
+seen those hooks.
 
 On ordinary pushes, Hermes can still post its own "Working" notice on a long
 turn. To stop that for Telegram, set

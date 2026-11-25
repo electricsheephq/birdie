@@ -831,11 +831,11 @@ class PluginTest(PluginCase):
     def quiet_report_posts(self, network):
         return [call for call in network.bus.call.call_args_list if call.args[:2] == ("POST", "/v1/messages")]
 
-    def start_quiet_push(self, ctx, network, conversation, *messages, turn_id="push"):
+    def start_quiet_push(self, ctx, network, conversation, *messages, turn_id="push", session_id="quiet-test"):
         network.deliver(conversation, *messages)
         _, text, quiet = ctx.injected[-1]
         self.assertEqual(quiet, "full")
-        self.quiet_report_turn(ctx, turn_id, text)
+        self.quiet_report_turn(ctx, turn_id, text, session_id=session_id)
 
     def assert_quiet_report(self, call, conversation, message, ending):
         method, path, body = call.args
@@ -884,8 +884,23 @@ class PluginTest(PluginCase):
         self.assertEqual(self.quiet_report_posts(network), [])
         self.assertIsNone(self.quiet_report_turn(ctx, "owner", "hello"))
 
+    def test_turns_without_end_hooks_do_not_infer_a_failure_or_repeat_held_notes(self):
+        ctx, network, conversation = self.quiet_report_target()
+        self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
+        ctx.session_key = lambda: "telegram:another-chat"
+        self.quiet_report_turn(ctx, "elsewhere", "hello", session_id="another-chat")
+        self.end_quiet_report_turn(ctx, "elsewhere", session_id="another-chat", completed=True)
+        ctx.session_key = lambda: "telegram:quiet-test"
+        self.assertIsNone(self.quiet_report_turn(ctx, "owner", "hello"))
+        self.assertEqual(self.quiet_report_posts(network), [])
+        with conversation.lock:
+            conversation.queue_quiet_note("Earlier quiet mail went back to the inbox.")
+        self.assertIn("went back to the inbox", self.quiet_report_turn(ctx, "owner-two", "hello")["context"])
+        self.assertIsNone(self.quiet_report_turn(ctx, "owner-three", "hello"))
+
     def test_the_next_turn_reports_a_quiet_push_that_never_reached_an_end_hook(self):
         ctx, network, conversation = self.quiet_report_target()
+        ctx.hooks["post_llm_call"](session_id="quiet-test", turn_id="initial")
         message = self.quiet_push_message()
         self.start_quiet_push(ctx, network, conversation, message)
         ctx.session_key = lambda: "telegram:another-chat"
@@ -899,6 +914,15 @@ class PluginTest(PluginCase):
                       note["context"])
         self.end_quiet_report_turn(ctx, "owner", completed=True)
         self.assertIsNone(self.quiet_report_turn(ctx, "next", "thanks"))
+        self.assertEqual(len(self.quiet_report_posts(network)), 1)
+
+    def test_a_keep_warm_boundary_reports_the_preceding_quiet_turn_and_leaves_its_note(self):
+        ctx, network, conversation = self.quiet_report_target()
+        self.end_quiet_report_turn(ctx, "initial", completed=True)
+        self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
+        self.assertIsNone(self.quiet_report_turn(ctx, "keep-warm", self.KEEP_WARM))
+        self.assertEqual(len(self.quiet_report_posts(network)), 1)
+        self.assertIn("ended without an answer", self.quiet_report_turn(ctx, "owner", "hello")["context"])
         self.assertEqual(len(self.quiet_report_posts(network)), 1)
 
     def test_a_post_hook_without_an_end_hook_counts_as_success_at_the_next_turn(self):
@@ -931,25 +955,72 @@ class PluginTest(PluginCase):
         report, = self.quiet_report_posts(network)
         self.assert_quiet_report(report, conversation, message, "ended (failed: provider_error) before it answered")
 
+    def test_a_pre_llm_veto_reports_blocked_and_preserves_notes_held_by_an_owner_turn(self):
+        ctx, network, conversation = self.quiet_report_target()
+        message = self.quiet_push_message()
+        self.start_quiet_push(ctx, network, conversation, message)
+        veto = {"completed": True, "turn_exit_reason": "blocked_by_plugin_pre_llm_call"}
+        self.end_quiet_report_turn(ctx, **veto)
+        report, = self.quiet_report_posts(network)
+        self.assert_quiet_report(report, conversation, message,
+                                 "ended (blocked: blocked_by_plugin_pre_llm_call) before it answered")
+        note = self.quiet_report_turn(ctx, "owner", "hello")
+        self.assertIn("A quiet Birdie turn blocked", note["context"])
+        self.end_quiet_report_turn(ctx, "owner", **veto)
+        self.assertEqual(self.quiet_report_turn(ctx, "next-owner", "hello"), note)
+
     def test_conversation_lifecycle_hooks_report_an_unended_quiet_push_once(self):
-        for event, reason in (("on_session_finalize", ""), ("on_session_finalize", "shutdown"),
-                              ("on_session_reset", ""), ("on_session_delete", ""), ("unload", "")):
-            with self.subTest(event=event, reason=reason):
+        for event in ("on_session_finalize", "on_session_reset", "on_session_delete"):
+            with self.subTest(event=event):
                 ctx, network, conversation = self.quiet_report_target()
+                self.end_quiet_report_turn(ctx, "initial", completed=True)
                 message = self.quiet_push_message()
                 self.start_quiet_push(ctx, network, conversation, message)
-                if event == "unload":
-                    self.with_quiet_report_workers(ctx.unload)
-                elif event == "on_session_reset":
+                if event == "on_session_reset":
                     self.with_quiet_report_workers(ctx.hooks[event], old_session_id="quiet-test", session_id="new")
                 elif event == "on_session_delete":
                     self.with_quiet_report_workers(ctx.hooks[event], deleted_ids=["quiet-test"])
                 else:
-                    self.with_quiet_report_workers(ctx.hooks[event], session_id="quiet-test", reason=reason)
+                    self.with_quiet_report_workers(ctx.hooks[event], session_id="quiet-test")
                 report, = self.quiet_report_posts(network)
                 self.assert_quiet_report(report, conversation, message, "ended without an answer")
                 self.with_quiet_report_workers(ctx.unload)
                 self.assertEqual(self.quiet_report_posts(network), [report])
+
+    def test_restart_and_unload_drop_an_unended_quiet_turn_without_reporting_it(self):
+        for restarting in (False, True):
+            with self.subTest(restarting=restarting):
+                ctx, network, conversation = self.quiet_report_target()
+                self.end_quiet_report_turn(ctx, "initial", completed=True)
+                self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
+                if restarting:
+                    with conversation.lock:
+                        conversation.queue_quiet_note("Earlier quiet mail went back to the inbox.")
+                    self.with_quiet_report_workers(ctx.hooks["on_session_finalize"], session_id="quiet-test",
+                                                   reason="shutdown")
+                    self.assertFalse(conversation.quiet_notes)
+                else:
+                    self.with_quiet_report_workers(ctx.unload)
+                self.assertNotIn("push", network.quiet_turns)
+                self.assertEqual(self.quiet_report_posts(network), [])
+
+    def test_eviction_of_an_unfinished_quiet_turn_gives_only_the_owner_one_unknown_note(self):
+        ctx, network, conversation = self.quiet_report_target()
+        self.end_quiet_report_turn(ctx, "initial", completed=True)
+        with mock.patch.object(plugin, "MAX_QUIET_TURNS", 1):
+            self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
+            ctx.session_key = lambda: "telegram:another-chat"
+            self.quiet_report_turn(ctx, "elsewhere", "hello", session_id="another-chat")
+            self.start_quiet_push(ctx, network, network.conversation("another-chat"),
+                                  self.quiet_push_message("another-mail"), turn_id="another-push",
+                                  session_id="another-chat")
+        self.assertNotIn("push", network.quiet_turns)
+        self.assertEqual(self.quiet_report_posts(network), [])
+        ctx.session_key = lambda: "telegram:quiet-test"
+        note = self.quiet_report_turn(ctx, "owner", "hello")
+        self.assertEqual(note["context"], "The outcome of a quiet Birdie turn is unknown.")
+        self.end_quiet_report_turn(ctx, "owner", completed=True)
+        self.assertIsNone(self.quiet_report_turn(ctx, "next-owner", "thanks"))
 
     def test_system_notices_in_a_failed_quiet_turn_only_add_an_owner_note(self):
         ctx, network, conversation = self.quiet_report_target()
@@ -975,6 +1046,19 @@ class PluginTest(PluginCase):
         self.assertEqual(self.quiet_report_posts(network), [report])
         note = self.quiet_report_turn(ctx, "next-owner", "what happened?")
         self.assertIn("The messages were all quiet-turn reports.", note["context"])
+
+    def test_a_mixed_quiet_batch_reports_only_to_the_agent_sender(self):
+        ctx, network, conversation = self.quiet_report_target()
+        message = self.quiet_push_message()
+        incoming = self.quiet_push_message("only-a-report", **{"from": "other-peer"},
+                                           meta={plugin.QUIET_REPORT: "true"})
+        self.start_quiet_push(ctx, network, conversation, incoming, message)
+        self.end_quiet_report_turn(ctx, failed=True)
+        report, = self.quiet_report_posts(network)
+        self.assert_quiet_report(report, conversation, message, "ended (failed: unknown) before it answered")
+        note = self.quiet_report_turn(ctx, "owner", "hello")["context"]
+        self.assertIn('"only-a-report"', note)
+        self.assertTrue(note.endswith("Birdie is telling peer."))
 
     def test_an_unsuccessful_owner_turn_offers_its_notes_again_until_success(self):
         ctx, network, conversation = self.quiet_report_target()
@@ -1038,20 +1122,45 @@ class PluginTest(PluginCase):
         self.end_quiet_report_turn(ctx, completed=True)
         self.assertIsNone(self.quiet_report_turn(ctx, "owner", "hello"))
 
-    def test_a_failed_quiet_batch_reports_each_message_and_names_the_sender_once(self):
+    def test_a_failed_quiet_batch_reports_once_per_sender_and_thread(self):
         ctx, network, conversation = self.quiet_report_target()
-        first, second = self.quiet_push_message("first"), self.quiet_push_message("second")
+        first = self.quiet_push_message("first")
+        second = self.quiet_push_message("second", thread_id=first["thread_id"])
         network.deliver(conversation, first, second)
         self.quiet_report_turn(ctx, "push", ctx.injected[0][1] + "\n" + plugin.push_frame(first))
         self.end_quiet_report_turn(ctx, failed=True, turn_exit_reason="provider_error")
-        reports = self.quiet_report_posts(network)
-        self.assertEqual(len(reports), 2)
-        for call, message in zip(reports, (first, second)):
-            self.assert_quiet_report(call, conversation, message, "ended (failed: provider_error) before it answered")
+        report, = self.quiet_report_posts(network)
+        self.assert_quiet_report(report, conversation, first, "ended (failed: provider_error) before it answered")
         note = self.quiet_report_turn(ctx, "owner", "hello")["context"]
         self.assertIn('messages from peer about "first", "second".', note)
         self.assertEqual(note.count("peer"), 1)
         self.assertEqual(note.count("A quiet Birdie turn"), 1)
+
+    def test_a_quiet_turn_reports_only_to_senders_it_has_not_answered_since_binding(self):
+        for reply in (False, True):
+            with self.subTest(reply=reply):
+                ctx, network, conversation = self.quiet_report_target()
+                answered = self.quiet_push_message("answered")
+                earlier = self.quiet_push_message("earlier")
+                other = self.quiet_push_message("other", **{"from": "other-peer", "thread_id": answered["thread_id"]})
+                for message in (earlier, answered):
+                    if message is answered:
+                        self.start_quiet_push(ctx, network, conversation, answered, earlier, other)
+                    thread_arg = ({"in_reply_to": message["id"]} if reply else
+                                  {"to": message["from"], "thread_id": message["thread_id"]})
+                    receipt = {"id": "sent", "to": message["from"], "thread_id": message["thread_id"]}
+                    with mock.patch.object(network.bus.call, "return_value", receipt):
+                        result = self.call(ctx, "birdie_send_message", {"content": "Answer", **thread_arg},
+                                           session="quiet-test")
+                    self.assertEqual(json.loads(result)["message_id"], "sent")
+                network.bus.call.reset_mock()
+                self.end_quiet_report_turn(ctx, failed=True)
+                reports = self.quiet_report_posts(network)
+                self.assertEqual(len(reports), 2)
+                for report, message in zip(reports, (earlier, other)):
+                    self.assert_quiet_report(report, conversation, message, "ended (failed: unknown) before it answered")
+                note = self.quiet_report_turn(ctx, "owner", "hello")["context"]
+                self.assertIn('"answered"', note)
 
     def test_pushes_and_keep_warm_turns_leave_quiet_notes_for_the_owner_turn(self):
         ctx, network, conversation = self.quiet_report_target()
