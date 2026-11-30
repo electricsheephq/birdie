@@ -336,6 +336,74 @@ class TriageTest(unittest.TestCase):
                     self.assertIn(note, text)
 
 
+class OwnerTurnTest(unittest.TestCase):
+    def setUp(self):
+        self.network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
+        self.clock = 1_800_000_000
+        self.claims = []
+        for patch in (mock.patch.object(self.network, "start_threads"),
+                      mock.patch.object(self.network, "can_wake", return_value=True),
+                      mock.patch.object(self.network.bus, "call", side_effect=self.call),
+                      mock.patch.object(plugin.time, "time", side_effect=lambda: self.clock),
+                      mock.patch.object(plugin.time, "monotonic", side_effect=lambda: self.clock)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def call(self, method, path, *args, **kwargs):
+        if path.startswith("/v1/inbox?"):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+            self.assertEqual(query.get("at"), ["turn"])
+            self.claims.append(int(query["owner_at"][0]) if "owner_at" in query else None)
+            self.polling.closed.set()
+        return {}
+
+    def poll(self, session_id="s1"):
+        self.polling = self.network.conversation(session_id, create=False)
+        self.network.deliver_loop(self.polling)
+        self.polling.closed.clear()
+        return self.claims[-1]
+
+    def before(self, turn_id, session_id="s1", **kwargs):
+        self.network.before_turn(session_id=session_id, platform="cli", turn_id=turn_id, **kwargs)
+
+    def test_a_turn_without_an_end_hook_stops_refreshing_owner_activity_after_fifty_minutes(self):
+        self.before("old", user_message="hello")
+        self.clock += 50 * 60
+        last_activity = self.clock * 1000
+        self.assertEqual(self.poll(), last_activity)
+        self.clock += 1
+        self.assertEqual(self.poll(), last_activity)
+
+    def test_a_new_turn_replaces_a_turn_whose_end_hook_was_missed(self):
+        self.before("old", user_message="hello")
+        self.clock += 10
+        self.before("new", user_message="hello again")
+        self.clock += 10
+        self.assertEqual(self.poll(), self.clock * 1000)
+        self.network.after_turn(session_id="s1", turn_id="new")
+        ended_at = self.clock * 1000
+        self.clock += 10
+        self.network.after_turn(session_id="s1", turn_id="old")
+        self.assertEqual(self.poll(), ended_at)
+
+    def test_stopping_clears_all_running_owner_turns(self):
+        self.before("first", user_message="hello")
+        self.before("second", session_id="s2", user_message="hello")
+        self.network.stop(session_key="route")
+        self.assertIsNone(self.poll("s1"))
+        self.assertIsNone(self.poll("s2"))
+
+    def test_turns_without_visible_text_never_signal_owner_activity(self):
+        self.before("unavailable")
+        self.assertIsNone(self.poll())
+        self.network.sees_turn_text = True
+        for kwargs in ({}, {"user_message": None}, {"user_message": ""},
+                       {"user_message": [{"type": "image"}, {"type": "image"}]}):
+            with self.subTest(kwargs=kwargs):
+                self.before("missing", **kwargs)
+                self.assertIsNone(self.poll())
+
+
 class PluginTest(PluginCase):
     KEEP_WARM = ("⟦pulse o:wake/occurrence a:1⟧ [HeartBeat 2.0 · keep-warm wake]"
                  "\nThis turn only keeps the prompt cache warm. Do no work and call no tools. Reply with exactly: [SILENT]")

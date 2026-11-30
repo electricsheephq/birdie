@@ -45,6 +45,7 @@ MAX_REPLY_SECONDS = 400
 RETRY_SECONDS = 5
 TURN_RETRY_SECONDS = 60 * 60
 QUIET_SECONDS = 5 * 60
+MAX_OWNER_TURN_SECONDS = 50 * 60  # matches the bus's MaxDigest
 TAG = "birdie-message"
 CLARIFY = "(question / not a steer)"  # starts a reply that asks before acting
 STATUS_SECONDS = 2  # how long wait_for_reply's extra read of the thread's status may take
@@ -451,8 +452,8 @@ class Conversation:
         self.lock = threading.Lock()
         self.quiet_until = 0.0
         self.quiet_owner = ("", "")  # Hermes session and turn that requested quiet
-        self.owner_turns = set()  # (Hermes session id, turn id)
-        self.owner_at = None  # Unix ms at the end of the last owner turn
+        self.owner_turns = {}  # Hermes session id -> (turn id, monotonic start)
+        self.owner_at = None  # Unix ms of the last owner activity
         self.waiting = {}  # thread id -> queue, for a wait_for_reply in progress
         self.shown = {}  # thread id -> messages already put in this conversation
         # Ids of the messages put in this conversation most recently, so one that
@@ -577,9 +578,12 @@ class Network:
 
     def stop(self, session_key="", **_):
         """Hermes says when the user stops a gateway, TUI or Desktop turn. The plain CLI has no such signal."""
-        if session_key:
-            with self.lock:
+        with self.lock:
+            if session_key:
                 self.stopped.add(session_key)
+            for conversation in self.conversations.values():
+                with conversation.lock:
+                    conversation.owner_turns.clear()
 
     def interrupted(self, conversation):
         if hermes_gave_up():
@@ -887,16 +891,19 @@ class Network:
                                              create=not keep_warm, text=text)
             if "user_message" in kwargs:
                 self.sees_turn_text = True
+            if conversation is not None:
+                with conversation.lock:
+                    conversation.owner_turns.pop(session_id, None)
+                    if not keep_warm:
+                        conversation.quiet_until = 0.0  # a real turn can follow a missing post_llm_call
+                        # Other plugins' injected turns also look like owner turns. A wrong guess
+                        # only delays a digest, and the bus stops applying this delay at 50 minutes.
+                        if self.sees_turn_text and text.strip() and not shown_ids(text):
+                            conversation.owner_turns[session_id] = (kwargs.get("turn_id", ""), time.monotonic())
             if keep_warm:
                 if conversation is not None:
                     self.quiet_turn(conversation, session_id, kwargs.get("turn_id", ""), text)
                 return None
-            with conversation.lock:
-                conversation.quiet_until = 0.0  # a real turn can follow a missing post_llm_call
-                # Other plugins' injected turns also look like owner turns. A wrong guess
-                # only delays a digest, and the bus stops applying this delay at 50 minutes.
-                if not shown_ids(text):
-                    conversation.owner_turns.add((session_id, kwargs.get("turn_id", "")))
             if "user_message" in kwargs:
                 self.confirm_shown(conversation, text)
             lines = []
@@ -945,9 +952,9 @@ class Network:
                 owner, turn = conversation.quiet_owner
                 if owner == session_id and (not turn_id or not turn or turn == turn_id):
                     conversation.quiet_until = 0.0
-                owner_turn = (session_id, turn_id)
-                if owner_turn in conversation.owner_turns:
-                    conversation.owner_turns.remove(owner_turn)
+                running = conversation.owner_turns.get(session_id)
+                if running is not None and running[0] == turn_id:
+                    del conversation.owner_turns[session_id]
                     conversation.owner_at = int(time.time() * 1000)
 
     def compacted(self, session_id="", old_session_id="", **_):
@@ -1107,11 +1114,20 @@ class Network:
                         conversation.poller = None
                     return
                 quiet = conversation.quiet()
-                owner_at = int(time.time() * 1000) if conversation.owner_turns else conversation.owner_at
+                stamp = time.monotonic()
+                at = "turn" if stamp >= self.turn_retry_at else None
+                if conversation.owner_turns:
+                    conversation.owner_turns = {
+                        session: turn for session, turn in conversation.owner_turns.items()
+                        if stamp - turn[1] <= MAX_OWNER_TURN_SECONDS
+                    }
+                    if at and not quiet and conversation.owner_turns:
+                        # Keep the last activity when a turn times out so a due digest can use the warm cache.
+                        conversation.owner_at = int(time.time() * 1000)
+                owner_at = conversation.owner_at
             if quiet:
                 conversation.closed.wait(WAIT_STEP_SECONDS)
                 continue
-            at = "turn" if time.monotonic() >= self.turn_retry_at else None
             try:
                 messages = self.bus.inbox(conversation.id, wait=POLL_SECONDS, push=True, at=at,
                                           digest=self.digest_seconds, triage=at == "turn", owner_at=owner_at)

@@ -1223,10 +1223,10 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			case "p1":
 				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost
 			case "p3":
-				if position.triage {
-					return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes, or up to 50 if its owner is mid-conversation", position.digest.Minutes()), "held"
-				}
 				if target.ActiveAt.UnixMilli() >= now.Add(-(CacheIdle - position.digest)).UnixMilli() {
+					if position.triage {
+						return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes, or up to 50 if its owner is mid-conversation", position.digest.Minutes()), "held"
+					}
 					return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes", position.digest.Minutes()), "held"
 				}
 				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise with its next turn (at most 12 hours)", position.digest.Minutes()), "held"

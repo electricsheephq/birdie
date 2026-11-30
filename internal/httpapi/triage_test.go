@@ -180,6 +180,34 @@ func TestATriageDigestWaitsForAPauseUntilTheOldestUpdateIsFiftyMinutesOld(t *tes
 	}
 }
 
+func TestALongOwnerTurnKeepsADueTriageDigestWarmUntilItReleases(t *testing.T) {
+	for _, ownerStillRunning := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owner still running=%t", ownerStillRunning), func(t *testing.T) {
+			f := newTriageInbox(t)
+			f.setting("triage", "on")
+			start := f.now
+			f.now = start.Add(5 * time.Minute)
+			f.add("update", "t", "alice", "p3", "status", "running", "")
+			poll := func(minute int, ownerAt time.Time, want ...string) {
+				f.now = start.Add(time.Duration(minute) * time.Minute)
+				if err := f.b.ReportSession(context.Background(), "bob", "desk", bus.SessionInput{
+					Name: "work", Tier: bus.TierPush, ActiveAt: start,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				f.claim(quietTurnClaim+fmt.Sprintf("&owner_at=%d", ownerAt.UnixMilli()), want...)
+			}
+			poll(45, start.Add(45*time.Minute))
+			poll(49, start.Add(49*time.Minute))
+			ownerAt := start.Add(49 * time.Minute)
+			if ownerStillRunning {
+				ownerAt = start.Add(55 * time.Minute)
+			}
+			poll(55, ownerAt, "update")
+		})
+	}
+}
+
 func TestReadyMailCarriesATriageDigestDuringAnOwnerTurn(t *testing.T) {
 	f := newTriageInbox(t)
 	f.setting("triage", "on")
@@ -194,23 +222,33 @@ func TestReadyMailCarriesATriageDigestDuringAnOwnerTurn(t *testing.T) {
 }
 
 func TestTheTriageTurnSenderNoteAccountsForOwnerActivity(t *testing.T) {
-	f := newTriageInbox(t)
-	f.setting("triage", "on")
-	created := f.now
-	f.now = created.Add(40 * time.Minute)
-	f.markWarm()
-	ownerAt := f.now.UnixMilli()
-	f.claim(quietTurnClaim + fmt.Sprintf("&owner_at=%d", ownerAt))
-	f.now = created
-	f.add("update", "t", "alice", "p3", "status", "running", "")
-	f.now = created.Add(40 * time.Minute)
-	m, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "another update", Priority: "p3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "held: goes in its next digest, within about 40 minutes, or up to 50 if its owner is mid-conversation"
-	if m.Note != want || m.Cost != "held" {
-		t.Fatalf("note = %q, cost = %q, want %q and held", m.Note, m.Cost, want)
+	for _, tc := range []struct {
+		name string
+		idle time.Duration
+		want string
+	}{
+		{"warm", 0, "held: goes in its next digest, within about 40 minutes, or up to 50 if its owner is mid-conversation"},
+		{"cold", bus.CacheIdle + time.Minute, "held: goes in its next digest (one every 40 minutes) while it is active, otherwise with its next turn (at most 12 hours)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTriageInbox(t)
+			f.setting("triage", "on")
+			active := f.now
+			f.now = f.now.Add(tc.idle)
+			if err := f.b.ReportSession(context.Background(), "bob", "desk", bus.SessionInput{
+				Name: "work", Tier: bus.TierPush, ActiveAt: active,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.claim(quietTurnClaim)
+			m, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "an update", Priority: "p3"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Note != tc.want || m.Cost != "held" {
+				t.Fatalf("note = %q, cost = %q, want %q and held", m.Note, m.Cost, tc.want)
+			}
+		})
 	}
 }
 

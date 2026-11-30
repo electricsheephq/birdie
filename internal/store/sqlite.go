@@ -462,7 +462,8 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 			return "", false, err
 		}
 		ownerAge := now.Sub(f.OwnerAt)
-		if !warm || (f.Triage && !f.OwnerAt.IsZero() && ownerAge >= 0 && ownerAge < bus.QuietGap &&
+		ownerWarm := f.Triage && !f.OwnerAt.IsZero() && ownerAge >= 0 && ownerAge <= bus.CacheIdle
+		if (!warm && !ownerWarm) || (ownerWarm && ownerAge < bus.QuietGap &&
 			oldestP3.Int64 > now.Add(-bus.MaxDigest).UnixMilli()) {
 			return holdP3, false, nil
 		}
