@@ -169,6 +169,12 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 		f.add("new", "t", "alice", "p3", "status", "running", "")
 		f.add("failure", "t", "alice", "p3", "status", "failing", "")
 		want := []string{"old", "new", "failure"}
+		// Eleven fyi would get the fyi footer and a "+N more" cap if triage leaked.
+		for i := range 11 {
+			id := fmt.Sprintf("fyi-%02d", i)
+			f.add(id, "t", "alice", "p3", "fyi", "", "")
+			want = append(want, id)
+		}
 		out := observation{claims: []string{initial}, note: note.Note}
 		if digest == 0 {
 			f.add("ready", "t", "alice", "p1", "", "", "")
