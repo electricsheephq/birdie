@@ -566,17 +566,20 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		cols = strings.Replace(msgCols, "m.content", digestContent, 1)
 	}
 	// Sizes first, so only what fits in one batch is read.
-	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+` FROM messages m WHERE`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+`, (m.status != 'queued' OR m.taken_by != '')
+		FROM messages m WHERE`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, 0, err
 	}
 	var ids []any
 	pointers := make(map[string]int)
+	reclaimed := make(map[string]bool)
 	total, digest := 0, 0
 	for rows.Next() {
 		var id string
 		var priority, size int
-		if err := rows.Scan(&id, &priority, &size); err != nil {
+		var wasClaimed bool
+		if err := rows.Scan(&id, &priority, &size, &wasClaimed); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -595,6 +598,9 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			break
 		}
 		ids, total = append(ids, id), total+size
+		if positioned && f.Triage && wasClaimed {
+			reclaimed[id] = true
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil || len(ids) == 0 {
@@ -609,12 +615,8 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		return nil, 0, err
 	}
 	var delivered any
-	reclaimed := make(map[string]bool)
 	for i := range msgs {
 		m := &msgs[i]
-		if positioned && f.Triage && m.Status != bus.StatusQueued {
-			reclaimed[m.ID] = true
-		}
 		m.ContentBytes = pointers[m.ID]
 		m.Status = bus.StatusClaimed
 		if f.LeaseUntil.IsZero() {

@@ -123,6 +123,37 @@ func TestSessionTriageResolvesNamedSessionsAndInheritsTheAgentSetting(t *testing
 	}
 }
 
+func TestSessionSettingNamesTheCommandForAnUnnamedSession(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bus.db")
+	t.Setenv("BIRDIE_DB", path)
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateAgent(ctx, bus.Agent{Name: "claude", Delivery: bus.DeliveryPull}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bus.New(st, nil).ReportSession(ctx, "claude", "a1b2", bus.SessionInput{Tier: bus.TierPush}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command, value, setting string
+	}{
+		{"triage", "on", "triage"},
+		{"unranked", "p1", "unranked mail"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			_, err := runTriageSession(t, tc.command, "claude/a1b2", tc.value)
+			want := "session claude/a1b2 has no name; set " + tc.setting + " for claude instead"
+			if err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestSessionUsageIncludesTriage(t *testing.T) {
 	t.Setenv("BIRDIE_DB", filepath.Join(t.TempDir(), "bus.db"))
 	if err := session(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "triage AGENT[/NAME] [on|off|inherit]") {

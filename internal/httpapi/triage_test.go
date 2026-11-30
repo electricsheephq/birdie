@@ -197,6 +197,20 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 	} {
 		t.Run(leg.name, func(t *testing.T) {
 			want := run(t, "", leg.position, leg.digest)
+			for _, body := range want.claims {
+				for _, key := range []string{"trail", "folded", "more", "digest"} {
+					if strings.Contains(body, fmt.Sprintf("%q:", key)) {
+						t.Errorf("legacy claim contains %q: %s", key, body)
+					}
+				}
+			}
+			for _, text := range want.text {
+				for _, marker := range []string{"Digest:", "Status trail", "more on this thread", "For information:"} {
+					if strings.Contains(text, marker) {
+						t.Errorf("legacy PushText contains %q: %s", marker, text)
+					}
+				}
+			}
 			capable := leg.position + "&triage=1"
 			for _, tc := range [][2]string{{"", capable}, {"off", capable}, {"on", leg.position}} {
 				if got := run(t, tc[0], tc[1], leg.digest); !reflect.DeepEqual(got, want) {
@@ -441,6 +455,63 @@ func TestTriageDoesNotCapFYIsIntoAReclaimedReadyRow(t *testing.T) {
 		if row := f.row(id); row.status != bus.StatusClaimed {
 			t.Errorf("%s followed the ready row's ack: %+v", id, row)
 		}
+	}
+}
+
+func TestTriageDoesNotCapFYIsIntoAReturnedReadyRow(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	f.add("ready", "t", "alice", "p1", "", "", "")
+	f.now = f.now.Add(bus.Coalesce)
+	first, _ := f.claim(positionedTriage, "ready")
+
+	f.now = f.now.Add(601 * time.Second)
+	f.request("POST", fmt.Sprintf("/v1/messages/ready/nack?lease_until=%d", first[0].LeaseUntil), 204)
+	if row := f.row("ready"); row.status != bus.StatusQueued || row.takenBy != "desk" {
+		t.Fatalf("ready after nack: %+v", row)
+	}
+	want := []string{"ready"}
+	for i := range 13 {
+		id := fmt.Sprintf("fyi-%02d", i)
+		f.add(id, "t", "alice", "p3", "fyi", "", "")
+		want = append(want, id)
+	}
+	f.now = f.now.Add(bus.Coalesce)
+	msgs, _ := f.claim(positionedTriage, want...)
+	if msgs[0].More != 0 {
+		t.Errorf("returned ready row more = %d, want 0", msgs[0].More)
+	}
+	f.request("POST", "/v1/messages/ready/ack", 204)
+	if row := f.row("ready"); row.status != bus.StatusDelivered {
+		t.Errorf("ready after ack: %+v", row)
+	}
+	for _, id := range want[1:] {
+		if row := f.row(id); row.status != bus.StatusClaimed {
+			t.Errorf("%s followed the ready row's ack: %+v", id, row)
+		}
+	}
+}
+
+func TestTriageDoesNotFoldIntoTheNewestStatusWhenItWasReturned(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	f.add("older", "t", "alice", "p3", "status", "running", "")
+	f.add("newest", "t", "alice", "p3", "status", "running", "")
+	f.now = f.now.Add(bus.DigestEvery)
+	first, _ := f.claim(positionedTriage, "newest")
+	f.now = f.now.Add(bus.DigestEvery)
+	f.request("POST", fmt.Sprintf("/v1/messages/newest/nack?lease_until=%d", first[0].LeaseUntil), 204)
+
+	msgs, _ := f.claim(positionedTriage, "older", "newest")
+	if m := msgs[1]; m.Folded != 0 || m.Trail != "" {
+		t.Errorf("returned status: folded=%d, trail=%q", m.Folded, m.Trail)
+	}
+	f.request("POST", "/v1/messages/newest/ack", 204)
+	if row := f.row("newest"); row.status != bus.StatusDelivered {
+		t.Errorf("newest after ack: %+v", row)
+	}
+	if row := f.row("older"); row.status != bus.StatusClaimed {
+		t.Errorf("older followed the newest row's ack: %+v", row)
 	}
 }
 

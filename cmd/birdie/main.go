@@ -381,6 +381,9 @@ func sessionTriage(ctx context.Context, b *bus.Bus, st *store.SQLite, args []str
 		}
 		name, sessions, err := b.UnrankedTarget(ctx, a, addr)
 		if err != nil {
+			if prefix, ok := strings.CutSuffix(err.Error(), "set unranked mail for "+addr.Agent+" instead"); ok {
+				return fmt.Errorf("%sset triage for %s instead", prefix, addr.Agent)
+			}
 			return err
 		}
 		addr.Session, addr.ID, covers = name, "", sessions
