@@ -428,6 +428,17 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`.
 
+### Weekly inbox report
+
+`birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]`
+
+The report reads message metadata for the past seven days by default. Use UTC
+dates (`YYYY-MM-DD`) or RFC3339 timestamps to set an inclusive start and exclusive
+end. It writes Markdown to stdout by default and can also export JSON.
+No-action shares use all delivered or replied rows whose 24-hour window has ended (the "eligible" count). Rows still inside their 24 hours are shown as "within 24 h", and a group with none eligible shows no share.
+A reply can set `delivered_at` before any delivery. Holding times and wakes include these rows.
+A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm` files, which the daemon reuses.
+
 ## Troubleshooting
 
 | Problem | Check |

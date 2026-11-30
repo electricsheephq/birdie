@@ -36,6 +36,7 @@ Usage:
   birdie serve [--addr 127.0.0.1:7777] [--db PATH] [--public-url URL] [--loop-limit 12]
   birdie onboard [--db PATH] [--url URL]
   birdie status [--db PATH] [--url URL]
+  birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]
   birdie ui [--no-open] [--db PATH] [--url URL]
   birdie doctor [--db PATH] [--url URL]
   birdie setup claude|codex|grok|hermes|--all [--as NAME] [--remove] [--dry-run] [--wake]
@@ -85,6 +86,8 @@ func main() {
 		err = onboard(ctx, args)
 	case "status":
 		err = statusCmd(ctx, args)
+	case "report":
+		err = reportCmd(ctx, args, os.Stdout, time.Now())
 	case "ui":
 		err = uiCmd(ctx, args)
 	case "thread":
