@@ -82,6 +82,9 @@ func printThread(w io.Writer, agents []bus.Agent, msgs []store.Tracked, full boo
 	for _, m := range msgs {
 		fmt.Fprintf(w, "\n── %s  %s  %s → %s\n", m.ID, m.CreatedAt.Local().Format(time.DateTime), labels.of(m.From, m.FromSession), labels.of(m.To, m.ToSession))
 		fmt.Fprintf(w, "   Status: %s\n", progress(m, kinds[m.To], labels, now))
+		if kind := m.KindLabel(); kind != "" {
+			fmt.Fprintf(w, "   Kind: %s\n", printable(kind, false))
+		}
 		text := printable(strings.TrimSpace(m.Content), true)
 		if !full {
 			var clipped bool

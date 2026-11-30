@@ -197,6 +197,51 @@ class PluginTest(PluginCase):
                  "\nThis turn only keeps the prompt cache warm. Do no work and call no tools. Reply with exactly: [SILENT]")
     KEEP_WARM_TAGGED = KEEP_WARM.replace("a:1⟧", "a:1 n:0123456789abcdef⟧")
 
+    def test_the_send_tool_passes_kind_state_and_awareness_and_names_its_origin(self):
+        ctx, network = self.load()
+        sent = {"id": "m1", "thread_id": "t1", "status": "queued"}
+        args = {"to": "peer", "content": "update", "kind": "status", "state": "failing"}
+        params = ctx.schemas["birdie_send_message"]["parameters"]
+        self.assertIn("kind", params["required"])
+        self.assertNotIn("state", params["required"])
+        self.assertEqual(set(params["properties"]["kind"]["enum"]),
+                         {"decision", "question", "incident", "result", "fyi", "status", "ack"})
+        for session, platform, parent, via in (("main", "cli", "", None),
+                                               ("child", "cli", "main", "delegate"),
+                                               ("job", "cron", "", "background")):
+            with self.subTest(session=session):
+                self.turn(ctx, session=session, platform=platform, parent_session_id=parent)
+                with mock.patch.object(network.bus, "call", return_value=sent) as call:
+                    result = self.call(ctx, "birdie_send_message", args, session=session)
+                self.assertIn('"message_id": "m1"', result)
+                body = call.call_args_list[0].args[2]
+                self.assertEqual(body["kind"], "status")
+                self.assertEqual(body["state"], "failing")
+                self.assertIs(body["kind_aware"], True)
+                self.assertEqual(body.get("meta", {}).get("via"), via)
+                self.assertEqual("from_session" in body, via is None)
+
+    def test_a_kind_frame_keeps_its_fingerprint_and_can_be_confirmed_after_reload(self):
+        self.write_config(True)
+        old_ctx, old = self.load()
+        self.turn(old_ctx, user_message="hello")
+        sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "kind update",
+                                             "kind": "status", "state": "failing", "meta": {"via": "delegate"}})
+        self.assertTrue(wait_until(lambda: old_ctx.injected))
+        turn = old_ctx.injected[0][1]
+        self.assertIn(' kind="status" state="failing">', turn)
+        self.assertIn("Sent via a delegate of peer, not its main session", turn)
+        for hidden in ("kind_source", "kind_warning", "route"):
+            self.assertNotIn(hidden, turn)
+        matched = plugin.SHOWN_FRAME.search(turn)
+        self.assertIsNotNone(matched)
+        self.assertEqual(plugin.frame_fingerprint(matched[0]), plugin.frame_fingerprint(plugin.push_frame(sent)))
+        self.assertEqual(status(sent["id"]), "claimed")
+        old.close()
+        ctx, _ = self.load()
+        self.turn(ctx, user_message=turn)
+        self.assertTrue(wait_until(lambda: status(sent["id"]) == "delivered"))
+
     def test_the_send_tool_shows_when_the_recipient_defaulted_the_priority(self):
         ctx, network = self.load()
         sent = {"id": "m1", "thread_id": "t1", "status": "queued", "priority": "p3", "defaulted": True}

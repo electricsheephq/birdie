@@ -260,6 +260,9 @@ type SendInput struct {
 	ThreadID  string            `json:"thread_id,omitempty"`
 	InReplyTo string            `json:"in_reply_to,omitempty"`
 	Meta      map[string]string `json:"meta,omitempty"`
+	Kind      string            `json:"kind,omitempty"`
+	State     string            `json:"state,omitempty"`
+	KindAware bool              `json:"kind_aware,omitempty"`
 	// FromSession is the sending session, so an answer can come back to it.
 	FromSession string `json:"from_session,omitempty"`
 }
@@ -307,6 +310,7 @@ type Outbound struct {
 }
 
 type Store interface {
+	GetState(ctx context.Context, key string) (string, error)
 	CreateAgent(ctx context.Context, a Agent) error
 	DeleteAgent(ctx context.Context, name string) error
 	GetAgent(ctx context.Context, name string) (Agent, error)

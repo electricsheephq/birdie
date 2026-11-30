@@ -404,7 +404,11 @@ const maxPushBytes = 100 << 10
 func PushText(m bus.Message) string {
 	text := MessageText(m)
 	if m.ContentBytes > 0 || len(text) > maxPushBytes {
-		return fmt.Sprintf("<birdie-message from=%q message_id=%q thread_id=%q>\nThis message is too long to show here (%d bytes). Read it with the birdie get_thread tool, and answer with send_message, in_reply_to %q.\n</birdie-message>", m.From, m.ID, m.ThreadID, max(m.ContentBytes, len(m.Content)), m.ID)
+		pointer := fmt.Sprintf("%s\nThis message is too long to show here (%d bytes). Read it with the birdie get_thread tool, and answer with send_message, in_reply_to %q.", messageHeader(m), max(m.ContentBytes, len(m.Content)), m.ID)
+		if via := m.SentVia(); via != "" {
+			pointer += "\n" + defangMessage.Replace(via)
+		}
+		return pointer + "\n</birdie-message>"
 	}
 	return text
 }

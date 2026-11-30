@@ -421,6 +421,18 @@ or use `immediate` to keep a session's mail unranked even if its agent uses p1 o
 MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
 `list_agents`.
 
+The MCP and Hermes send tools ask for a kind: `decision`, `question`,
+`incident`, `result`, `fyi`, `status` or `ack`. A status can also have a
+state: `ok`, `running`, `blocked`, `failing` or `done`. Older clients can
+start a message with a kind followed by a colon or dash (for example, `FYI: ...`).
+`birdie thread` shows the recorded kind and state.
+
+Delivery still follows the current priority and recipient settings. In shadow
+mode, birdie records where kinds would route the message and adds any kind
+warning to the new send tools' delivery note. Use `birdie kinds show` to read
+the mode, `birdie kinds off` to stop recording, or `birdie kinds shadow` to
+turn recording back on. Shadow is the default.
+
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `POST /v1/messages/{id}/ack|nack`, `GET /v1/threads/{id}`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`.
@@ -435,6 +447,7 @@ that way come back unless confirmed with `ack`.
 The report reads message metadata for the past seven days by default. Use UTC
 dates (`YYYY-MM-DD`) or RFC3339 timestamps to set an inclusive start and exclusive
 end. It writes Markdown to stdout by default and can also export JSON.
+The would-route section counts recorded shadow routes, kind sources and warnings.
 No-action shares use all delivered or replied rows whose 24-hour window has ended (the "eligible" count). Rows still inside their 24 hours are shown as "within 24 h", and a group with none eligible shows no share.
 A reply can set `delivered_at` before any delivery. Holding times and wakes include these rows.
 A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm` files, which the daemon reuses.

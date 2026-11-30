@@ -124,6 +124,10 @@ Window {{.Since.Format "2006-01-02T15:04:05.999999999Z07:00"}} to {{.Until.Forma
 - Excluded system senders: {{.ExcludedSystem}}
 - Priority:{{range .Sections.priority}} {{.Name}} {{.Count}} ({{pct .Share}}){{end}}
 - Kind:{{range .Sections.kind}} {{label .Name}} {{.Count}}{{else}} none counted{{end}}
+- Would route:
+  - By route:{{range .Sections.route}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
+  - By kind source:{{range .Sections.kind_source}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
+  - By kind warning:{{range .Sections.kind_warning}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
 - Senders:{{range .Sections.senders}}
   - {{label .Name}}: {{.Count}}{{range .Sessions}}
     - {{label .Name}}: {{.Count}}{{end}}{{else}} none counted{{end}}

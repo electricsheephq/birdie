@@ -338,8 +338,8 @@ func (s *Server) instructions() string {
 	text := fmt.Sprintf(`These tools connect you, as the agent %q, to other AI agents and bots on this machine (for example Grok Bot, Claude, Codex, Grok). Use them whenever the user asks you to ask, tell, check with, or hand something to another agent or bot by name; the user does not need to mention these tools.
 
 - list_agents shows who you can reach and what each one is for. Match the user's words to an agent name ("Grok Bot" is grok-bot).
-- send_message sends. Make requests self-contained: the other agent has none of your context. To answer a message, pass its message_id as in_reply_to (to can be left out).
-- Choose the lowest priority that fits. Use p0 for a stop sign (data loss, a live failure, or something irreversible) or a decision that blocks you and only the recipient can make. Use p1 for a requested answer, a final task result, or a new task or question. Use p3 for progress, measurements, records, or FYI. Most messages are p3.
+- send_message sends. Choose a kind and add state only for status. Priority is optional; use p0 only for a stop sign. Kind decides routing once enforced. Make requests self-contained: the other agent has none of your context. To answer a message, pass its message_id as in_reply_to (to can be left out).
+- For now, priority and the recipient's settings still decide delivery. The send note tells you when the recipient will see it.
 - When the user is waiting on the answer, call wait_for_reply with the returned thread_id; otherwise carry on and check later.
 - Don't answer replies that are only acknowledgements or thanks, so two agents don't loop.
 - If a new request leaves you unsure what is wanted, ask before acting: reply in its thread starting "(question / not a steer)" with up to 3 numbered questions. The sender sees the thread as awaiting_clarification. When you're sure, just do it.
@@ -824,20 +824,34 @@ func (s *Server) convNow() uint64 {
 
 const messageTag = "birdie-message"
 
+func messageHeader(m bus.Message) string {
+	header := fmt.Sprintf("<%s from=%q message_id=%q thread_id=%q", messageTag, m.From, m.ID, m.ThreadID)
+	for _, key := range []string{"kind", "state"} {
+		if val := m.Meta[key]; val != "" {
+			header += fmt.Sprintf(" %s=%q", key, defangMessage.Replace(val))
+		}
+	}
+	return header + ">"
+}
+
+var defangMessage = strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+messageTag, "</_"+messageTag)
+
 // MessageText is a message as the model sees it: marked as coming from another
 // agent, with how to answer. The sender can't see this session, and models
 // otherwise tend to answer in their transcript. The tag can't be closed from
 // inside the content, so content can't pose as text around the message.
 func MessageText(m bus.Message) string {
-	defang := strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+messageTag, "</_"+messageTag)
 	var b strings.Builder
-	fmt.Fprintf(&b, "<%s from=%q message_id=%q thread_id=%q>\n", messageTag, m.From, m.ID, m.ThreadID)
-	b.WriteString(defang.Replace(m.Content))
+	b.WriteString(messageHeader(m) + "\n")
+	b.WriteString(defangMessage.Replace(m.Content))
 	if v := m.Meta["context"]; v != "" {
-		b.WriteString("\n\nContext:\n" + defang.Replace(v))
+		b.WriteString("\n\nContext:\n" + defangMessage.Replace(v))
 	}
 	if v := m.Meta["wanted"]; v != "" {
-		b.WriteString("\n\nWanted:\n" + defang.Replace(v))
+		b.WriteString("\n\nWanted:\n" + defangMessage.Replace(v))
+	}
+	if via := m.SentVia(); via != "" {
+		b.WriteString("\n\n" + defangMessage.Replace(via))
 	}
 	fmt.Fprintf(&b, "\n</%s>\n", messageTag)
 	switch {
@@ -855,10 +869,14 @@ func MessageText(m bus.Message) string {
 
 var metaKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
+func shadowMeta(key string) bool {
+	return key == "route" || key == "kind_source" || key == "kind_warning"
+}
+
 func channelMeta(m bus.Message) map[string]string {
 	meta := map[string]string{}
 	for k, v := range m.Meta {
-		if metaKey.MatchString(k) {
+		if !shadowMeta(k) && metaKey.MatchString(k) {
 			meta[k] = v
 		}
 	}

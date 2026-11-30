@@ -59,7 +59,10 @@ WITH window AS MATERIALIZED (
 ), recipients AS (SELECT recipient FROM window UNION SELECT ?5 WHERE ?5 <> ''),
 mail AS MATERIALIZED (
   SELECT m.recipient, m.sender, COALESCE(NULLIF(s.name, ''), '(no session)') AS session,
-         COALESCE(json_extract(m.meta, '$.kind'), 'none') AS kind,
+         COALESCE(NULLIF(json_extract(m.meta, '$.kind'), ''), 'none') AS kind,
+         json_extract(m.meta, '$.route') AS route,
+         json_extract(m.meta, '$.kind_source') AS kind_source,
+         json_extract(m.meta, '$.kind_warning') AS kind_warning,
          CASE m.priority WHEN 0 THEN 'p0' WHEN 1 THEN 'p1' WHEN 3 THEN 'p3' ELSE 'unranked' END AS priority,
          CASE WHEN m.in_reply_to <> '' AND parent.sender = m.recipient THEN 'reply_to_recipient'
               WHEN m.in_reply_to <> '' THEN 'reply_other'
@@ -89,6 +92,8 @@ mail AS MATERIALIZED (
          sum(held) AS b, count(delivered) AS c, avg(minutes) AS avg, max(minutes) AS max FROM mail GROUP BY recipient, priority
   UNION ALL SELECT recipient, 'shape', shape, count(*), sum(replied), 0, 0, NULL, NULL FROM mail GROUP BY recipient, shape
   UNION ALL SELECT recipient, 'size', size, count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, size
+), shadow AS (
+  SELECT * FROM mail WHERE route IN ('now', 'turn', 'digest', 'stored') AND kind_source IN ('sender', 'prefix', 'none')
 ), stats(recipient, section, name, detail, n, a, b, c, avg, max) AS (
   SELECT r.recipient, 'header', '', '', 0, coalesce(sum(w.self), 0), coalesce(sum(w.system), 0), 0, NULL, NULL
     FROM recipients r LEFT JOIN window w ON w.recipient = r.recipient GROUP BY r.recipient
@@ -99,6 +104,12 @@ mail AS MATERIALIZED (
     coalesce(b.c, 0), b.avg, b.max FROM recipients r CROSS JOIN dimensions d
     LEFT JOIN bins b ON b.recipient = r.recipient AND b.section = d.section AND b.name = d.name
   UNION ALL SELECT recipient, 'kind', kind, '', count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, kind
+  UNION ALL SELECT recipient, 'route', route, '', count(*), 0, 0, 0, NULL, NULL
+    FROM shadow GROUP BY recipient, route
+  UNION ALL SELECT recipient, 'kind_source', kind_source, '', count(*), 0, 0, 0, NULL, NULL
+    FROM shadow GROUP BY recipient, kind_source
+  UNION ALL SELECT recipient, 'kind_warning', kind_warning, '', count(*), 0, 0, 0, NULL, NULL
+    FROM shadow WHERE kind_warning IN ('result_not_answer', 'ack_asks', 'missing') GROUP BY recipient, kind_warning
   UNION ALL SELECT recipient, 'sender', sender, session, count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, sender, session
   UNION ALL SELECT recipient, 'no_action_by_sender', sender, '', count(*) FILTER (WHERE window_closed AND no_action),
     count(*) FILTER (WHERE window_closed), count(*) FILTER (WHERE NOT window_closed), 0, NULL, NULL FROM mail GROUP BY recipient, sender

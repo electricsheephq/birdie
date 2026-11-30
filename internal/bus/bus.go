@@ -606,6 +606,9 @@ func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, hold
 // the parent's thread (and its other participant when To is empty), and only
 // participants may post into an existing thread.
 func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, error) {
+	if err := validateKind(in.Kind, in.State); err != nil {
+		return Message{}, err
+	}
 	switch in.Priority {
 	case "", "p0", "p1", "p3":
 	default:
@@ -742,6 +745,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 	}
 	unranked := to.UnrankedAs(targetName)
+	kindNote := b.recordKind(ctx, &m, in, parent.From == m.To || (in.InReplyTo == "" && joins))
 	if err := b.saveSend(ctx, &m, parent, unranked); err != nil {
 		return Message{}, err
 	}
@@ -756,6 +760,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if len(others) > 0 {
 		m.OtherSessions = others
 		m.Note += "; " + othersNote(to, name, others)
+	}
+	if kindNote != "" {
+		m.Note += "\n" + kindNote
 	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
