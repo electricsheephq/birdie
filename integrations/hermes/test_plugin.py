@@ -270,6 +270,52 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("triage", queries[1])
         self.assertNotIn("triage", queries[2])
 
+    def test_turn_claims_use_the_current_time_during_an_owner_turn_and_its_end_time_afterward(self):
+        network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
+        clock = 1_800_000_000
+        conversation = network.conversation("s1", "cli")
+        frame = plugin.push_frame({"id": "m1", "thread_id": "t", "from": "peer", "content": "update"})
+        keep_warm = "⟦pulse o:wake/occurrence a:1⟧ [HeartBeat 2.0 · keep-warm wake]"
+        claims = []
+
+        def claim(method, path, *args, **kwargs):
+            if path.startswith("/v1/inbox?"):
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+                self.assertEqual(query.get("at"), ["turn"])
+                claims.append(int(query["owner_at"][0]) if "owner_at" in query else None)
+                conversation.closed.set()
+            return {}
+
+        def poll():
+            network.deliver_loop(conversation)
+            conversation.closed.clear()
+
+        with mock.patch.object(network, "start_threads"), \
+                mock.patch.object(network, "can_wake", return_value=True), \
+                mock.patch.object(network.bus, "call", side_effect=claim), \
+                mock.patch.object(plugin.time, "time", side_effect=lambda: clock):
+            for turn_id, text in (("birdie", frame), ("warm", keep_warm)):
+                network.before_turn(session_id="s1", platform="cli", turn_id=turn_id, user_message=text)
+                network.after_turn(session_id="s1", turn_id=turn_id)
+                poll()
+            network.before_turn(session_id="s1", platform="cli", turn_id="owner", user_message="hello")
+            clock += 10
+            poll()
+            network.after_turn(session_id="s1", turn_id="birdie")
+            clock += 10
+            poll()
+            clock += 10
+            network.after_turn(session_id="s1", turn_id="owner")
+            clock += 10
+            poll()
+            for turn_id, text in (("birdie-later", frame), ("warm-later", keep_warm)):
+                network.before_turn(session_id="s1", platform="cli", turn_id=turn_id, user_message=text)
+                network.after_turn(session_id="s1", turn_id=turn_id)
+                poll()
+
+        self.assertEqual(claims, [None, None, 1_800_000_010_000, 1_800_000_020_000,
+                                  1_800_000_030_000, 1_800_000_030_000, 1_800_000_030_000])
+
     def test_waiter_sees_triage_fields_passed_from_delivery(self):
         network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
         conversation = plugin.Conversation("s1", "", "", True)

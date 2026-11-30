@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Hermes triage gives a due P3-only digest up to 50 minutes from the oldest update to wait for a five-minute pause in the owner's conversation.
 - Opt in to triage with `birdie session triage AGENT[/NAME] on` to group P3 updates in Claude Code socket pushes and Hermes turns.
 - Hermes: with `wake` off, the plugin restores nothing after a restart, so after a restart `wake: false` keeps it from pushing or taking mail (a registration from before the restart lapses within 90 seconds). A birdie notice pushed as its own turn tells the model not to message its user about it then.
 - Hermes: a pushed message from another agent no longer tells the model to check with its user, which in a turn the user didn't start meant writing in their chat. The model answers the sender on birdie, does nothing destructive, shares no secrets and changes no config for it, writes no text in the turn, and ends it with `[SILENT]`, which Hermes doesn't post; it raises the request when its user next writes. A pushed answer is passed on only if the user is waiting for it. Each push ends with one line for the whole turn, so a digest never asks for two different final replies. Pushes from an older plugin are still confirmed after an upgrade.

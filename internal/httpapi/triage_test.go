@@ -147,6 +147,73 @@ func (f *triageInbox) releases() [][4]int64 {
 
 const positionedTriage = "&at=boundary&triage=1"
 
+const quietTurnClaim = "&at=turn&triage=1&digest=2400"
+
+func (f *triageInbox) markWarm() {
+	f.t.Helper()
+	if err := f.b.ReportSession(context.Background(), "bob", "desk", bus.SessionInput{Name: "work", Tier: bus.TierPush}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestATriageDigestWaitsForAPauseUntilTheOldestUpdateIsFiftyMinutesOld(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		age, ownerAge time.Duration
+		want          []string
+	}{
+		{"due during a conversation", 40 * time.Minute, time.Minute, nil},
+		{"due after a pause", 40 * time.Minute, 6 * time.Minute, []string{"update"}},
+		{"one millisecond before the limit", 50*time.Minute - time.Millisecond, time.Minute, nil},
+		{"at the limit during a conversation", 50 * time.Minute, time.Minute, []string{"update"}},
+		{"not due during a conversation", 39 * time.Minute, time.Minute, nil},
+		{"not due after a pause", 39 * time.Minute, 6 * time.Minute, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTriageInbox(t)
+			f.setting("triage", "on")
+			f.add("update", "t", "alice", "p3", "status", "running", "")
+			f.now = f.now.Add(tc.age)
+			f.markWarm()
+			f.claim(quietTurnClaim+fmt.Sprintf("&owner_at=%d", f.now.Add(-tc.ownerAge).UnixMilli()), tc.want...)
+		})
+	}
+}
+
+func TestReadyMailCarriesATriageDigestDuringAnOwnerTurn(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	f.add("update", "t", "alice", "p3", "status", "running", "")
+	f.now = f.now.Add(40 * time.Minute)
+	f.markWarm()
+	query := quietTurnClaim + fmt.Sprintf("&owner_at=%d", f.now.UnixMilli())
+	f.claim(query)
+	f.add("answer", "t", "alice", "p1", "result", "", "")
+	f.now = f.now.Add(bus.Coalesce)
+	f.claim(query, "answer", "update")
+}
+
+func TestTheTriageTurnSenderNoteAccountsForOwnerActivity(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	created := f.now
+	f.now = created.Add(40 * time.Minute)
+	f.markWarm()
+	ownerAt := f.now.UnixMilli()
+	f.claim(quietTurnClaim + fmt.Sprintf("&owner_at=%d", ownerAt))
+	f.now = created
+	f.add("update", "t", "alice", "p3", "status", "running", "")
+	f.now = created.Add(40 * time.Minute)
+	m, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "another update", Priority: "p3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "held: goes in its next digest, within about 40 minutes, or up to 50 if its owner is mid-conversation"
+	if m.Note != want || m.Cost != "held" {
+		t.Fatalf("note = %q, cost = %q, want %q and held", m.Note, m.Cost, want)
+	}
+}
+
 func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 	type observation struct {
 		claims, text []string
@@ -154,10 +221,17 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 		rows         []claimRow
 		releases     [][4]int64
 	}
-	run := func(t *testing.T, setting, query string, digest time.Duration) observation {
+	run := func(t *testing.T, setting, query string, digest time.Duration, ownerAt bool) observation {
 		f := newTriageInbox(t)
 		f.setting("triage", setting)
-		_, initial := f.claim(query)
+		claim := func(want ...string) ([]bus.Message, string) {
+			q := query
+			if ownerAt {
+				q += fmt.Sprintf("&owner_at=%d", f.now.UnixMilli())
+			}
+			return f.claim(q, want...)
+		}
+		_, initial := claim()
 		note, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p3"})
 		if err != nil {
 			t.Fatal(err)
@@ -182,11 +256,11 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 			want = append([]string{"ready"}, want...)
 		} else {
 			f.now = f.now.Add(bus.DigestEvery)
-			_, beforeDigest := f.claim(query)
+			_, beforeDigest := claim()
 			out.claims = append(out.claims, beforeDigest)
 			f.now = f.now.Add(digest - bus.DigestEvery)
 		}
-		msgs, raw := f.claim(query, want...)
+		msgs, raw := claim(want...)
 		out.claims = append(out.claims, raw)
 		out.releases = f.releases()
 		for _, m := range msgs {
@@ -202,7 +276,7 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 		{"boundary", "&at=boundary", 0}, {"turn", "&at=turn&digest=2400", 40 * time.Minute},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
-			want := run(t, "", leg.position, leg.digest)
+			want := run(t, "", leg.position, leg.digest, false)
 			for _, body := range want.claims {
 				for _, key := range []string{"trail", "folded", "more", "digest"} {
 					if strings.Contains(body, fmt.Sprintf("%q:", key)) {
@@ -219,8 +293,10 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 			}
 			capable := leg.position + "&triage=1"
 			for _, tc := range [][2]string{{"", capable}, {"off", capable}, {"on", leg.position}} {
-				if got := run(t, tc[0], tc[1], leg.digest); !reflect.DeepEqual(got, want) {
-					t.Errorf("setting %q, query %q changed the baseline: got %+v, want %+v", tc[0], tc[1], got, want)
+				for _, ownerAt := range []bool{false, true} {
+					if got := run(t, tc[0], tc[1], leg.digest, ownerAt); !reflect.DeepEqual(got, want) {
+						t.Errorf("setting %q, query %q, owner_at=%t changed the baseline: got %+v, want %+v", tc[0], tc[1], ownerAt, got, want)
+					}
 				}
 			}
 		})

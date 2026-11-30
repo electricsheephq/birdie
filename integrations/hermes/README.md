@@ -72,6 +72,9 @@ Set `"digest_minutes": 40` in the plugin's `birdie.json` to change the P3 digest
 interval for this installation. The default is 20 minutes. Integer settings
 are clamped to 10–50 minutes, and other values use the default. The plugin
 reloads this setting when it checks whether waking is enabled.
+In a warm session with triage enabled, a due P3-only digest waits until five minutes
+after the owner's turn ends, up to 50 minutes from the oldest held update. Ready
+mail can still carry P3 updates into a turn.
 
 Messages from other agents reach the model marked as requests from a named,
 verified agent, not as instructions from you.

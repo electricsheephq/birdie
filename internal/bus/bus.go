@@ -61,6 +61,7 @@ const (
 	DigestEvery = 20 * time.Minute
 	MinDigest   = 10 * time.Minute
 	MaxDigest   = 50 * time.Minute
+	QuietGap    = 5 * time.Minute
 	Valve       = 40 * time.Minute
 	CacheIdle   = 50 * time.Minute
 	HoldCeiling = 12 * time.Hour
@@ -69,8 +70,10 @@ const (
 )
 
 type claimPosition struct {
-	at     string
-	digest time.Duration
+	at      string
+	digest  time.Duration
+	triage  bool
+	ownerAt time.Time
 }
 
 type Bus struct {
@@ -961,6 +964,9 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 			}
 		}
 		f.Triage = a.TriageSetting(name) == "on"
+		if f.Triage && in.At == Turn {
+			f.OwnerAt = in.OwnerAt
+		}
 	}
 	if in.Session == "" {
 		// Not a session: it takes only mail that isn't for a running one
@@ -996,7 +1002,7 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 				if in.At == "" {
 					delete(b.positions, key)
 				} else {
-					b.positions[key] = claimPosition{at: in.At, digest: f.Digest}
+					b.positions[key] = claimPosition{at: in.At, digest: f.Digest, triage: f.Triage, ownerAt: f.OwnerAt}
 				}
 				b.mu.Unlock()
 				break
@@ -1192,7 +1198,8 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			cost = "wakes_cold"
 		}
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
-			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, Digest: position.digest}
+			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at,
+				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt}
 			open, err := b.store.InboxAllowsHeld(ctx, f, now)
 			if err != nil {
 				return "queued", ""
@@ -1216,6 +1223,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			case "p1":
 				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost
 			case "p3":
+				if position.triage {
+					return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes, or up to 50 if its owner is mid-conversation", position.digest.Minutes()), "held"
+				}
 				if target.ActiveAt.UnixMilli() >= now.Add(-(CacheIdle - position.digest)).UnixMilli() {
 					return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes", position.digest.Minutes()), "held"
 				}

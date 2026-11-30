@@ -167,7 +167,7 @@ class Bus:
             raise BusError(f"can't reach birdie at {self.url}; is `birdie serve` running?") from None
         return json.loads(raw) if raw else {}
 
-    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *, triage=False):
+    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *, triage=False, owner_at=None):
         query = {"wait": wait}
         if push:
             query["push"] = 1  # a pull-only session gets nothing pushed
@@ -177,6 +177,8 @@ class Bus:
                     query["triage"] = 1
             if at == "turn" and digest is not None:
                 query["digest"] = digest
+            if at == "turn" and triage and owner_at is not None:
+                query["owner_at"] = owner_at
         if session:
             query.update(session=session, lease=LEASE_SECONDS)
         if thread:
@@ -449,6 +451,8 @@ class Conversation:
         self.lock = threading.Lock()
         self.quiet_until = 0.0
         self.quiet_owner = ("", "")  # Hermes session and turn that requested quiet
+        self.owner_turns = set()  # (Hermes session id, turn id)
+        self.owner_at = None  # Unix ms at the end of the last owner turn
         self.waiting = {}  # thread id -> queue, for a wait_for_reply in progress
         self.shown = {}  # thread id -> messages already put in this conversation
         # Ids of the messages put in this conversation most recently, so one that
@@ -889,6 +893,10 @@ class Network:
                 return None
             with conversation.lock:
                 conversation.quiet_until = 0.0  # a real turn can follow a missing post_llm_call
+                # Other plugins' injected turns also look like owner turns. A wrong guess
+                # only delays a digest, and the bus stops applying this delay at 50 minutes.
+                if not shown_ids(text):
+                    conversation.owner_turns.add((session_id, kwargs.get("turn_id", "")))
             if "user_message" in kwargs:
                 self.confirm_shown(conversation, text)
             lines = []
@@ -937,6 +945,10 @@ class Network:
                 owner, turn = conversation.quiet_owner
                 if owner == session_id and (not turn_id or not turn or turn == turn_id):
                     conversation.quiet_until = 0.0
+                owner_turn = (session_id, turn_id)
+                if owner_turn in conversation.owner_turns:
+                    conversation.owner_turns.remove(owner_turn)
+                    conversation.owner_at = int(time.time() * 1000)
 
     def compacted(self, session_id="", old_session_id="", **_):
         with self.lock:
@@ -1095,13 +1107,14 @@ class Network:
                         conversation.poller = None
                     return
                 quiet = conversation.quiet()
+                owner_at = int(time.time() * 1000) if conversation.owner_turns else conversation.owner_at
             if quiet:
                 conversation.closed.wait(WAIT_STEP_SECONDS)
                 continue
             at = "turn" if time.monotonic() >= self.turn_retry_at else None
             try:
                 messages = self.bus.inbox(conversation.id, wait=POLL_SECONDS, push=True, at=at,
-                                          digest=self.digest_seconds, triage=at == "turn")
+                                          digest=self.digest_seconds, triage=at == "turn", owner_at=owner_at)
             except BusError as err:
                 if at and err.status == 400 and "at must be" in str(err):
                     with self.lock:

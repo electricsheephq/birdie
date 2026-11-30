@@ -312,6 +312,8 @@ type ReceiveInput struct {
 	Triage bool
 	// Digest overrides the interval for Turn. Zero uses DigestEvery.
 	Digest time.Duration
+	// OwnerAt is the latest owner activity for a triage turn claim.
+	OwnerAt time.Time
 }
 
 // ClaimFilter is ReceiveInput as the store needs it.
@@ -320,6 +322,7 @@ type ClaimFilter struct {
 	At                     string
 	Digest                 time.Duration // Effective interval for Turn.
 	Triage                 bool
+	OwnerAt                time.Time
 	// Unpinned also takes messages not pinned to any session.
 	Unpinned bool
 	// Orphans, with Unpinned, also takes messages pinned to a session that is

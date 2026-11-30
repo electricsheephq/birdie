@@ -97,6 +97,11 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		Push: r.URL.Query().Get("push") == "1", At: r.URL.Query().Get("at")}
 	in.Triage = in.At != "" && r.URL.Query().Get("triage") == "1"
 	if in.At == bus.Turn {
+		if in.Triage {
+			if ms, err := strconv.ParseInt(r.URL.Query().Get("owner_at"), 10, 64); err == nil && ms > 0 {
+				in.OwnerAt = time.UnixMilli(ms)
+			}
+		}
 		if v := r.URL.Query().Get("digest"); strings.TrimLeft(v, "0123456789") == "" {
 			// ParseUint saturates at 16 bits on overflow. Cap seconds before converting to a duration.
 			seconds, _ := strconv.ParseUint(v, 10, 16)

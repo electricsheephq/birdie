@@ -458,10 +458,15 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		var warm bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions
 			WHERE agent = ? AND id = ? AND active_at >= ?)`, f.Agent, f.Session, now.Add(-bus.CacheIdle).UnixMilli()).Scan(&warm)
-		if err != nil || warm {
+		if err != nil {
 			return "", false, err
 		}
-		return holdP3, false, nil
+		ownerAge := now.Sub(f.OwnerAt)
+		if !warm || (f.Triage && !f.OwnerAt.IsZero() && ownerAge >= 0 && ownerAge < bus.QuietGap &&
+			oldestP3.Int64 > now.Add(-bus.MaxDigest).UnixMilli()) {
+			return holdP3, false, nil
+		}
+		return "", false, nil
 	}
 	// Cache age can release fresh mail, but overflow still waits for the
 	// next digest window or an immediate message it can ride with.
