@@ -1149,9 +1149,13 @@ class PluginTest(PluginCase):
                     thread_arg = ({"in_reply_to": message["id"]} if reply else
                                   {"to": message["from"], "thread_id": message["thread_id"]})
                     receipt = {"id": "sent", "to": message["from"], "thread_id": message["thread_id"]}
-                    with mock.patch.object(network.bus.call, "return_value", receipt):
+                    # Assign and restore: patch.object on a Mock's return_value fails at exit on Python 3.9.
+                    saved, network.bus.call.return_value = network.bus.call.return_value, receipt
+                    try:
                         result = self.call(ctx, "birdie_send_message", {"content": "Answer", **thread_arg},
                                            session="quiet-test")
+                    finally:
+                        network.bus.call.return_value = saved
                     self.assertEqual(json.loads(result)["message_id"], "sent")
                 network.bus.call.reset_mock()
                 self.end_quiet_report_turn(ctx, failed=True)
