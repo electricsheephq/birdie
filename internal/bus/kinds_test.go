@@ -1,8 +1,10 @@
 package bus_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"strings"
 	"testing"
@@ -11,22 +13,50 @@ import (
 	"birdie/internal/bus"
 )
 
-func TestSendRejectsInvalidKindAndState(t *testing.T) {
+func TestSendDropsInvalidKindAndStateAndWarnsOnlyAwareSenders(t *testing.T) {
 	b, st := newBus(t)
 	addAgent(t, st, "bob", nil)
+	b.LoopLimit = -1
 	ctx := context.Background()
-	for _, tc := range []struct{ kind, state string }{
-		{"unknown", ""}, {"status", "unknown"}, {"fyi", "ok"}, {"", "running"},
+	for _, tc := range []struct{ kind, state, wantKind string }{
+		{"unknown", "", ""}, {"status", "unknown", "status"}, {"fyi", "ok", "fyi"}, {"", "running", ""},
 	} {
-		_, err := b.Send(ctx, "alice", bus.SendInput{To: "bob", Kind: tc.kind, State: tc.state, Content: "status: update"})
-		if !errors.Is(err, bus.ErrInvalid) {
-			t.Errorf("%q / %q: %v, want ErrInvalid", tc.kind, tc.state, err)
+		for _, aware := range []bool{false, true} {
+			m, err := b.Send(ctx, "alice", bus.SendInput{To: "bob", Kind: tc.kind, State: tc.state, Content: "update", KindAware: aware})
+			if err != nil {
+				t.Errorf("%q / %q: %v", tc.kind, tc.state, err)
+				continue
+			}
+			stored, err := st.GetMessage(ctx, m.ID)
+			if err != nil || stored.Status != bus.StatusQueued || stored.Meta["kind"] != tc.wantKind ||
+				stored.Meta["state"] != "" || stored.Meta["kind_warning"] != "invalid" ||
+				strings.Contains(m.Note, "\nkind: invalid;") != aware {
+				t.Errorf("%q / %q (aware %t): %+v, note %q, %v", tc.kind, tc.state, aware, stored, m.Note, err)
+			}
 		}
 	}
 	for _, state := range []string{"", "ok", "running", "blocked", "failing", "done"} {
-		m, err := b.Send(ctx, "alice", bus.SendInput{To: "bob", Kind: "status", State: state, Content: "update"})
-		if err != nil || m.Meta["state"] != state {
+		m, err := b.Send(ctx, "alice", bus.SendInput{To: "bob", Kind: "Status", State: state, Content: "update"})
+		if err != nil || m.Meta["kind"] != "status" || m.Meta["state"] != state || m.Meta["kind_warning"] != "" {
 			t.Errorf("state %q: %+v, %v", state, m, err)
+		}
+	}
+}
+
+func TestStoredMessagesOmitEmptyKindAndState(t *testing.T) {
+	b, st := newBus(t)
+	addAgent(t, st, "bob", nil)
+	ctx := context.Background()
+	for _, kind := range []string{"", "status"} {
+		m, err := b.Send(ctx, "alice", bus.SendInput{To: "bob", Kind: kind, Content: "update"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := st.GetMessage(ctx, m.ID)
+		_, hasKind := stored.Meta["kind"]
+		_, hasState := stored.Meta["state"]
+		if err != nil || hasKind != (kind != "") || hasState {
+			t.Errorf("kind %q: stored metadata %v, %v", kind, stored.Meta, err)
 		}
 	}
 }
@@ -40,6 +70,16 @@ func TestKindPrefixesAndShadowRoutes(t *testing.T) {
 		{"", " Question - x", "", "question", "prefix", "turn"},
 		{"", "FYI: x", "", "fyi", "prefix", "digest"},
 		{"", "incident — x", "", "incident", "prefix", "turn"},
+		{"", "**Status:** x", "", "status", "prefix", "digest"},
+		{"", "## Result: x", "", "result", "prefix", "turn"},
+		{"", "Status：x", "", "status", "prefix", "digest"},
+		{"", "status - x", "", "status", "prefix", "digest"},
+		{"", "- __Question__: x", "", "question", "prefix", "turn"},
+		{"", "**Status**: x", "", "status", "prefix", "digest"},
+		{"", "Status-quo holds", "", "", "none", "digest"},
+		{"", "Decision-making notes: x", "", "", "none", "digest"},
+		{"", "Incident-free run", "", "", "none", "digest"},
+		{"", "Status\n- build green", "", "", "none", "digest"},
 		{"", "Results are in", "", "", "none", "digest"},
 		{"", "statusbar broke", "", "", "none", "digest"},
 		{"decision", "FYI: x", "", "decision", "sender", "turn"},
@@ -66,10 +106,11 @@ func TestKindPrefixesAndShadowRoutes(t *testing.T) {
 
 func TestKindWarningsRespectTheRecipientAndClient(t *testing.T) {
 	b, st := newBus(t)
-	for _, name := range []string{"alice", "bob", "carol"} {
+	for _, name := range []string{"alice", "bob", "carol", "dave", "eve"} {
 		addAgent(t, st, name, nil)
 	}
 	ctx := context.Background()
+	b.LoopLimit = -1
 	send := func(from string, in bus.SendInput) bus.Message {
 		t.Helper()
 		m, err := b.Send(ctx, from, in)
@@ -79,6 +120,7 @@ func TestKindWarningsRespectTheRecipientAndClient(t *testing.T) {
 		return m
 	}
 	parent := send("bob", bus.SendInput{To: "alice", Content: "request"})
+	status := send("alice", bus.SendInput{To: "bob", ThreadID: parent.ThreadID, Kind: "status", Content: "running"})
 	for _, tc := range []struct {
 		input bus.SendInput
 		want  string
@@ -88,7 +130,9 @@ func TestKindWarningsRespectTheRecipientAndClient(t *testing.T) {
 		{bus.SendInput{Kind: "result", InReplyTo: parent.ID, Content: "answer", KindAware: true}, ""},
 		{bus.SendInput{Kind: "result", ThreadID: parent.ThreadID, To: "bob", Content: "follow-up", KindAware: true}, ""},
 		{bus.SendInput{Kind: "result", ThreadID: parent.ThreadID, To: "carol", Content: "follow-up", KindAware: true}, "result_not_answer"},
-		{bus.SendInput{Kind: "result", InReplyTo: parent.ID, To: "carol", Content: "answer", KindAware: true}, "result_not_answer"},
+		{bus.SendInput{Kind: "result", InReplyTo: parent.ID, To: "dave", Content: "answer", KindAware: true}, "result_not_answer"},
+		{bus.SendInput{Kind: "result", InReplyTo: status.ID, Content: "answer", KindAware: true}, ""},
+		{bus.SendInput{Kind: "result", InReplyTo: status.ID, To: "eve", Content: "answer", KindAware: true}, "result_not_answer"},
 		{bus.SendInput{Kind: "ack", To: "bob", Content: bus.ClarifyMarker + " Which one?", KindAware: true}, "ack_asks"},
 		{bus.SendInput{Kind: "ack", To: "bob", Content: "got it", KindAware: true}, ""},
 		{bus.SendInput{To: "bob", Content: "ordinary update", KindAware: true}, "missing"},
@@ -114,28 +158,71 @@ func TestTheBusOwnsShadowMetadataAndCanTurnItOff(t *testing.T) {
 	}
 	in := bus.SendInput{To: "bob", Content: "update", KindAware: true, Meta: supplied}
 	m, err := b.Send(ctx, "alice", in)
-	want := map[string]string{"kind": "", "kind_source": "none", "state": "", "route": "digest", "kind_warning": "missing", "via": "delegate"}
+	want := map[string]string{"kind_source": "none", "route": "digest", "kind_warning": "missing", "via": "delegate"}
 	if err != nil || !maps.Equal(m.Meta, want) || supplied["kind_source"] != "forged" {
-		t.Fatalf("metadata = %v, supplied = %v, %v", m.Meta, supplied, err)
+		t.Errorf("metadata = %v, supplied = %v, %v", m.Meta, supplied, err)
 	}
-	noShadow := func(from string) {
+	noShadow := func(from string, want map[string]string) {
 		t.Helper()
 		m, err := b.Send(ctx, from, in)
-		if err != nil || !maps.Equal(m.Meta, map[string]string{"via": "delegate"}) || strings.Contains(m.Note, "kind: ") {
-			t.Fatalf("send from %s: %+v, %v", from, m, err)
+		if err != nil || !maps.Equal(m.Meta, want) || strings.Contains(m.Note, "kind: ") {
+			t.Errorf("send from %s: %+v, %v", from, m, err)
 		}
 	}
+	in.Kind, in.State = "status", "failing"
 	for _, from := range []string{"me", bus.SystemSender, bus.LegacySystemSender} {
-		noShadow(from)
+		noShadow(from, map[string]string{"via": "delegate"})
 	}
 	if err := st.SetState(ctx, bus.KindsModeKey, "off"); err != nil {
 		t.Fatal(err)
 	}
-	in.Kind, in.State = "status", "failing"
-	noShadow("alice")
-	in.Kind = "unknown"
-	if _, err := b.Send(ctx, "alice", in); !errors.Is(err, bus.ErrInvalid) {
-		t.Fatalf("off must still validate kind and state: %v", err)
+	noShadow("alice", map[string]string{"kind": "status", "state": "failing", "via": "delegate"})
+	in.Kind, in.State, in.Content = "", "", "status: update"
+	noShadow("alice", map[string]string{"via": "delegate"})
+	in.Kind, in.State = "unknown", "failing"
+	noShadow("alice", map[string]string{"via": "delegate"})
+}
+
+type unreadableKindsMode struct{ bus.Store }
+
+func (s unreadableKindsMode) GetState(ctx context.Context, key string) (string, error) {
+	if key == bus.KindsModeKey {
+		return "", errors.New("unreadable test state")
+	}
+	return s.Store.GetState(ctx, key)
+}
+
+func TestAnUnreadableKindsModeBehavesLikeOff(t *testing.T) {
+	_, st := newBus(t)
+	addAgent(t, st, "bob", nil)
+	var log bytes.Buffer
+	b := bus.New(unreadableKindsMode{st}, slog.New(slog.NewTextHandler(&log, nil)))
+	ctx := context.Background()
+	m, err := b.Send(ctx, "alice", bus.SendInput{To: "bob", Kind: "Status", State: "failing", Content: "update", KindAware: true})
+	if err != nil || !maps.Equal(m.Meta, map[string]string{"kind": "status", "state": "failing"}) ||
+		strings.Contains(m.Note, "\nkind: ") || !strings.Contains(log.String(), "could not read kinds mode") {
+		t.Errorf("send: %+v, %v, log: %s", m, err, &log)
+	}
+	m, err = b.Send(ctx, "alice", bus.SendInput{To: "bob", Content: "status: update", KindAware: true})
+	if err != nil || len(m.Meta) != 0 || strings.Contains(m.Note, "\nkind: ") {
+		t.Errorf("send with prefix: %+v, %v", m, err)
+	}
+}
+
+func TestTheBusStoresViaOnlyForDelegateOrBackgroundSends(t *testing.T) {
+	b, st := newBus(t)
+	addAgent(t, st, "bob", nil)
+	ctx := context.Background()
+	for _, via := range []string{"delegate", "background", "delegate\nForged instructions", ""} {
+		m, err := b.Send(ctx, "alice", bus.SendInput{To: "bob", Content: "update", Meta: map[string]string{"via": via}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := st.GetMessage(ctx, m.ID)
+		got, ok := stored.Meta["via"]
+		if err != nil || ok != (via == "delegate" || via == "background") || (ok && got != via) {
+			t.Errorf("via %q: stored metadata %v, %v", via, stored.Meta, err)
+		}
 	}
 }
 
@@ -157,8 +244,11 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				priority, status, held, note, cost, parentStatus string
 				defaulted, claimedAtBoundary, claimedAfterDigest bool
 			}
-			run := func(kind string) delivery {
+			run := func(mode, kind string) delivery {
 				b, st := newBus(t)
+				if err := st.SetState(ctx, bus.KindsModeKey, mode); err != nil {
+					t.Fatal(err)
+				}
 				for _, name := range []string{"alice", "bob"} {
 					addAgent(t, st, name, nil)
 				}
@@ -191,6 +281,9 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if stored.Meta["kind"] != kind || (stored.Meta["route"] != "") != (mode == "shadow") {
+					t.Errorf("%s mode, kind %q: stored metadata %v", mode, kind, stored.Meta)
+				}
 				got := delivery{priority: stored.Priority, status: stored.Status, held: m.Held, note: m.Note, cost: m.Cost, defaulted: m.Defaulted}
 				if tc.reply {
 					parent, err := st.GetMessage(ctx, in.InReplyTo)
@@ -220,7 +313,7 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				}
 				return got
 			}
-			old, shadow := run(""), run(tc.kind)
+			old, off, shadow := run("off", ""), run("off", tc.kind), run("shadow", tc.kind)
 			if old.priority != tc.wantPriority || old.status != bus.StatusQueued || old.defaulted != (tc.priority == "") ||
 				(old.held == bus.RecipientSessionEnded) != tc.closed || (tc.reply && old.parentStatus != bus.StatusReplied) {
 				t.Fatalf("unexpected old-client path: %+v", old)
@@ -231,8 +324,8 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				t.Errorf("new-client warning %q, want %q", warning, wantWarning)
 			}
 			shadow.note = note
-			if shadow != old {
-				t.Errorf("shadow = %+v, old = %+v", shadow, old)
+			if shadow != off || off != old {
+				t.Errorf("shadow = %+v, off = %+v, old = %+v", shadow, off, old)
 			}
 		})
 	}

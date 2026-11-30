@@ -10,6 +10,23 @@ import (
 	"birdie/internal/bus"
 )
 
+func TestSendInstructionsKeepPriorityGuidanceInShadowMode(t *testing.T) {
+	for name, description := range map[string]string{
+		"send tool":    tools[0]["description"].(string),
+		"instructions": (&Server{}).instructions(),
+	} {
+		for _, phrase := range []string{"p0", "stop sign", "p1", "new task or question", "p3", "progress"} {
+			if !strings.Contains(description, phrase) {
+				t.Errorf("%s is missing %q", name, phrase)
+			}
+		}
+	}
+	props := tools[0]["inputSchema"].(schema)["properties"].(schema)
+	if got := props["kind"].(schema)["description"].(string); !strings.Contains(got, "what this message is; recorded for the inbox report and shown to the recipient") {
+		t.Errorf("kind description = %q", got)
+	}
+}
+
 func TestSendToolPassesKindStateAndAwareness(t *testing.T) {
 	f := newClaudeInbox(t, "busy")
 	ctx := context.Background()

@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,7 +80,7 @@ func (s *server) send(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, m)
+	writeJSON(w, http.StatusCreated, publicMessage(m))
 }
 
 func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -118,7 +120,7 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	}
 	err = r.Context().Err()
 	if err == nil {
-		err = writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+		err = writeJSON(w, http.StatusOK, map[string]any{"messages": publicMessages(msgs)})
 	}
 	if err != nil && in.Lease > 0 && len(msgs) > 0 {
 		// The caller couldn't read the claim. Return it even if the request
@@ -201,11 +203,28 @@ func (s *server) thread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		s.fail(w, err)
 		return
 	}
-	out := map[string]any{"messages": msgs}
+	out := map[string]any{"messages": publicMessages(msgs)}
 	if status := bus.ThreadStatus(msgs); status != "" {
 		out["status"] = status
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// Shadow routing records belong to the local report. Bridges may display all the metadata we return.
+func publicMessage(m bus.Message) bus.Message {
+	m.Meta = maps.Clone(m.Meta)
+	delete(m.Meta, "route")
+	delete(m.Meta, "kind_source")
+	delete(m.Meta, "kind_warning")
+	return m
+}
+
+func publicMessages(msgs []bus.Message) []bus.Message {
+	out := slices.Clone(msgs)
+	for i := range out {
+		out[i] = publicMessage(out[i])
+	}
+	return out
 }
 
 func (s *server) fail(w http.ResponseWriter, err error) {

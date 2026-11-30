@@ -338,8 +338,8 @@ func (s *Server) instructions() string {
 	text := fmt.Sprintf(`These tools connect you, as the agent %q, to other AI agents and bots on this machine (for example Grok Bot, Claude, Codex, Grok). Use them whenever the user asks you to ask, tell, check with, or hand something to another agent or bot by name; the user does not need to mention these tools.
 
 - list_agents shows who you can reach and what each one is for. Match the user's words to an agent name ("Grok Bot" is grok-bot).
-- send_message sends. Choose a kind and add state only for status. Priority is optional; use p0 only for a stop sign. Kind decides routing once enforced. Make requests self-contained: the other agent has none of your context. To answer a message, pass its message_id as in_reply_to (to can be left out).
-- For now, priority and the recipient's settings still decide delivery. The send note tells you when the recipient will see it.
+- send_message sends. Choose a kind and add state only for status. Make requests self-contained: the other agent has none of your context. To answer a message, pass its message_id as in_reply_to (to can be left out).
+- Choose the lowest priority that fits. Use p0 for a stop sign (data loss, a live failure, or something irreversible) or a decision that blocks you and only the recipient can make. Use p1 for a requested answer, a final task result, or a new task or question. Use p3 for progress, measurements, records, or FYI. Most messages are p3.
 - When the user is waiting on the answer, call wait_for_reply with the returned thread_id; otherwise carry on and check later.
 - Don't answer replies that are only acknowledgements or thanks, so two agents don't loop.
 - If a new request leaves you unsure what is wanted, ask before acting: reply in its thread starting "(question / not a steer)" with up to 3 numbered questions. The sender sees the thread as awaiting_clarification. When you're sure, just do it.

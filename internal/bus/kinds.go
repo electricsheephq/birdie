@@ -7,6 +7,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const KindsModeKey = "kinds_mode"
@@ -21,34 +22,44 @@ var kindRoutes = map[string]string{
 	"ack":      "stored",
 }
 
-func validateKind(kind, state string) error {
-	if kind != "" && kindRoutes[kind] == "" {
-		return fmt.Errorf("%w: kind must be decision, question, incident, result, fyi, status or ack", ErrInvalid)
-	}
-	if state == "" {
-		return nil
-	}
-	if kind != "status" {
-		return fmt.Errorf("%w: state is only allowed with kind status", ErrInvalid)
-	}
-	switch state {
-	case "ok", "running", "blocked", "failing", "done":
-		return nil
-	default:
-		return fmt.Errorf("%w: state must be ok, running, blocked, failing or done", ErrInvalid)
-	}
-}
-
-var kindPrefix = regexp.MustCompile(`^([a-zA-Z]+)[[:space:]]*[:\p{Pd}]`)
+// Keep the delimiter on the same line as the kind, so a list on the next line does not count.
+var kindPrefix = regexp.MustCompile(`^(?:(?:#+|-)[\t\p{Zs}]+|\*\*|__)*([a-zA-Z]+)(?:\*\*|__)?[\t\p{Zs}]*(?:[:：]|\p{Pd}[[:space:]\p{Zs}])`)
 
 func (b *Bus) recordKind(ctx context.Context, m *Message, in SendInput, resultFits bool) string {
 	m.Meta = maps.Clone(m.Meta)
 	for _, key := range [...]string{"kind", "kind_source", "state", "route", "kind_warning"} {
 		delete(m.Meta, key)
 	}
+	if via := m.Meta["via"]; via != "delegate" && via != "background" {
+		delete(m.Meta, "via")
+	}
 	if m.From == "me" || IsSystemSender(m.From) {
 		return ""
 	}
+
+	kind, state := strings.ToLower(in.Kind), in.State
+	if kindRoutes[kind] == "" {
+		kind = ""
+	}
+	switch state {
+	case "ok", "running", "blocked", "failing", "done":
+		if kind != "status" {
+			state = ""
+		}
+	default:
+		state = ""
+	}
+	invalid := (in.Kind != "" && kind == "") || (in.State != "" && state == "")
+	if kind != "" {
+		if m.Meta == nil {
+			m.Meta = make(map[string]string)
+		}
+		m.Meta["kind"] = kind
+		if state != "" {
+			m.Meta["state"] = state
+		}
+	}
+
 	mode, err := b.store.GetState(ctx, KindsModeKey)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		// Shadow records must never stand between a sender and delivery.
@@ -59,10 +70,12 @@ func (b *Bus) recordKind(ctx context.Context, m *Message, in SendInput, resultFi
 		return ""
 	}
 
-	kind, source := in.Kind, "sender"
+	source := "sender"
 	if kind == "" {
 		source = "none"
-		if match := kindPrefix.FindStringSubmatch(strings.TrimSpace(m.Content)); match != nil {
+	}
+	if in.Kind == "" {
+		if match := kindPrefix.FindStringSubmatch(strings.TrimLeftFunc(m.Content, unicode.IsSpace)); match != nil {
 			if candidate := strings.ToLower(match[1]); kindRoutes[candidate] != "" {
 				kind, source = candidate, "prefix"
 			}
@@ -77,10 +90,15 @@ func (b *Bus) recordKind(ctx context.Context, m *Message, in SendInput, resultFi
 	if m.Meta == nil {
 		m.Meta = make(map[string]string)
 	}
-	m.Meta["kind"], m.Meta["kind_source"], m.Meta["state"], m.Meta["route"] = kind, source, in.State, route
+	if source == "prefix" {
+		m.Meta["kind"] = kind
+	}
+	m.Meta["kind_source"], m.Meta["route"] = source, route
 
 	var warning, note string
 	switch {
+	case invalid:
+		warning, note = "invalid", "choose a listed kind and use a listed state only with status."
 	case kind == "result" && !resultFits:
 		warning, note = "result_not_answer", "a result should answer the recipient or follow a thread they are part of."
 	case kind == "ack" && AsksQuestions(*m):

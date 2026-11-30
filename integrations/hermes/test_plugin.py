@@ -191,6 +191,25 @@ class ToolDescriptionTest(unittest.TestCase):
         for phrase in ("not running", "held", "warm", "50 minutes"):
             self.assertIn(phrase, description)
 
+    def test_the_send_tool_and_intro_keep_priority_guidance_in_shadow_mode(self):
+        _, _, description, properties, _ = next(tool for tool in plugin.TOOLS if tool[0] == "birdie_send_message")
+        intro = plugin.Network.intro(types.SimpleNamespace(agent="hermes"))
+        for text in (description, intro):
+            with self.subTest(text=text):
+                for phrase in ("p0", "stop sign", "p1", "new task or question", "p3", "progress"):
+                    self.assertIn(phrase, text)
+        self.assertIn("what this message is; recorded for the inbox report and shown to the recipient",
+                      properties["kind"]["description"])
+
+    def test_heartbeat_notices_do_not_claim_kind_awareness(self):
+        bus = mock.Mock()
+        bus.call.return_value = {"id": "m1", "status": "queued"}
+        result = plugin.notifier(bus)("peer", "HeartBeat: task waiting")
+        self.assertTrue(result["ok"], result)
+        body = bus.call.call_args.args[2]
+        self.assertNotIn("kind_aware", body)
+        self.assertEqual(body["priority"], "p1")
+
 
 class PluginTest(PluginCase):
     KEEP_WARM = ("⟦pulse o:wake/occurrence a:1⟧ [HeartBeat 2.0 · keep-warm wake]"

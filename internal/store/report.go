@@ -109,7 +109,7 @@ mail AS MATERIALIZED (
   UNION ALL SELECT recipient, 'kind_source', kind_source, '', count(*), 0, 0, 0, NULL, NULL
     FROM shadow GROUP BY recipient, kind_source
   UNION ALL SELECT recipient, 'kind_warning', kind_warning, '', count(*), 0, 0, 0, NULL, NULL
-    FROM shadow WHERE kind_warning IN ('result_not_answer', 'ack_asks', 'missing') GROUP BY recipient, kind_warning
+    FROM shadow WHERE kind_warning IN ('result_not_answer', 'ack_asks', 'missing', 'invalid') GROUP BY recipient, kind_warning
   UNION ALL SELECT recipient, 'sender', sender, session, count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, sender, session
   UNION ALL SELECT recipient, 'no_action_by_sender', sender, '', count(*) FILTER (WHERE window_closed AND no_action),
     count(*) FILTER (WHERE window_closed), count(*) FILTER (WHERE NOT window_closed), 0, NULL, NULL FROM mail GROUP BY recipient, sender

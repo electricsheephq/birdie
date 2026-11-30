@@ -64,6 +64,7 @@ func TestReportCountsExactlyTheRecordedWouldRoutesSourcesAndWarnings(t *testing.
 		{"alice", "turn", "prefix", "result_not_answer"},
 		{"alice", "now", "none", "missing"},
 		{"alice", "stored", "sender", "ack_asks"},
+		{"alice", "digest", "none", "invalid"},
 		{"alice", "", "", ""},
 		{"alice", "", "sender", "missing"},
 		{"alice", "legacy-route", "sender", "legacy-warning"},
@@ -86,9 +87,9 @@ func TestReportCountsExactlyTheRecordedWouldRoutesSourcesAndWarnings(t *testing.
 		t.Fatalf("report = %s, %v", &out, err)
 	}
 	for section, want := range map[string]map[string]int{
-		"route":        {"digest": 2, "turn": 2, "now": 1, "stored": 1},
-		"kind_source":  {"none": 2, "prefix": 2, "sender": 2},
-		"kind_warning": {"missing": 2, "result_not_answer": 2, "ack_asks": 1},
+		"route":        {"digest": 3, "turn": 2, "now": 1, "stored": 1},
+		"kind_source":  {"none": 3, "prefix": 2, "sender": 2},
+		"kind_warning": {"missing": 2, "result_not_answer": 2, "ack_asks": 1, "invalid": 1},
 	} {
 		got := map[string]int{}
 		for _, count := range report.Recipients[0].Sections[section] {
@@ -103,9 +104,9 @@ func TestReportCountsExactlyTheRecordedWouldRoutesSourcesAndWarnings(t *testing.
 		t.Fatal(err)
 	}
 	want := "- Would route:\n" +
-		"  - By route: digest: 2. turn: 2. now: 1. stored: 1.\n" +
-		"  - By kind source: none: 2. prefix: 2. sender: 2.\n" +
-		"  - By kind warning: missing: 2. result_not_answer: 2. ack_asks: 1.\n"
+		"  - By route: digest: 3. turn: 2. now: 1. stored: 1.\n" +
+		"  - By kind source: none: 3. prefix: 2. sender: 2.\n" +
+		"  - By kind warning: missing: 2. result_not_answer: 2. ack_asks: 1. invalid: 1.\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("Markdown counts differ from %q: %s", want, &out)
 	}
