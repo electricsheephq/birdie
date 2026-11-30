@@ -987,7 +987,7 @@ class PluginTest(PluginCase):
             ctx.hooks["on_session_finalize"](session_id="quiet-test", reason="shutdown")
             thread.assert_not_called()
         report, = self.quiet_report_posts(network)
-        self.assertEqual(report.kwargs, {"timeout": 1})
+        self.assertEqual(report.kwargs, {"timeout": 2})
         self.assertEqual(report.args[2], {
             "to": message["from"], "thread_id": message["thread_id"], "from_session": conversation.id,
             "priority": "p1", "meta": {plugin.QUIET_REPORT: "true"},

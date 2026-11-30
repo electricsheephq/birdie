@@ -104,8 +104,8 @@ completion when the end hook is missing. At gateway shutdown, Birdie reports
 the unended turns of chats that are running a turn as interrupted, within
 about 3 seconds. A quiet turn that failed in an idle chat, with no later turn
 before a restart, is lost, because tracking is in memory only. Plugin reload
-sends no report. A push that goes
-back to the inbox before any turn shows it only adds a note for you.
+sends no report. A push that goes back to the inbox before any turn shows it
+only adds a note for you.
 
 Birdie offers up to five notes, plus a count of any older ones, on the next turn
 without a Birdie frame. When Hermes supplies a turn ID, Birdie can offer the
