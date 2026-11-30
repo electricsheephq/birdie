@@ -617,6 +617,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 
 	thread := in.ThreadID
 	joins := in.InReplyTo != "" // it answers, or follows up in, a conversation that exists
+	var pinned string           // the session the thread says should get this
 	var parent Message
 	if in.InReplyTo != "" {
 		var err error
@@ -638,6 +639,12 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 			if parent.From == from {
 				in.To = parent.To
 			}
+		}
+		// An answer goes back to the session that asked.
+		if in.To == parent.From {
+			pinned = parent.FromSession
+		} else if in.To == parent.To {
+			pinned = parent.ToSession
 		}
 	} else if thread != "" {
 		exists, member, err := b.store.ThreadAccess(ctx, thread, from)
@@ -668,16 +675,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	} else if err != nil {
 		return Message{}, err
 	}
-	var toSession, overridden string
-	if in.InReplyTo != "" {
-		// Use the session on the addressed side of the parent message.
-		switch to.Name {
-		case parent.From:
-			toSession = parent.FromSession
-		case parent.To:
-			toSession = parent.ToSession
-		}
-	}
+	toSession := pinned
+	var overridden string
 	var others []SessionRef // running sessions with the name that were passed over
 	name := addr.Session
 	if addr.Session != "" {
@@ -685,8 +684,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		if err != nil {
 			return Message{}, err
 		}
-		if toSession != "" && toSession != s.ID {
-			overridden = s.ID
+		if in.InReplyTo != "" && from != to.Name && to.Name == parent.From &&
+			parent.FromSession != "" && parent.FromSession != s.ID && b.running(ctx, to.Name, parent.FromSession) {
+			toSession, overridden = parent.FromSession, s.ID
 		} else {
 			toSession, others = s.ID, more
 		}
@@ -764,7 +764,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		m.Note += "; " + othersNote(to, name, others)
 	}
 	if overridden != "" {
-		m.Note += ". This answer goes to the session that asked, not " + b.sessionLabel(ctx, to, overridden) + "."
+		asker := b.sessionLabel(ctx, to, toSession)
+		named := b.sessionLabel(ctx, to, overridden)
+		m.Note += fmt.Sprintf(". This answer goes to the session that asked (%s), not %s.", asker, named)
 	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
