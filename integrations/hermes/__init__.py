@@ -242,7 +242,9 @@ def frame_header(message):
 
 def via_line(message):
     via = (message.get("meta") or {}).get("via")
-    return clean_frame_text(f"Sent via a {via} of {message.get('from', '')}, not its main session") if via else ""
+    if via not in ("delegate", "background"):  # rows from an older daemon were never filtered
+        return ""
+    return clean_frame_text(f"Sent via a {via} of {message.get('from', '')}, not its main session")
 
 
 def frame(message, pushed=False):

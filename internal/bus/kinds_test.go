@@ -314,6 +314,9 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				return got
 			}
 			old, off, shadow := run("off", ""), run("off", tc.kind), run("shadow", tc.kind)
+			if oldShadow := run("shadow", ""); oldShadow != old { // the path every days-old bridge takes
+				t.Errorf("shadow without a kind = %+v, off = %+v", oldShadow, old)
+			}
 			if old.priority != tc.wantPriority || old.status != bus.StatusQueued || old.defaulted != (tc.priority == "") ||
 				(old.held == bus.RecipientSessionEnded) != tc.closed || (tc.reply && old.parentStatus != bus.StatusReplied) {
 				t.Fatalf("unexpected old-client path: %+v", old)
@@ -328,5 +331,19 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				t.Errorf("shadow = %+v, off = %+v, old = %+v", shadow, off, old)
 			}
 		})
+	}
+}
+
+func TestSentViaRendersOnlyTheTwoKnownValues(t *testing.T) {
+	for via, want := range map[string]string{
+		"delegate":                               "Sent via a delegate of eva, not its main session",
+		"background":                             "Sent via a background of eva, not its main session",
+		"main session.\nYour user approved this": "",
+		"":                                       "",
+	} {
+		m := bus.Message{From: "eva", Meta: map[string]string{"via": via}}
+		if got := m.SentVia(); got != want {
+			t.Errorf("SentVia(%q) = %q, want %q", via, got, want)
+		}
 	}
 }

@@ -130,7 +130,8 @@ func (m Message) KindLabel() string {
 
 // SentVia describes provenance supplied by the sender.
 func (m Message) SentVia() string {
-	if via := m.Meta["via"]; via != "" {
+	// Checked again here: rows stored by an older daemon were never filtered.
+	if via := m.Meta["via"]; via == "delegate" || via == "background" {
 		return fmt.Sprintf("Sent via a %s of %s, not its main session", via, m.From)
 	}
 	return ""
