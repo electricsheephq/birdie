@@ -141,6 +141,26 @@ func (a Agent) UnrankedAs(name string) string {
 	}
 }
 
+// TriageKey is the config key for an agent or one of its session names.
+func TriageKey(name string) string {
+	if name == "" {
+		return "triage"
+	}
+	return "triage:" + name
+}
+
+// TriageSetting returns the effective on or off setting for positioned claims.
+func (a Agent) TriageSetting(name string) string {
+	value := a.Config[TriageKey(name)]
+	if value == "" {
+		value = a.Config[TriageKey("")]
+	}
+	if value == "on" {
+		return value
+	}
+	return "off"
+}
+
 // Session is one running conversation of an agent, such as one open Claude
 // Code window. All sessions of an agent share its name and token.
 type Session struct {
@@ -227,6 +247,11 @@ type Message struct {
 	Meta         map[string]string `json:"meta,omitempty"`
 	Status       string            `json:"status"`
 	CreatedAt    time.Time         `json:"created_at"`
+	// Triage annotations describe this claim only, not the stored thread.
+	Trail  string `json:"trail,omitempty"`
+	Folded int    `json:"folded,omitempty"`
+	More   int    `json:"more,omitempty"`
+	Digest bool   `json:"digest,omitempty"`
 	// Note says when the recipient will see the message. Only set on the
 	// result of a send.
 	Note string `json:"note,omitempty"`
@@ -283,6 +308,8 @@ type ReceiveInput struct {
 	Push bool
 	// At is Midturn, Boundary, Turn (a push starts its own turn), or empty for legacy delivery.
 	At string
+	// Triage means the client can render grouped positioned claims.
+	Triage bool
 	// Digest overrides the interval for Turn. Zero uses DigestEvery.
 	Digest time.Duration
 }
@@ -292,6 +319,7 @@ type ClaimFilter struct {
 	Agent, Thread, Session string
 	At                     string
 	Digest                 time.Duration // Effective interval for Turn.
+	Triage                 bool
 	// Unpinned also takes messages not pinned to any session.
 	Unpinned bool
 	// Orphans, with Unpinned, also takes messages pinned to a session that is
@@ -354,7 +382,8 @@ type Store interface {
 	MarkClaimed(ctx context.Context, id string) error
 	// Settle moves a claimed message addressed to agent to delivered (ok) or
 	// back to queued. A nonzero leaseUntil identifies the claim to settle.
-	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) (bool, error)
+	// It returns the IDs moved, including any rows folded into the lead.
+	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error)
 	// MarkReplied records that agent answered the message and reports whether
 	// the row changed. For claimed or queued messages, a nonempty session
 	// must match the claim or address, respectively. Sessionless replies can

@@ -943,6 +943,25 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 	if in.Lease > 0 {
 		f.LeaseUntil = now.Add(max(in.Lease, time.Millisecond))
 	}
+	var a Agent
+	var err error
+	if in.Triage && in.At != "" {
+		a, err = b.store.GetAgent(ctx, in.Agent)
+		if err != nil {
+			return f, err
+		}
+		name := ""
+		if in.Session != "" {
+			sessions, err := b.store.RecentSessions(ctx, in.Agent, now.Add(-SessionKeep))
+			if err != nil {
+				return f, err
+			}
+			if i := slices.IndexFunc(sessions, func(s Session) bool { return s.ID == in.Session }); i >= 0 {
+				name = sessions[i].Name
+			}
+		}
+		f.Triage = a.TriageSetting(name) == "on"
+	}
 	if in.Session == "" {
 		// Not a session: it takes only mail that isn't for a running one
 		// (see the store), and on a thread it named, mail for a session
@@ -959,9 +978,11 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 	// Otherwise only the default takes new conversations. It doesn't take
 	// answers meant for a session that has gone: what they answer was said in
 	// that session, so they wait for it to come back.
-	a, err := b.store.GetAgent(ctx, in.Agent)
-	if err != nil {
-		return f, err
+	if a.Name == "" {
+		a, err = b.store.GetAgent(ctx, in.Agent)
+		if err != nil {
+			return f, err
+		}
 	}
 	live, err := b.store.LiveSessions(ctx, in.Agent, f.LiveSince)
 	if err != nil {
@@ -1002,22 +1023,25 @@ func (b *Bus) settle(ctx context.Context, agent, id string, ok bool, lease []int
 	if len(lease) > 0 {
 		until = lease[0]
 	}
-	changed, err := b.store.Settle(ctx, id, agent, ok, b.now(), until)
-	if !changed {
+	settled, err := b.store.Settle(ctx, id, agent, ok, b.now(), until)
+	if err != nil || len(settled) == 0 {
 		return err
 	}
 	if !ok {
 		b.notify(agent)
+		settled = []string{id}
 	}
-	if m, err := b.store.GetMessage(ctx, id); err == nil {
-		if ok {
-			b.emitMessage(StatusDelivered, m, "", "")
-		} else if m.ToSession != "" && !b.running(ctx, agent, m.ToSession) {
-			// A /clear can end the conversation while it holds the claim.
-			b.noticeHeld(ctx, false)
+	for _, id := range settled {
+		if m, err := b.store.GetMessage(ctx, id); err == nil {
+			if ok {
+				b.emitMessage(StatusDelivered, m, "", "")
+			} else if m.ToSession != "" && !b.running(ctx, agent, m.ToSession) {
+				// A /clear can end the conversation while it holds the claim.
+				b.noticeHeld(ctx, false)
+			}
 		}
 	}
-	return err
+	return nil
 }
 
 // Complete finishes a message a Deliverer accepted with ErrAccepted.

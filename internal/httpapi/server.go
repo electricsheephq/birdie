@@ -95,6 +95,7 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	}
 	in := bus.ReceiveInput{Agent: a.Name, Thread: r.URL.Query().Get("thread_id"), Session: r.URL.Query().Get("session"), Wait: wait,
 		Push: r.URL.Query().Get("push") == "1", At: r.URL.Query().Get("at")}
+	in.Triage = in.At != "" && r.URL.Query().Get("triage") == "1"
 	if in.At == bus.Turn {
 		if v := r.URL.Query().Get("digest"); strings.TrimLeft(v, "0123456789") == "" {
 			// ParseUint saturates at 16 bits on overflow. Cap seconds before converting to a duration.

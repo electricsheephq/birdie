@@ -54,6 +54,7 @@ Usage:
   birdie session default AGENT [NAME]
   birdie session fallback AGENT [on|off]
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
+  birdie session triage AGENT[/NAME] [on|off]
   birdie session pull-only ADDRESS on|off
   birdie send --as NAME --to AGENT[/SESSION] [--thread ID] [--context TEXT] [--wanted TEXT] MESSAGE
   birdie reply --as NAME MSG_ID MESSAGE
@@ -294,6 +295,9 @@ func session(ctx context.Context, args []string) error {
 		return err
 	}
 	defer st.Close()
+	if len(args) > 0 && args[0] == "triage" {
+		return sessionTriage(ctx, st, args[1:])
+	}
 	b := bus.New(st, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	return sessionCmd(ctx, b, func(agent, name string) error {
 		if err := st.SetAgentConfig(ctx, agent, "default_session", name); err != nil {
@@ -367,6 +371,28 @@ func session(ctx context.Context, args []string) error {
 		}
 		return nil
 	}, args)
+}
+
+func sessionTriage(ctx context.Context, st *store.SQLite, args []string) error {
+	usage := errors.New("usage: birdie session triage AGENT[/NAME] [on|off]")
+	if len(args) < 1 || len(args) > 2 || (len(args) == 2 && args[1] != "on" && args[1] != "off") {
+		return usage
+	}
+	addr, err := bus.ParseAddress(args[0])
+	if err != nil || !bus.ValidName(addr.Agent) || addr.Node != "" || addr.ID != "" {
+		return usage
+	}
+	if len(args) == 2 {
+		if err := st.SetAgentConfig(ctx, addr.Agent, bus.TriageKey(addr.Session), args[1]); err != nil {
+			return fmt.Errorf("set triage for %q: %w", addr, err)
+		}
+	}
+	a, err := st.GetAgent(ctx, addr.Agent)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: triage is %s\n", addr, a.TriageSetting(addr.Session))
+	return nil
 }
 
 func send(ctx context.Context, args []string) error {

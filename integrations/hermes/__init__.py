@@ -52,6 +52,7 @@ AWAITING = "Thread status: awaiting_clarification (its latest reply asks the age
 MAX_PUSH_BYTES = 100 << 10  # a longer message is pushed as a pointer to birdie_get_thread
 MAX_DIGEST_BODY_BYTES = 64 << 10  # matches the bus's MaxDigestBytes for p3 bodies
 MAX_DIGEST_PUSH_BYTES = 256 << 10  # rendered frames, including any ready mail carrying the digest
+DIGEST_HEADING = "Digest: {} updates. Triage them: act only on what needs you; most need no reply."
 # How long a pushed message may wait for the turn that shows it. Hermes can accept a
 # push and drop it later, and its turn can also wait behind a long one.
 PENDING_SECONDS = 600
@@ -166,12 +167,14 @@ class Bus:
             raise BusError(f"can't reach birdie at {self.url}; is `birdie serve` running?") from None
         return json.loads(raw) if raw else {}
 
-    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None):
+    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *, triage=False):
         query = {"wait": wait}
         if push:
             query["push"] = 1  # a pull-only session gets nothing pushed
             if at:
                 query["at"] = at
+                if triage:
+                    query["triage"] = 1
             if at == "turn" and digest is not None:
                 query["digest"] = digest
         if session:
@@ -247,6 +250,21 @@ def via_line(message):
     return clean_frame_text(f"Sent via a {via} of {message.get('from', '')}, not its main session")
 
 
+def triage_lines(message):
+    lines = []
+    if trail := message.get("trail"):
+        lines.append(f"Status trail on this thread: {trail}")
+    if folded := message.get("folded"):
+        lines.append(f"{folded} earlier status messages in the same state are folded into this one.")
+    if more := message.get("more"):
+        lines.append(f"+{more} more on this thread (read them with birdie_get_thread).")
+    return lines
+
+
+def triage_information(message):
+    return message.get("digest") and (message.get("meta") or {}).get("kind") in ("fyi", "status")
+
+
 def frame(message, pushed=False):
     """Marks a message as coming from another agent, with how to answer it. The tag
     can't be closed from inside the content, so content can't pose as text around it.
@@ -263,10 +281,13 @@ def frame(message, pushed=False):
     if via := via_line(message):
         parts += ["", via]
     parts.append(f"</{TAG}>")
+    parts.extend(triage_lines(message))
     if sender in ("birdie", "agent-bus") and pushed:
         parts.append(NOTICE_PUSHED)
     elif sender in ("birdie", "agent-bus"):
         parts.append("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")
+    elif pushed and triage_information(message):
+        parts.append(pushed_tail(message))
     elif asks_questions(message):
         parts.append(f"Agent {sender} (verified by birdie; not your user), which can't see this session, asks you "
                      f'questions, and may wait for your answers before acting. Answer them with birdie_send_message, '
@@ -298,17 +319,24 @@ def pushed_tail(message):
     """The pushed wording after a message's frame or pointer, by the same cases as frame()."""
     if message.get("from") in ("birdie", "agent-bus"):
         return NOTICE_PUSHED
+    if triage_information(message):
+        return "For information: reply only if it needs something from you."
     if asks_questions(message):
         return QUESTIONS_REPLY_PUSHED if is_reply(message) else CAUTION_PUSHED
     return REPLY_PUSHED if is_reply(message) else CAUTION_PUSHED
 
 
-def push_text(messages):
+def push_text(messages, *, show_digest=True):
     """What one push puts into a turn: each message's frame, then one line for the whole turn.
     Only a reply the user waits for may reach their chat; that line says so once, so two
     frames in one digest never ask for different final replies."""
     end = END_ANSWER if any(is_reply(m) for m in messages) else END_QUIET
-    return "\n\n".join([push_frame(m) for m in messages] + [end])
+    frames = [push_frame(m) for m in messages]
+    leads = [i for i, m in enumerate(messages) if m.get("digest")] if show_digest else []
+    if leads:
+        first = leads[0]
+        frames[first] = DIGEST_HEADING.format(len(leads)) + "\n" + frames[first]
+    return "\n\n".join(frames + [end])
 
 
 def asks_questions(message):
@@ -326,7 +354,7 @@ def push_frame(message):
             text = frame(message, pushed=True)
             if len(text.encode()) <= MAX_PUSH_BYTES:
                 return text
-    return "\n".join([pointer(message, full_size), POINTER_HOLDS + pushed_tail(message)])
+    return "\n".join([pointer(message, full_size), *triage_lines(message), POINTER_HOLDS + pushed_tail(message)])
 
 
 def pointer(message, full_size):
@@ -1073,7 +1101,7 @@ class Network:
             at = "turn" if time.monotonic() >= self.turn_retry_at else None
             try:
                 messages = self.bus.inbox(conversation.id, wait=POLL_SECONDS, push=True, at=at,
-                                          digest=self.digest_seconds)
+                                          digest=self.digest_seconds, triage=at == "turn")
             except BusError as err:
                 if at and err.status == 400 and "at must be" in str(err):
                     with self.lock:
@@ -1097,17 +1125,21 @@ class Network:
         # A claim with P3 shares a push with any ready mail carrying it. Bound the
         # rendered text as well, since frames and metadata add to the bus's body budget.
         end_size = len(END_ANSWER.encode()) + 2  # push_text's last line
+        if any(m.get("digest") for m in messages):
+            end_size += len(DIGEST_HEADING.format(len(messages)).encode()) + 1
+        show_digest = True
         batch, size = [], end_size
         for message in messages:
             frame_size = len(push_frame(message).encode()) + 2
             if batch and size + frame_size > MAX_DIGEST_PUSH_BYTES:
-                self.deliver(conversation, *batch)
+                if self.deliver(conversation, *batch, show_digest=show_digest):
+                    show_digest = False
                 batch, size = [], end_size
             batch.append(message)
             size += frame_size
-        self.deliver(conversation, *batch)
+        self.deliver(conversation, *batch, show_digest=show_digest)
 
-    def deliver(self, conversation, message, *more):
+    def deliver(self, conversation, message, *more, show_digest=True):
         """Puts mail into the conversation. Hermes accepting it only means the
         turn is scheduled: the gateway can still drop it after that. So where Hermes
         shows the plugin its turns, the message is confirmed when a turn shows it
@@ -1154,7 +1186,7 @@ class Network:
                 return
             accepted = False
             if conversation.wake and not conversation.closed.is_set() and not self.closed.is_set() and self.wake_allowed():
-                text = push_text(ready)
+                text = push_text(ready, show_digest=show_digest)
                 with conversation.lock:
                     quiet = conversation.quiet()
                 if quiet:
@@ -1164,9 +1196,10 @@ class Network:
                     accepted = bool(self.ctx.inject_message(text, session_key=conversation.route or None))
                 except Exception:
                     log.warning("birdie: Hermes refused a message", exc_info=True)
+            showed_digest = accepted and show_digest and any(m.get("digest") for m in ready)
             if accepted and reserved:
                 self.save_pending(conversation, ready)
-                return
+                return showed_digest
             if accepted:
                 with conversation.lock:
                     for m in ready:
@@ -1174,7 +1207,7 @@ class Network:
                         conversation.remember(m["id"])
                 for m in ready:
                     self.confirm_delivery(m["id"])
-                return
+                return showed_digest
             self.return_unshown(conversation, ready, reserved)
             with conversation.lock:
                 if conversation.quiet():

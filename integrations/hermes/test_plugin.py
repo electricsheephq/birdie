@@ -219,6 +219,77 @@ class ToolDescriptionTest(unittest.TestCase):
         self.assertEqual(body["priority"], "p1")
 
 
+class TriageTest(unittest.TestCase):
+    def test_triage_notes_leave_the_stored_fingerprint_intact_and_confirm_after_reload(self):
+        stored = {"id": "m1", "thread_id": "t", "from": "peer", "to_session": "s1",
+                  "content": "running", "priority": "p3", "meta": {"kind": "status", "state": "running"}}
+        lead = dict(stored, digest=True, trail="running x3", folded=2)
+        ready = {"id": "m0", "thread_id": "t", "from": "peer", "content": "ready", "priority": "p1", "more": 3}
+        fyi = {"id": "m2", "thread_id": "t", "from": "peer", "content": "FYI",
+               "priority": "p3", "digest": True, "meta": {"kind": "fyi"}}
+        turn = plugin.push_text([ready, lead, fyi])
+        self.assertEqual(turn.count("Digest: "), 1)
+        self.assertIn('Digest: 2 updates. Triage them: act only on what needs you; most need no reply.\n'
+                      '<birdie-message from="peer" message_id="m1"', turn)
+        self.assertIn("</birdie-message>\n+3 more on this thread (read them with birdie_get_thread).", turn)
+        self.assertIn('state="running">\nrunning\n</birdie-message>\nStatus trail on this thread: running x3\n'
+                      '2 earlier status messages in the same state are folded into this one.\n'
+                      'For information: reply only if it needs something from you.', turn)
+        self.assertIn("FYI\n</birdie-message>\nFor information: reply only if it needs something from you.", turn)
+        self.assertEqual(plugin.frame_fingerprint(plugin.push_frame(lead)),
+                         plugin.frame_fingerprint(plugin.push_frame(stored)))
+        self.assertTrue(plugin.shown_in(stored, turn))
+
+        # A fresh plugin copy confirms a retained turn from the stored thread.
+        network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
+        conversation = plugin.Conversation("s1", "", "", True)
+        with mock.patch.object(network, "save_pending"), mock.patch.object(network.bus, "ack") as ack, \
+                mock.patch.object(network.bus, "call", return_value={"messages": [stored]}):
+            network.confirm_shown(conversation, turn)
+        ack.assert_called_once_with("m1", timeout=plugin.CONFIRM_SECONDS)
+
+    def test_only_the_turn_delivery_poll_advertises_triage(self):
+        network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
+        conversation = plugin.Conversation("s1", "", "", True)
+        conversation.wake = True
+        queries = []
+
+        def claim(method, path, **kwargs):
+            queries.append(urllib.parse.parse_qs(urllib.parse.urlsplit(path).query))
+            conversation.closed.set()
+            return {}
+
+        with mock.patch.object(network.bus, "call", side_effect=claim):
+            network.deliver_loop(conversation)
+            conversation.closed.clear()
+            network.turn_retry_at = time.monotonic() + 60
+            network.deliver_loop(conversation)
+            network.bus.inbox("s1")
+        self.assertEqual(queries[0].get("at"), ["turn"])
+        self.assertEqual(queries[0].get("triage"), ["1"])
+        self.assertNotIn("triage", queries[1])
+        self.assertNotIn("triage", queries[2])
+
+    def test_waiter_sees_triage_fields_passed_from_delivery(self):
+        network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
+        conversation = plugin.Conversation("s1", "", "", True)
+        conversation.wake = True
+        lead = {"id": "m1", "thread_id": "t", "from": "peer", "content": "running",
+                "meta": {"kind": "status", "state": "running"}, "priority": "p3",
+                "digest": True, "trail": "running x2", "folded": 1}
+        ready = {"id": "m2", "thread_id": "other", "from": "peer", "content": "ready", "more": 3}
+        with mock.patch.object(network, "save_pending"), mock.patch.object(network.bus, "ack"):
+            for message, notes in ((lead, ["Status trail on this thread: running x2", "1 earlier status"]),
+                                   (ready, ["+3 more on this thread (read them with birdie_get_thread)."])):
+                # The waiter is registered before it reports its session. Hand it the
+                # claimed JSON then, rather than running a background poller.
+                with mock.patch.object(network, "pushing", return_value=True), \
+                        mock.patch.object(network, "report", side_effect=lambda _: network.deliver(conversation, message)):
+                    text = network.wait_for_reply(conversation, {"thread_id": message["thread_id"], "timeout_seconds": 1})
+                for note in notes:
+                    self.assertIn(note, text)
+
+
 class PluginTest(PluginCase):
     KEEP_WARM = ("⟦pulse o:wake/occurrence a:1⟧ [HeartBeat 2.0 · keep-warm wake]"
                  "\nThis turn only keeps the prompt cache warm. Do no work and call no tools. Reply with exactly: [SILENT]")

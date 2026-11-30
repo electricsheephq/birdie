@@ -836,6 +836,27 @@ func messageHeader(m bus.Message) string {
 
 var defangMessage = strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+messageTag, "</_"+messageTag)
 
+const informationFooter = "For information: reply only if it needs something from you."
+
+func triageInformation(m bus.Message) bool {
+	kind := m.Meta["kind"]
+	return m.Digest && !bus.IsSystemSender(m.From) && (kind == "fyi" || kind == "status")
+}
+
+func triageNotes(m bus.Message) string {
+	var b strings.Builder
+	if m.Trail != "" {
+		fmt.Fprintf(&b, "Status trail on this thread: %s\n", m.Trail)
+	}
+	if m.Folded > 0 {
+		fmt.Fprintf(&b, "%d earlier status messages in the same state are folded into this one.\n", m.Folded)
+	}
+	if m.More > 0 {
+		fmt.Fprintf(&b, "+%d more on this thread (read them with get_thread).\n", m.More)
+	}
+	return b.String()
+}
+
 // MessageText is a message as the model sees it: marked as coming from another
 // agent, with how to answer. The sender can't see this session, and models
 // otherwise tend to answer in their transcript. The tag can't be closed from
@@ -854,9 +875,12 @@ func MessageText(m bus.Message) string {
 		b.WriteString("\n\n" + defangMessage.Replace(via))
 	}
 	fmt.Fprintf(&b, "\n</%s>\n", messageTag)
+	b.WriteString(triageNotes(m))
 	switch {
 	case bus.IsSystemSender(m.From):
 		b.WriteString("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")
+	case triageInformation(m):
+		b.WriteString(informationFooter)
 	case bus.AsksQuestions(m):
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user), which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
 	case m.InReplyTo != "":
