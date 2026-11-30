@@ -160,6 +160,81 @@ func TestAnswersGoBackToTheSessionThatAsked(t *testing.T) {
 	}
 }
 
+func TestRepliesAndFollowUpsKeepTheParentSession(t *testing.T) {
+	const overrideNote = "This answer goes to the session that asked, not Claude Code · listener."
+	for _, tc := range []struct {
+		name, to, wantSession                                string
+		followUp, unpinned, threadOnly, newMessage, wantNote bool
+	}{
+		{name: "different session", to: "claude/listener", wantSession: "asker", wantNote: true},
+		{name: "bare agent", to: "claude", wantSession: "asker"},
+		{name: "omitted recipient", wantSession: "asker"},
+		{name: "same session", to: "claude/desk", wantSession: "asker"},
+		{name: "follow-up to own message", to: "claude/listener-id", wantSession: "asker", followUp: true, wantNote: true},
+		{name: "parent without a session", to: "claude/listener", wantSession: "listener-id", unpinned: true},
+		{name: "follow-up by thread ID", to: "claude/listener", wantSession: "listener-id", threadOnly: true},
+		{name: "new message", to: "claude/listener", wantSession: "listener-id", newMessage: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			b, st := newBus(t)
+			addAgent(t, st, "bot", nil)
+			addAgent(t, st, "claude", nil)
+			now := time.Now()
+			report(t, b, "claude", "asker", "desk", bus.TierPush, now)
+			report(t, b, "claude", "listener-id", "listener", bus.TierPush, now)
+
+			in := bus.SendInput{To: tc.to, Content: "answer"}
+			if !tc.newMessage {
+				from := "claude"
+				request := bus.SendInput{To: "bot", Content: "question", FromSession: "asker"}
+				if tc.unpinned {
+					request.FromSession = ""
+				}
+				if tc.followUp {
+					from = "bot"
+					request.To, request.FromSession = "claude/desk", ""
+				}
+				parent, err := b.Send(ctx, from, request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.followUp {
+					take(t, b, "claude", "asker")
+				}
+				if tc.threadOnly {
+					in.ThreadID = parent.ThreadID
+				} else {
+					in.InReplyTo = parent.ID
+				}
+			}
+
+			got, err := b.Send(ctx, "bot", in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ToSession != tc.wantSession {
+				t.Errorf("sent to %q, want %q", got.ToSession, tc.wantSession)
+			}
+			if tc.wantNote && !strings.HasSuffix(got.Note, overrideNote) {
+				t.Errorf("note %q does not end with %q", got.Note, overrideNote)
+			}
+			if !tc.wantNote && strings.Contains(got.Note, "This answer goes to") {
+				t.Errorf("unexpected override in note %q", got.Note)
+			}
+			if tc.wantNote {
+				if msgs := take(t, b, "claude", "listener-id"); len(msgs) != 0 {
+					t.Errorf("listener got %+v", msgs)
+				}
+				msgs := take(t, b, "claude", tc.wantSession)
+				if len(msgs) != 1 || msgs[0].ID != got.ID {
+					t.Errorf("pinned session got %+v, want %s", msgs, got.ID)
+				}
+			}
+		})
+	}
+}
+
 // An answer sent after its session closed must not reach a session opened
 // since, however recent: issue #1.
 func TestAnswerToAClosedSessionWaitsForIt(t *testing.T) {
