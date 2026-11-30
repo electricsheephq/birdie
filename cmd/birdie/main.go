@@ -54,7 +54,7 @@ Usage:
   birdie session default AGENT [NAME]
   birdie session fallback AGENT [on|off]
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
-  birdie session triage AGENT[/NAME] [on|off]
+  birdie session triage AGENT[/NAME] [on|off|inherit]
   birdie session pull-only ADDRESS on|off
   birdie send --as NAME --to AGENT[/SESSION] [--thread ID] [--context TEXT] [--wanted TEXT] MESSAGE
   birdie reply --as NAME MSG_ID MESSAGE
@@ -290,15 +290,18 @@ func runMCP(ctx context.Context, args []string) error {
 }
 
 func session(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | triage AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off")
+	}
 	st, err := store.Open(defaultDB())
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	if len(args) > 0 && args[0] == "triage" {
-		return sessionTriage(ctx, st, args[1:])
-	}
 	b := bus.New(st, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if args[0] == "triage" {
+		return sessionTriage(ctx, b, st, args[1:])
+	}
 	return sessionCmd(ctx, b, func(agent, name string) error {
 		if err := st.SetAgentConfig(ctx, agent, "default_session", name); err != nil {
 			return fmt.Errorf("set default for %q: %w", agent, err)
@@ -352,19 +355,7 @@ func session(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Printf("%s: unranked mail is handled as %s\n", addr, a.UnrankedAs(addr.Session))
-		if len(covers) > 0 {
-			var labels []string
-			for _, s := range covers {
-				state := "stopped"
-				if s.Running {
-					state = "running"
-				}
-				labels = append(labels, s.Address+" ("+state+")")
-			}
-			fmt.Printf("covers: %s\n", strings.Join(labels, ", "))
-		} else if addr.Session != "" {
-			fmt.Println("no session has this name yet")
-		}
+		printSessionSettingCoverage(addr.Session, covers)
 		if addr.Session != "" && bus.PicksSession(a) {
 			// Mail to an agent that picks its own session is left unpinned when sent, so only the agent-wide value covers it.
 			fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, a.UnrankedAs(""))
@@ -373,17 +364,35 @@ func session(ctx context.Context, args []string) error {
 	}, args)
 }
 
-func sessionTriage(ctx context.Context, st *store.SQLite, args []string) error {
-	usage := errors.New("usage: birdie session triage AGENT[/NAME] [on|off]")
-	if len(args) < 1 || len(args) > 2 || (len(args) == 2 && args[1] != "on" && args[1] != "off") {
+func sessionTriage(ctx context.Context, b *bus.Bus, st *store.SQLite, args []string) error {
+	usage := errors.New("usage: birdie session triage AGENT[/NAME] [on|off|inherit] (inherit requires a session name or address)")
+	if len(args) < 1 || len(args) > 2 {
 		return usage
 	}
 	addr, err := bus.ParseAddress(args[0])
-	if err != nil || !bus.ValidName(addr.Agent) || addr.Node != "" || addr.ID != "" {
+	if err != nil || !bus.ValidName(addr.Agent) || addr.Node != "" {
 		return usage
 	}
+	var covers []bus.Session
+	if addr.Session != "" {
+		a, err := st.GetAgent(ctx, addr.Agent)
+		if err != nil {
+			return err
+		}
+		name, sessions, err := b.UnrankedTarget(ctx, a, addr)
+		if err != nil {
+			return err
+		}
+		addr.Session, addr.ID, covers = name, "", sessions
+	}
 	if len(args) == 2 {
-		if err := st.SetAgentConfig(ctx, addr.Agent, bus.TriageKey(addr.Session), args[1]); err != nil {
+		value := args[1]
+		if value == "inherit" && addr.Session != "" {
+			value = ""
+		} else if value != "on" && value != "off" {
+			return usage
+		}
+		if err := st.SetAgentConfig(ctx, addr.Agent, bus.TriageKey(addr.Session), value); err != nil {
 			return fmt.Errorf("set triage for %q: %w", addr, err)
 		}
 	}
@@ -392,7 +401,24 @@ func sessionTriage(ctx context.Context, st *store.SQLite, args []string) error {
 		return err
 	}
 	fmt.Printf("%s: triage is %s\n", addr, a.TriageSetting(addr.Session))
+	printSessionSettingCoverage(addr.Session, covers)
 	return nil
+}
+
+func printSessionSettingCoverage(name string, covers []bus.Session) {
+	if len(covers) > 0 {
+		var labels []string
+		for _, s := range covers {
+			state := "stopped"
+			if s.Running {
+				state = "running"
+			}
+			labels = append(labels, s.Address+" ("+state+")")
+		}
+		fmt.Printf("covers: %s\n", strings.Join(labels, ", "))
+	} else if name != "" {
+		fmt.Println("no session has this name yet")
+	}
 }
 
 func send(ctx context.Context, args []string) error {

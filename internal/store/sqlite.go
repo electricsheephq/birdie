@@ -609,8 +609,12 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		return nil, 0, err
 	}
 	var delivered any
+	reclaimed := make(map[string]bool)
 	for i := range msgs {
 		m := &msgs[i]
+		if positioned && f.Triage && m.Status != bus.StatusQueued {
+			reclaimed[m.ID] = true
+		}
 		m.ContentBytes = pointers[m.ID]
 		m.Status = bus.StatusClaimed
 		if f.LeaseUntil.IsZero() {
@@ -622,7 +626,7 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 	out := msgs
 	var folded map[string]string
 	if positioned && f.Triage {
-		out, folded = bus.TriageClaim(msgs)
+		out, folded = bus.TriageClaim(msgs, reclaimed)
 	}
 	reserved := false
 	for _, m := range msgs {

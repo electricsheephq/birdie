@@ -12,13 +12,18 @@ func blandStatus(state string) bool {
 
 // TriageClaim groups an already selected claim in sequence order. It annotates
 // the visible leads and returns the final lead ID of every hidden row.
-func TriageClaim(msgs []Message) ([]Message, map[string]string) {
+// The client may have shown reclaimed rows already, so they get no folds or trails.
+func TriageClaim(msgs []Message, reclaimed map[string]bool) ([]Message, map[string]string) {
 	folded := make(map[string]string)
 	ready := make(map[string]int)
+	freshReady := make(map[string]int)
 	status := make(map[[2]string][]int)
 	for i, m := range msgs {
 		if m.Priority != "p3" {
 			ready[m.ThreadID] = i
+			if !reclaimed[m.ID] {
+				freshReady[m.ThreadID] = i
+			}
 		}
 		if m.Meta["kind"] == "status" {
 			key := [2]string{m.From, m.ThreadID}
@@ -28,32 +33,35 @@ func TriageClaim(msgs []Message) ([]Message, map[string]string) {
 	for _, group := range status {
 		leads := make(map[string]int)
 		var states []string
+		distinct, hasFold := false, false
 		for _, i := range slices.Backward(group) {
 			m := msgs[i]
 			state := m.Meta["state"]
 			if blandStatus(state) || state == "blocked" || state == "failing" {
+				distinct = distinct || (len(states) > 0 && state != states[0])
 				states = append(states, state)
 			}
 			if m.Priority == "p3" && blandStatus(state) {
 				if lead, found := leads[state]; found {
 					folded[m.ID] = msgs[lead].ID
 					msgs[lead].Folded++
-				} else {
+					hasFold = true
+				} else if !reclaimed[m.ID] {
 					leads[state] = i
 				}
 			}
 		}
-		// Any fold contributes at least two states to this trail.
-		if len(states) > 1 {
-			msgs[group[len(group)-1]].Trail = formatTrail(states)
+		last := &msgs[group[len(group)-1]]
+		if !reclaimed[last.ID] && (distinct || hasFold) {
+			last.Trail = formatTrail(states)
 		}
 	}
 
 	kept := make(map[string]int)
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := &msgs[i]
-		lead, rides := ready[m.ThreadID]
-		if !rides || m.Priority != "p3" || folded[m.ID] != "" {
+		lead, canCap := freshReady[m.ThreadID]
+		if !canCap || m.Priority != "p3" || folded[m.ID] != "" {
 			continue
 		}
 		kind := m.Meta["kind"]
@@ -61,7 +69,7 @@ func TriageClaim(msgs []Message) ([]Message, map[string]string) {
 			kept[m.ThreadID]++
 			if kept[m.ThreadID] > 10 {
 				folded[m.ID] = msgs[lead].ID
-				msgs[lead].More++
+				msgs[lead].More += 1 + m.Folded
 			}
 		}
 	}

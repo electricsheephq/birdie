@@ -42,7 +42,7 @@ func TestTriageClaudeSocketShowsOneHeaderAndNotesOutsideTheFrames(t *testing.T) 
 	}
 	frame := f.frame(t, want...)
 	if strings.Count(frame, "Digest: ") != 1 || !strings.Contains(frame, "Digest: 10 updates. Triage them: act only on what needs you; most need no reply.\n<birdie-message") ||
-		!strings.Contains(frame, "</birdie-message>\n+1 more on this thread (read them with get_thread).") ||
+		!strings.Contains(frame, "</birdie-message>\n+2 more on this thread (read them with get_thread).") ||
 		!strings.Contains(frame, "</birdie-message>\nFor information: reply only if it needs something from you.") {
 		t.Fatalf("triage socket frame: %s", frame)
 	}

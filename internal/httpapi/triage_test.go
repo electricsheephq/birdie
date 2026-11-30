@@ -20,14 +20,6 @@ import (
 	"birdie/internal/store"
 )
 
-type digestMessage struct {
-	bus.Message
-	Trail  string `json:"trail"`
-	Folded int    `json:"folded"`
-	More   int    `json:"more"`
-	Digest bool   `json:"digest"`
-}
-
 type triageInbox struct {
 	t   *testing.T
 	b   *bus.Bus
@@ -98,10 +90,10 @@ func (f *triageInbox) request(method, path string, want int) string {
 	return res.Body.String()
 }
 
-func (f *triageInbox) claim(query string, want ...string) ([]digestMessage, string) {
+func (f *triageInbox) claim(query string, want ...string) ([]bus.Message, string) {
 	f.t.Helper()
 	raw := f.request("GET", "/v1/inbox?push=1&session=desk&lease=5"+query, 200)
-	var out struct{ Messages []digestMessage }
+	var out struct{ Messages []bus.Message }
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		f.t.Fatal(err)
 	}
@@ -157,15 +149,15 @@ const positionedTriage = "&at=boundary&triage=1"
 
 func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 	type observation struct {
-		claim, note string
-		text        []string
-		rows        []claimRow
-		releases    [][4]int64
+		claims, text []string
+		note         string
+		rows         []claimRow
+		releases     [][4]int64
 	}
-	run := func(setting, query string) observation {
+	run := func(t *testing.T, setting, query string, digest time.Duration) observation {
 		f := newTriageInbox(t)
 		f.setting("triage", setting)
-		f.claim("&at=boundary")
+		_, initial := f.claim(query)
 		note, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p3"})
 		if err != nil {
 			t.Fatal(err)
@@ -176,21 +168,42 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 		f.add("old", "t", "alice", "p3", "status", "running", "")
 		f.add("new", "t", "alice", "p3", "status", "running", "")
 		f.add("failure", "t", "alice", "p3", "status", "failing", "")
-		f.add("ready", "t", "alice", "p1", "", "", "")
-		f.now = f.now.Add(bus.Coalesce)
-		msgs, raw := f.claim(query, "ready", "old", "new", "failure")
-		out := observation{claim: raw, note: note.Note, releases: f.releases()}
+		want := []string{"old", "new", "failure"}
+		out := observation{claims: []string{initial}, note: note.Note}
+		if digest == 0 {
+			f.add("ready", "t", "alice", "p1", "", "", "")
+			f.now = f.now.Add(bus.Coalesce)
+			want = append([]string{"ready"}, want...)
+		} else {
+			f.now = f.now.Add(bus.DigestEvery)
+			_, beforeDigest := f.claim(query)
+			out.claims = append(out.claims, beforeDigest)
+			f.now = f.now.Add(digest - bus.DigestEvery)
+		}
+		msgs, raw := f.claim(query, want...)
+		out.claims = append(out.claims, raw)
+		out.releases = f.releases()
 		for _, m := range msgs {
-			out.text = append(out.text, mcpserver.PushText(m.Message))
+			out.text = append(out.text, mcpserver.PushText(m))
 			out.rows = append(out.rows, f.row(m.ID))
 		}
 		return out
 	}
-	want := run("", "&at=boundary")
-	for _, tc := range [][2]string{{"", positionedTriage}, {"off", positionedTriage}, {"on", "&at=boundary"}} {
-		if got := run(tc[0], tc[1]); !reflect.DeepEqual(got, want) {
-			t.Errorf("setting %q, query %q changed the baseline: got %+v, want %+v", tc[0], tc[1], got, want)
-		}
+	for _, leg := range []struct {
+		name, position string
+		digest         time.Duration
+	}{
+		{"boundary", "&at=boundary", 0}, {"turn", "&at=turn&digest=2400", 40 * time.Minute},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			want := run(t, "", leg.position, leg.digest)
+			capable := leg.position + "&triage=1"
+			for _, tc := range [][2]string{{"", capable}, {"off", capable}, {"on", leg.position}} {
+				if got := run(t, tc[0], tc[1], leg.digest); !reflect.DeepEqual(got, want) {
+					t.Errorf("setting %q, query %q changed the baseline: got %+v, want %+v", tc[0], tc[1], got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -262,8 +275,8 @@ func TestTriageFlushesBesideTheNewestReadyRowAndCapsOnlyBlandUpdates(t *testing.
 	f.add("digest-failing", "else", "alice", "p3", "status", "failing", "")
 	f.now = f.now.Add(bus.Coalesce)
 	msgs, _ := f.claim(positionedTriage, append(want, "digest-blocked", "digest-failing", "digest-other")...)
-	if msgs[1].More != 4 || msgs[1].Digest {
-		t.Fatalf("ready row = %+v, want more=4 including the capped status lead", msgs[1])
+	if msgs[1].More != 5 || msgs[1].Digest {
+		t.Fatalf("ready row = %+v, want more=5 including both capped status rows", msgs[1])
 	}
 	f.request("POST", "/v1/messages/ready/ack", 204)
 	for _, id := range []string{"fyi-00", "fyi-01", "fyi-02", "old-running", "new-running"} {
@@ -399,5 +412,75 @@ func TestTriageRefoldsExpiredRowsIntoANewLead(t *testing.T) {
 		if r := f.row(id); r.status != bus.StatusDelivered || r.lease != 0 {
 			t.Errorf("%s left unsettled: %+v", id, r)
 		}
+	}
+}
+
+func TestTriageDoesNotCapFYIsIntoAReclaimedReadyRow(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	f.add("ready", "t", "alice", "p1", "", "", "")
+	f.now = f.now.Add(bus.Coalesce)
+	f.claim(positionedTriage, "ready")
+
+	want := []string{"ready"}
+	for i := range 13 {
+		id := fmt.Sprintf("fyi-%02d", i)
+		f.add(id, "t", "alice", "p3", "fyi", "", "")
+		want = append(want, id)
+	}
+	f.now = f.now.Add(6 * time.Second)
+	msgs, _ := f.claim(positionedTriage, want...)
+	if msgs[0].More != 0 {
+		t.Errorf("reclaimed ready row more = %d, want 0", msgs[0].More)
+	}
+	f.request("POST", "/v1/messages/ready/ack", 204)
+	if row := f.row("ready"); row.status != bus.StatusDelivered {
+		t.Errorf("ready after ack: %+v", row)
+	}
+	for _, id := range want[1:] {
+		if row := f.row(id); row.status != bus.StatusClaimed {
+			t.Errorf("%s followed the ready row's ack: %+v", id, row)
+		}
+	}
+}
+
+func TestTriageKeepsANewerReclaimedStatusVisibleWithoutATrail(t *testing.T) {
+	f := newTriageInbox(t)
+	f.add("blocked", "t", "alice", "p3", "status", "blocked", "")
+	f.add("fresh", "t", "alice", "p3", "status", "running", "")
+	f.add("reclaimed", "t", "alice", "p3", "status", "running", "")
+	f.now = f.now.Add(bus.DigestEvery)
+	f.claim(positionedTriage, "blocked", "fresh", "reclaimed")
+	f.request("POST", "/v1/messages/fresh/nack", 204)
+
+	f.setting("triage", "on")
+	f.now = f.now.Add(bus.DigestEvery)
+	msgs, _ := f.claim(positionedTriage, "blocked", "fresh", "reclaimed")
+	if m := msgs[2]; m.Folded != 0 || m.Trail != "" {
+		t.Errorf("newer reclaimed status: folded=%d, trail=%q", m.Folded, m.Trail)
+	}
+}
+
+func TestTriageShowsATrailForDistinctStatesOrAnActualFold(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		want          []string
+		trail         string
+	}{
+		{"failing", "failing", []string{"first", "second"}, ""},
+		{"blocked", "failing", []string{"first", "second"}, "blocked -> failing"},
+		{"running", "running", []string{"second"}, "running x2"},
+	} {
+		t.Run(tc.first+"/"+tc.second, func(t *testing.T) {
+			f := newTriageInbox(t)
+			f.setting("triage", "on")
+			f.add("first", "t", "alice", "p3", "status", tc.first, "")
+			f.add("second", "t", "alice", "p3", "status", tc.second, "")
+			f.now = f.now.Add(bus.DigestEvery)
+			msgs, _ := f.claim(positionedTriage, tc.want...)
+			if got := msgs[len(msgs)-1].Trail; got != tc.trail {
+				t.Errorf("trail = %q, want %q", got, tc.trail)
+			}
+		})
 	}
 }

@@ -401,7 +401,7 @@ birdie agent list | rm NAME
 birdie agent prompt grok-bot [--save]
 birdie session list [--all] | default AGENT [NAME]
 birdie session unranked AGENT[/NAME] [immediate|p1|p3]
-birdie session triage AGENT[/NAME] [on|off]
+birdie session triage AGENT[/NAME] [on|off|inherit]
 birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
@@ -421,7 +421,9 @@ or use `immediate` to keep a session's mail unranked even if its agent uses p1 o
 
 Use `birdie session triage AGENT[/NAME] on` to group selected digest updates in
 Claude Code socket pushes and Hermes turns. Triage defaults to off. Named settings
-override agent settings. Omit the value to read the effective setting.
+override agent settings. Pass a name or an address from `birdie session list`
+to select the session name. Omit the value to read the effective setting, or
+use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
 `list_agents`.
