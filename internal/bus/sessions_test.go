@@ -161,7 +161,7 @@ func TestAnswersGoBackToTheSessionThatAsked(t *testing.T) {
 }
 
 func TestAnswersPreferTheLiveAskerOverADifferentExplicitSession(t *testing.T) {
-	const overrideNote = "This answer goes to the session that asked (Claude Code · desk), not Claude Code · listener."
+	const overrideNote = "This answer goes to the session that asked (Claude Code · desk), not Claude Code · listener. To reach Claude Code · listener instead, send with thread_id and no in_reply_to."
 	for _, tc := range []struct {
 		name, to, wantSession                                string
 		followUp, unpinned, threadOnly, newMessage, wantNote bool
@@ -1426,5 +1426,29 @@ func TestASleepIsToldFromSlowDelivery(t *testing.T) {
 		if got := bus.Asleep(c.wall, c.mono, c.waiting); got != c.want {
 			t.Errorf("%s: asleep = %v", c.name, got)
 		}
+	}
+}
+
+func TestTheOverrideNoteTellsSameNamedSessionsApart(t *testing.T) {
+	ctx := context.Background()
+	b, st := newBus(t)
+	addAgent(t, st, "eva", nil)
+	addAgent(t, st, "claude", nil)
+	now := time.Now()
+	report(t, b, "claude", "asker", "desk", bus.TierPush, now.Add(-time.Minute))
+	report(t, b, "claude", "other", "desk", bus.TierPush, now)
+	parent, err := b.Send(ctx, "claude", bus.SendInput{To: "eva", Content: "question", FromSession: "asker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := b.Send(ctx, "eva", bus.SendInput{To: "claude/desk", InReplyTo: parent.ID, Content: "answer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ToSession != "asker" {
+		t.Fatalf("answer went to %q, want the asker", got.ToSession)
+	}
+	if !strings.Contains(got.Note, "(Claude Code · desk asker), not Claude Code · desk other.") {
+		t.Fatalf("note doesn't tell the two desks apart: %q", got.Note)
 	}
 }

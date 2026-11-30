@@ -766,7 +766,11 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if overridden != "" {
 		asker := b.sessionLabel(ctx, to, toSession)
 		named := b.sessionLabel(ctx, to, overridden)
-		m.Note += fmt.Sprintf(". This answer goes to the session that asked (%s), not %s.", asker, named)
+		if asker == named {
+			// Two sessions can share a name; the ids tell them apart.
+			asker, named = asker+" "+toSession, named+" "+overridden
+		}
+		m.Note += fmt.Sprintf(". This answer goes to the session that asked (%s), not %s. To reach %s instead, send with thread_id and no in_reply_to.", asker, named, named)
 	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
