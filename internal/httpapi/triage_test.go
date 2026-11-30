@@ -225,32 +225,31 @@ func TestTheQuietHoldDoesNotReleaseEarlyOrCarryADueDigestIntoTheCold(t *testing.
 	for arrival := time.Duration(0); arrival <= time.Hour; arrival += step {
 		for end := time.Duration(0); end <= time.Hour; end += step {
 			for _, busy := range []bool{false, true} {
-				for _, recordEnd := range []bool{false, true} {
-					if end == 0 && recordEnd {
-						continue
-					}
-					name := fmt.Sprintf("arrival=%s/end=%s/busy=%t/recordEnd=%t", arrival, end, busy, recordEnd)
-					t.Run(name, func(t *testing.T) {
-						checkQuietDigestTimeline(t, arrival, end, busy, recordEnd, step)
-					})
-				}
+				name := fmt.Sprintf("arrival=%s/end=%s/busy=%t", arrival, end, busy)
+				t.Run(name, func(t *testing.T) {
+					checkQuietDigestTimeline(t, arrival, end, busy, step)
+				})
 			}
 		}
 	}
 }
 
-func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy, recordEnd bool, step time.Duration) {
+func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy bool, step time.Duration) {
 	t.Helper()
+	const digest = 40 * time.Minute
 	legacy, triage := newTriageInbox(t), newTriageInbox(t)
 	triage.setting("triage", "on")
 	start := triage.now
-	ownerAt, lastWarm := start, start
-	legacyAt := time.Duration(-1)
-	triageReleased := false
+	activeAt, ownerAt := start, start
+	legacy.reportActiveAt(activeAt)
+	triage.reportActiveAt(activeAt)
+	dueAt := start.Add(arrival + digest)
+	ageLimit := start.Add(arrival + bus.MaxDigest)
+	legacyReleased, triageReleased := false, false
 	claim := func(f *triageInbox, enabled bool, ownerBusy bool) bool {
 		t.Helper()
 		messages, err := f.b.ReceiveFor(context.Background(), bus.ReceiveInput{
-			Agent: "bob", Session: "desk", At: bus.Turn, Digest: 40 * time.Minute, Push: true, Lease: 5 * time.Second,
+			Agent: "bob", Session: "desk", At: bus.Turn, Digest: digest, Push: true, Lease: 5 * time.Second,
 			Triage: enabled, OwnerAt: ownerAt, OwnerBusy: ownerBusy,
 		})
 		if err != nil {
@@ -262,15 +261,7 @@ func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy, re
 		now := start.Add(elapsed)
 		legacy.now, triage.now = now, now
 		if end > 0 && elapsed == end {
-			lastWarm = now
-			// The legacy claim observes real activity via active_at. Exercise
-			// both recency sources in triage while keeping the same warmth.
-			legacy.reportActiveAt(now)
-			if recordEnd {
-				ownerAt = now
-			} else {
-				triage.reportActiveAt(now)
-			}
+			ownerAt = now
 		}
 		if elapsed == arrival {
 			for _, f := range []*triageInbox{legacy, triage} {
@@ -278,25 +269,36 @@ func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy, re
 			}
 		}
 		ownerBusy := busy && (end == 0 || elapsed < end) && elapsed < bus.MaxDigest
-		if legacyAt < 0 && claim(legacy, false, ownerBusy) {
-			legacyAt = elapsed
-		}
-		if !triageReleased && claim(triage, true, ownerBusy) {
-			if legacyAt < 0 {
-				t.Fatalf("triage released early at S+%s", elapsed)
+		// Both claims use the same due rule. There is no previous digest in this timeline.
+		due := !now.Before(dueAt)
+		if !legacyReleased {
+			legacyReleased = claim(legacy, false, ownerBusy)
+			if want := due && now.Sub(activeAt) <= bus.CacheIdle; legacyReleased != want {
+				t.Fatalf("untriaged release at S+%s = %t, want %t", elapsed, legacyReleased, want)
 			}
-			if now.Sub(lastWarm) > bus.CacheIdle {
+		}
+		// Triage uses lastWarm = max(active_at, owner_at). The untriaged claim
+		// reads active_at only, which Hermes reports at turn starts only.
+		lastWarm := activeAt
+		if ownerAt.After(lastWarm) {
+			lastWarm = ownerAt
+		}
+		warm := now.Sub(lastWarm) <= bus.CacheIdle
+		if !triageReleased && claim(triage, true, ownerBusy) {
+			if !due {
+				t.Fatalf("triage released early at S+%s, due at S+%s", elapsed, dueAt.Sub(start))
+			}
+			if !warm {
 				t.Fatalf("triage released in a cold session at S+%s", elapsed)
 			}
 			triageReleased = true
 		}
-		if legacyAt >= 0 && !triageReleased {
+		if due && warm && !triageReleased {
 			pause := !ownerBusy && now.Sub(ownerAt) >= bus.QuietGap
 			warmMargin := lastWarm.Add(bus.CacheIdle - bus.QuietGap)
-			ageLimit := start.Add(arrival + bus.MaxDigest)
-			if pause || !now.Before(warmMargin) || !now.Before(ageLimit) || elapsed-legacyAt >= bus.MaxDigest {
-				t.Fatalf("legacy released at S+%s, triage still held at S+%s (pause=%t, warm margin S+%s, age limit S+%s)",
-					legacyAt, elapsed, pause, warmMargin.Sub(start), ageLimit.Sub(start))
+			if pause || !now.Before(warmMargin) || !now.Before(ageLimit) {
+				t.Fatalf("triage still held a due digest at S+%s (pause=%t, warm margin S+%s, age limit S+%s)",
+					elapsed, pause, warmMargin.Sub(start), ageLimit.Sub(start))
 			}
 		}
 	}
@@ -308,7 +310,8 @@ func TestALongOwnerTurnHoldsADueTriageDigestUntilTheOldestUpdateIsFiftyMinutesOl
 	start := f.now
 	f.now = start.Add(5 * time.Minute)
 	f.add("update", "t", "alice", "p3", "status", "running", "")
-	ownerAt := start.Add(10 * time.Minute)
+	// The warmth margin is at S+60m, after the update reaches age 50m at S+55m.
+	ownerAt := start.Add(15 * time.Minute)
 	query := quietTurnClaim + fmt.Sprintf("&owner_at=%d&owner_busy=1", ownerAt.UnixMilli())
 	f.now = start.Add(45 * time.Minute)
 	f.reportActiveAt(start)
