@@ -455,18 +455,25 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		if oldestP3.Int64 > cutoff || lastDigest > cutoff {
 			return holdP3, false, nil
 		}
-		var warm bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions
-			WHERE agent = ? AND id = ? AND active_at >= ?)`, f.Agent, f.Session, now.Add(-bus.CacheIdle).UnixMilli()).Scan(&warm)
+		var activeAt sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT MAX(active_at) FROM sessions
+			WHERE agent = ? AND id = ?`, f.Agent, f.Session).Scan(&activeAt)
 		if err != nil {
 			return "", false, err
 		}
+		warm := activeAt.Valid && activeAt.Int64 >= now.Add(-bus.CacheIdle).UnixMilli()
 		ownerAge := now.Sub(f.OwnerAt)
 		ownerWarm := f.Triage && !f.OwnerAt.IsZero() && ownerAge >= 0 && ownerAge <= bus.CacheIdle
 		if !warm && !ownerWarm {
 			return holdP3, false, nil
 		}
+		lastWarm := activeAt.Int64
+		if ownerWarm && (!activeAt.Valid || f.OwnerAt.UnixMilli() > lastWarm) {
+			lastWarm = f.OwnerAt.UnixMilli()
+		}
+		// The quiet hold never moves a digest across the cache-idle line.
 		if f.Triage && (f.OwnerBusy || (ownerWarm && ownerAge < bus.QuietGap)) &&
+			lastWarm > now.Add(-(bus.CacheIdle-bus.QuietGap)).UnixMilli() &&
 			oldestP3.Int64 > now.Add(-bus.MaxDigest).UnixMilli() {
 			return holdP3, false, nil
 		}
