@@ -101,7 +101,10 @@ as an answer, even a short acknowledgement. Reports need a Hermes core that
 passes turn IDs to the hooks. Birdie infers a missing answer at the next turn,
 reset, delete, or finalize. At those boundaries an output hook counts as
 completion when the end hook is missing. At gateway shutdown, Birdie reports
-unended turns as interrupted. Plugin reload sends no report. A push that goes
+the unended turns of chats that are running a turn as interrupted, within
+about 3 seconds. A quiet turn that failed in an idle chat, with no later turn
+before a restart, is lost, because tracking is in memory only. Plugin reload
+sends no report. A push that goes
 back to the inbox before any turn shows it only adds a note for you.
 
 Birdie offers up to five notes, plus a count of any older ones, on the next turn

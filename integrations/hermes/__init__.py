@@ -1041,7 +1041,7 @@ class Network:
     def send_quiet_reports(self, conversation, recipients, ending, *, deadline=None):
         content = f"The {self.agent} turn that carried your message {ending}"
         for sender, thread in recipients:
-            timeout = NOTIFY_SECONDS if deadline is None else min(3, deadline - time.monotonic())
+            timeout = NOTIFY_SECONDS if deadline is None else min(1, deadline - time.monotonic())
             if timeout <= 0:
                 break
             try:
@@ -1113,7 +1113,8 @@ class Network:
                         self.finish_quiet_turns(conversation, interrupted=interrupted)
                         ended.append(conversation)
         if interrupted:
-            deadline = time.monotonic() + 10
+            # Other plugins share the core's 10 s finalize budget; the local bus answers in milliseconds.
+            deadline = time.monotonic() + 3
             for turn in interrupted:
                 self.report_quiet_failure(turn, "interrupted", "the gateway restarted", shutdown_deadline=deadline)
         for conversation in ended:
