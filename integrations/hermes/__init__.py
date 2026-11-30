@@ -424,7 +424,6 @@ class Conversation:
         self.muted = collections.OrderedDict()  # message id -> (sender, thread, preview, is_report)
         self.quiet_notes = collections.deque(maxlen=MAX_QUIET_NOTES)
         self.quiet_notes_omitted = 0
-        self.saw_end_hook = False  # some runtimes bypass the hooks entirely
         self.send_stamp = 0
         self.sent_threads = {}  # (recipient, thread) -> send stamp since the last turn boundary
         # Pushed and accepted by Hermes, but no turn has shown them yet:
@@ -948,8 +947,7 @@ class Network:
                 # A turn on another conversation might still be running at capacity.
                 _, evicted = self.quiet_turns.popitem(last=False)
                 with evicted.conversation.lock:
-                    if evicted.conversation.saw_end_hook:
-                        evicted.conversation.restore_quiet_notes(evicted.notes, evicted.omitted)
+                    evicted.conversation.restore_quiet_notes(evicted.notes, evicted.omitted)
                     if evicted.messages and not evicted.finalized:
                         evicted.conversation.queue_quiet_note("The outcome of a quiet Birdie turn is unknown.")
             return notes + ([f"and {omitted} more"] if omitted else [])
@@ -974,9 +972,6 @@ class Network:
             if (turn := self.quiet_turns.get(turn_id)) is not None:
                 # Hermes can emit output for an incomplete turn. The end hook has the verdict.
                 turn.finalized = True
-                turn.conversation.saw_end_hook = True
-            elif turn_id and conversation is not None:
-                conversation.saw_end_hook = True
         if conversation is not None:
             with conversation.lock:
                 owner, turn = conversation.quiet_owner
@@ -987,24 +982,23 @@ class Network:
                     turn_exit_reason="", **_):
         with self.lock:
             turn = self.quiet_turns.pop(turn_id, None)
-            conversation = turn.conversation if turn is not None else self.conversations.get(self.sessions.get(session_id))
-            if turn_id and conversation is not None:
-                conversation.saw_end_hook = True
             blocked = turn_exit_reason == "blocked_by_plugin_pre_llm_call"
             if turn is not None and (blocked or not completed):
                 status = "blocked" if blocked else "interrupted" if interrupted else "failed" if failed else "stopped"
                 reason = str(turn_exit_reason or "").strip()[:120] or "unknown"
                 self.report_quiet_failure(turn, status, reason)
 
-    def finish_quiet_turns(self, conversation, *, except_turn="", infer=True):
-        """Infer the verdict at a boundary, for a caller that holds the Network lock."""
+    def finish_quiet_turns(self, conversation, *, except_turn="", interrupted=None):
+        """Retire turns at a boundary, for a caller that holds the Network lock."""
         for turn_id, turn in list(self.quiet_turns.items()):
             if turn_id != except_turn and turn.conversation is conversation:
                 del self.quiet_turns[turn_id]
-                if infer and conversation.saw_end_hook and not turn.finalized:
+                if interrupted is not None:
+                    interrupted.append(turn)
+                elif not turn.finalized:
                     self.report_quiet_failure(turn, "ended without an answer")
 
-    def report_quiet_failure(self, turn, status, reason=None):
+    def report_quiet_failure(self, turn, status, reason=None, *, shutdown_deadline=None):
         conversation = turn.conversation
         messages = list(turn.messages.values())
         agent_messages = [message for message in messages if message[0] not in ("", "birdie", "agent-bus")]
@@ -1012,8 +1006,9 @@ class Network:
             recipients = list(dict.fromkeys((sender, thread) for sender, thread, _, is_report in agent_messages
                                             if not is_report
                                             and conversation.sent_threads.get((sender, thread), 0) <= turn.bound_at))
-            conversation.restore_quiet_notes(turn.notes, turn.omitted)
-            if messages:
+            if shutdown_deadline is None:
+                conversation.restore_quiet_notes(turn.notes, turn.omitted)
+            if shutdown_deadline is None and messages:
                 outcome = f"{status} ({reason})" if reason else status
                 senders = ", ".join(dict.fromkeys(sender for sender, _, _, _ in agent_messages))
                 previews = ", ".join(json.dumps(preview, ensure_ascii=False)
@@ -1029,7 +1024,13 @@ class Network:
                     summary = f"no agent senders. Birdie notices: {previews}."
                 conversation.queue_quiet_note(f"A quiet Birdie turn {outcome}: {summary}")
         if recipients:
+            if shutdown_deadline is not None:
+                ending = (f"was {status} when its gateway restarted, before it answered. "
+                          "It may resume after the restart; resend if no answer comes.")
+                self.send_quiet_reports(conversation, recipients, ending, deadline=shutdown_deadline)
+                return
             ending = f"ended ({status}: {reason}) before it answered" if reason else status
+            ending += ". You may resend or ask again later."
             try:
                 threading.Thread(target=copy_context().run,
                                  args=(self.send_quiet_reports, conversation, recipients, ending),
@@ -1037,15 +1038,17 @@ class Network:
             except RuntimeError:
                 log.debug("birdie: couldn't start a quiet turn report", exc_info=True)
 
-    def send_quiet_reports(self, conversation, recipients, ending):
-        content = (f"The {self.agent} turn that carried your message {ending}. "
-                   "You may resend or ask again later.")
+    def send_quiet_reports(self, conversation, recipients, ending, *, deadline=None):
+        content = f"The {self.agent} turn that carried your message {ending}"
         for sender, thread in recipients:
+            timeout = NOTIFY_SECONDS if deadline is None else min(3, deadline - time.monotonic())
+            if timeout <= 0:
+                break
             try:
                 self.bus.call("POST", "/v1/messages", {
                     "to": sender, "thread_id": thread, "content": content, "priority": "p1",
                     "from_session": self.session_of(conversation), "meta": {QUIET_REPORT: "true"},
-                }, timeout=NOTIFY_SECONDS)
+                }, timeout=timeout)
             except Exception:
                 log.debug("birdie: couldn't report a quiet turn to its sender", exc_info=True)
 
@@ -1068,6 +1071,7 @@ class Network:
     def forget(self, session_ids, *, restarting=False):
         """Ends the conversations these Hermes sessions belonged to, once none is left."""
         ended = []
+        interrupted = [] if restarting else None
         with self.lock:
             if self.closed.is_set():
                 return
@@ -1078,7 +1082,7 @@ class Network:
                     if conversation is None or conversation.restart_record is not None:
                         session_ids.remove(sid)
                         if conversation is not None:
-                            self.finish_quiet_turns(conversation, infer=False)
+                            self.finish_quiet_turns(conversation, interrupted=interrupted)
                             with conversation.lock:
                                 conversation.take_quiet_notes()
             records = self.saved_conversations() if session_ids and not restarting else None
@@ -1106,8 +1110,12 @@ class Network:
                     conversation = self.conversations.pop(ident, None)
                     if conversation:
                         conversation.closed.set()
-                        self.finish_quiet_turns(conversation, infer=not restarting)
+                        self.finish_quiet_turns(conversation, interrupted=interrupted)
                         ended.append(conversation)
+        if interrupted:
+            deadline = time.monotonic() + 10
+            for turn in interrupted:
+                self.report_quiet_failure(turn, "interrupted", "the gateway restarted", shutdown_deadline=deadline)
         for conversation in ended:
             self.end(conversation)
 

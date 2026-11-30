@@ -790,8 +790,8 @@ class PluginTest(PluginCase):
         self.assertEqual([quiet for _, _, quiet in ctx.injected], ["full"])
         network.bus.nack.assert_called_once()
 
-    def quiet_report_target(self):
-        ctx = MutingContext()
+    def quiet_report_target(self, *, state=None):
+        ctx = MutingContext(state=state)
         ctx.session_key = lambda: "telegram:quiet-test"
         ctx.session_surface = lambda: "telegram"
         network = self.quiet_push_network(ctx)
@@ -800,7 +800,10 @@ class PluginTest(PluginCase):
         with mock.patch.object(plugin, "Network", return_value=network):
             plugin.register(ctx)
         self.networks.append(network)
-        self.quiet_report_turn(ctx, "initial", "hello")
+        if state is None:
+            self.quiet_report_turn(ctx, "initial", "hello")
+        else:
+            network.restore(False, only_session="quiet-test", platform="telegram")
         return ctx, network, network.conversation("quiet-test")
 
     def with_quiet_report_workers(self, callback, *args, **kwargs):
@@ -884,23 +887,12 @@ class PluginTest(PluginCase):
         self.assertEqual(self.quiet_report_posts(network), [])
         self.assertIsNone(self.quiet_report_turn(ctx, "owner", "hello"))
 
-    def test_turns_without_end_hooks_do_not_infer_a_failure_or_repeat_held_notes(self):
-        ctx, network, conversation = self.quiet_report_target()
-        self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
-        ctx.session_key = lambda: "telegram:another-chat"
-        self.quiet_report_turn(ctx, "elsewhere", "hello", session_id="another-chat")
-        self.end_quiet_report_turn(ctx, "elsewhere", session_id="another-chat", completed=True)
-        ctx.session_key = lambda: "telegram:quiet-test"
-        self.assertIsNone(self.quiet_report_turn(ctx, "owner", "hello"))
-        self.assertEqual(self.quiet_report_posts(network), [])
-        with conversation.lock:
-            conversation.queue_quiet_note("Earlier quiet mail went back to the inbox.")
-        self.assertIn("went back to the inbox", self.quiet_report_turn(ctx, "owner-two", "hello")["context"])
-        self.assertIsNone(self.quiet_report_turn(ctx, "owner-three", "hello"))
-
-    def test_the_next_turn_reports_a_quiet_push_that_never_reached_an_end_hook(self):
-        ctx, network, conversation = self.quiet_report_target()
-        ctx.hooks["post_llm_call"](session_id="quiet-test", turn_id="initial")
+    def test_the_next_owner_turn_reports_the_first_quiet_push_after_restore_without_an_end_hook(self):
+        old_ctx, old_network, old_conversation = self.quiet_report_target()
+        old_network.close()
+        ctx, network, conversation = self.quiet_report_target(state=old_ctx.state)
+        self.assertTrue(conversation.restored)
+        self.assertEqual(conversation.id, old_conversation.id)
         message = self.quiet_push_message()
         self.start_quiet_push(ctx, network, conversation, message)
         ctx.session_key = lambda: "telegram:another-chat"
@@ -918,7 +910,6 @@ class PluginTest(PluginCase):
 
     def test_a_keep_warm_boundary_reports_the_preceding_quiet_turn_and_leaves_its_note(self):
         ctx, network, conversation = self.quiet_report_target()
-        self.end_quiet_report_turn(ctx, "initial", completed=True)
         self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
         self.assertIsNone(self.quiet_report_turn(ctx, "keep-warm", self.KEEP_WARM))
         self.assertEqual(len(self.quiet_report_posts(network)), 1)
@@ -973,7 +964,6 @@ class PluginTest(PluginCase):
         for event in ("on_session_finalize", "on_session_reset", "on_session_delete"):
             with self.subTest(event=event):
                 ctx, network, conversation = self.quiet_report_target()
-                self.end_quiet_report_turn(ctx, "initial", completed=True)
                 message = self.quiet_push_message()
                 self.start_quiet_push(ctx, network, conversation, message)
                 if event == "on_session_reset":
@@ -987,26 +977,60 @@ class PluginTest(PluginCase):
                 self.with_quiet_report_workers(ctx.unload)
                 self.assertEqual(self.quiet_report_posts(network), [report])
 
-    def test_restart_and_unload_drop_an_unended_quiet_turn_without_reporting_it(self):
-        for restarting in (False, True):
-            with self.subTest(restarting=restarting):
-                ctx, network, conversation = self.quiet_report_target()
-                self.end_quiet_report_turn(ctx, "initial", completed=True)
-                self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
-                if restarting:
-                    with conversation.lock:
-                        conversation.queue_quiet_note("Earlier quiet mail went back to the inbox.")
-                    self.with_quiet_report_workers(ctx.hooks["on_session_finalize"], session_id="quiet-test",
-                                                   reason="shutdown")
-                    self.assertFalse(conversation.quiet_notes)
-                else:
-                    self.with_quiet_report_workers(ctx.unload)
-                self.assertNotIn("push", network.quiet_turns)
-                self.assertEqual(self.quiet_report_posts(network), [])
+    def test_gateway_shutdown_reports_an_unended_quiet_turn_synchronously_without_an_owner_note(self):
+        ctx, network, conversation = self.quiet_report_target()
+        message = self.quiet_push_message()
+        self.start_quiet_push(ctx, network, conversation, message)
+        with conversation.lock:
+            conversation.queue_quiet_note("Earlier quiet mail went back to the inbox.")
+        with mock.patch.object(plugin.threading, "Thread") as thread:
+            ctx.hooks["on_session_finalize"](session_id="quiet-test", reason="shutdown")
+            thread.assert_not_called()
+        report, = self.quiet_report_posts(network)
+        self.assertEqual(report.kwargs, {"timeout": 3})
+        self.assertEqual(report.args[2], {
+            "to": message["from"], "thread_id": message["thread_id"], "from_session": conversation.id,
+            "priority": "p1", "meta": {plugin.QUIET_REPORT: "true"},
+            "content": "The hermes turn that carried your message was interrupted when its gateway restarted, "
+                       "before it answered. It may resume after the restart; resend if no answer comes.",
+        })
+        self.assertNotIn("push", network.quiet_turns)
+        self.assertFalse(conversation.quiet_notes)
+
+    def test_gateway_shutdown_reports_once_per_sender_and_thread(self):
+        ctx, network, conversation = self.quiet_report_target()
+        first = self.quiet_push_message()
+        second = self.quiet_push_message("second", thread_id=first["thread_id"])
+        self.start_quiet_push(ctx, network, conversation, first, second)
+        ctx.hooks["on_session_finalize"](session_id="quiet-test", reason="shutdown")
+        report, = self.quiet_report_posts(network)
+        self.assertEqual((report.args[2]["to"], report.args[2]["thread_id"]), (first["from"], first["thread_id"]))
+
+    def test_gateway_shutdown_does_not_report_a_quiet_turn_that_has_ended(self):
+        ctx, network, conversation = self.quiet_report_target()
+        self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
+        self.end_quiet_report_turn(ctx, completed=True)
+        ctx.hooks["on_session_finalize"](session_id="quiet-test", reason="shutdown")
+        self.assertEqual(self.quiet_report_posts(network), [])
+
+    def test_unload_drops_an_unended_quiet_turn_without_reporting_it(self):
+        ctx, network, conversation = self.quiet_report_target()
+        self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
+        self.with_quiet_report_workers(ctx.unload)
+        self.assertNotIn("push", network.quiet_turns)
+        self.assertEqual(self.quiet_report_posts(network), [])
+
+    def test_gateway_shutdown_swallows_a_quiet_report_bus_error(self):
+        ctx, network, conversation = self.quiet_report_target()
+        self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
+        network.bus.call.side_effect = plugin.BusError("bus unavailable")
+        with self.assertLogs(plugin.log, level="DEBUG") as logs:
+            self.assertIsNone(ctx.hooks["on_session_finalize"](session_id="quiet-test", reason="shutdown"))
+        self.assertIn("couldn't report a quiet turn", logs.output[0])
+        self.assertEqual(len(self.quiet_report_posts(network)), 1)
 
     def test_eviction_of_an_unfinished_quiet_turn_gives_only_the_owner_one_unknown_note(self):
         ctx, network, conversation = self.quiet_report_target()
-        self.end_quiet_report_turn(ctx, "initial", completed=True)
         with mock.patch.object(plugin, "MAX_QUIET_TURNS", 1):
             self.start_quiet_push(ctx, network, conversation, self.quiet_push_message())
             ctx.session_key = lambda: "telegram:another-chat"
