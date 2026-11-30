@@ -101,6 +101,7 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 			if ms, err := strconv.ParseInt(r.URL.Query().Get("owner_at"), 10, 64); err == nil && ms > 0 {
 				in.OwnerAt = time.UnixMilli(ms)
 			}
+			in.OwnerBusy = r.URL.Query().Get("owner_busy") == "1"
 		}
 		if v := r.URL.Query().Get("digest"); strings.TrimLeft(v, "0123456789") == "" {
 			// ParseUint saturates at 16 bits on overflow. Cap seconds before converting to a duration.

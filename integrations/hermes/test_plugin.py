@@ -270,7 +270,7 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("triage", queries[1])
         self.assertNotIn("triage", queries[2])
 
-    def test_turn_claims_use_the_current_time_during_an_owner_turn_and_its_end_time_afterward(self):
+    def test_turn_claims_keep_the_owner_start_time_until_the_turn_ends(self):
         network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
         clock = 1_800_000_000
         conversation = network.conversation("s1", "cli")
@@ -282,7 +282,7 @@ class TriageTest(unittest.TestCase):
             if path.startswith("/v1/inbox?"):
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
                 self.assertEqual(query.get("at"), ["turn"])
-                claims.append(int(query["owner_at"][0]) if "owner_at" in query else None)
+                claims.append((query.get("owner_at"), query.get("owner_busy")))
                 conversation.closed.set()
             return {}
 
@@ -313,8 +313,9 @@ class TriageTest(unittest.TestCase):
                 network.after_turn(session_id="s1", turn_id=turn_id)
                 poll()
 
-        self.assertEqual(claims, [None, None, 1_800_000_010_000, 1_800_000_020_000,
-                                  1_800_000_030_000, 1_800_000_030_000, 1_800_000_030_000])
+        running = (["1800000000000"], ["1"])
+        ended = (["1800000030000"], None)
+        self.assertEqual(claims, [(None, None), (None, None), running, running, ended, ended, ended])
 
     def test_waiter_sees_triage_fields_passed_from_delivery(self):
         network = plugin.Network(Context(), {"agent": "hermes", "url": URL})
@@ -353,7 +354,8 @@ class OwnerTurnTest(unittest.TestCase):
         if path.startswith("/v1/inbox?"):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
             self.assertEqual(query.get("at"), ["turn"])
-            self.claims.append(int(query["owner_at"][0]) if "owner_at" in query else None)
+            owner_at = int(query["owner_at"][0]) if "owner_at" in query else None
+            self.claims.append((owner_at, query.get("owner_busy")))
             self.polling.closed.set()
         return {}
 
@@ -366,42 +368,72 @@ class OwnerTurnTest(unittest.TestCase):
     def before(self, turn_id, session_id="s1", **kwargs):
         self.network.before_turn(session_id=session_id, platform="cli", turn_id=turn_id, **kwargs)
 
-    def test_a_turn_without_an_end_hook_stops_refreshing_owner_activity_after_fifty_minutes(self):
+    def test_a_stranded_turn_never_refreshes_its_owner_timestamp_and_expires_at_fifty_minutes(self):
+        started_at = self.clock * 1000
         self.before("old", user_message="hello")
-        self.clock += 50 * 60
-        last_activity = self.clock * 1000
-        self.assertEqual(self.poll(), last_activity)
+        self.clock += 50 * 60 - 1
+        before_expiry = self.poll()
         self.clock += 1
-        self.assertEqual(self.poll(), last_activity)
+        at_expiry = self.poll()
+        self.clock += 25 * 60
+        after_expiry = self.poll()
+        self.assertEqual([before_expiry, at_expiry, after_expiry],
+                         [(started_at, ["1"]), (started_at, None), (started_at, None)])
+        self.clock += 1
+        self.network.after_turn(session_id="s1", turn_id="old")
+        self.assertEqual(self.poll(), (self.clock * 1000, None))
 
     def test_a_new_turn_replaces_a_turn_whose_end_hook_was_missed(self):
         self.before("old", user_message="hello")
         self.clock += 10
+        started_at = self.clock * 1000
         self.before("new", user_message="hello again")
         self.clock += 10
-        self.assertEqual(self.poll(), self.clock * 1000)
+        self.assertEqual(self.poll(), (started_at, ["1"]))
         self.network.after_turn(session_id="s1", turn_id="new")
         ended_at = self.clock * 1000
         self.clock += 10
         self.network.after_turn(session_id="s1", turn_id="old")
-        self.assertEqual(self.poll(), ended_at)
+        self.assertEqual(self.poll(), (ended_at, None))
+
+    def test_compaction_moves_the_running_turn_so_its_end_hook_can_find_it(self):
+        self.before("owner", user_message="hello")
+        conversation = self.network.conversation("s1", create=False)
+        self.network.compacted(session_id="s2", old_session_id="s1")
+        self.assertNotIn("s1", self.network.sessions)
+        self.assertIs(self.network.conversation("s2", create=False), conversation)
+        self.assertEqual(set(conversation.owner_turns), {"s2"})
+        self.clock += 10
+        self.network.after_turn(session_id="s2", turn_id="owner")
+        self.assertEqual(self.poll("s2"), (self.clock * 1000, None))
+
+    def test_an_end_hook_matches_when_either_turn_id_is_missing(self):
+        for start_id, end_id in (("owner", ""), ("", "owner")):
+            with self.subTest(start_id=start_id, end_id=end_id):
+                self.before(start_id, user_message="hello")
+                self.clock += 10
+                self.network.after_turn(session_id="s1", turn_id=end_id)
+                conversation = self.network.conversation("s1", create=False)
+                self.assertFalse(conversation.owner_turns)
+                self.assertEqual(self.poll(), (self.clock * 1000, None))
 
     def test_stopping_clears_all_running_owner_turns(self):
+        started_at = self.clock * 1000
         self.before("first", user_message="hello")
         self.before("second", session_id="s2", user_message="hello")
         self.network.stop(session_key="route")
-        self.assertIsNone(self.poll("s1"))
-        self.assertIsNone(self.poll("s2"))
+        self.assertEqual(self.poll("s1"), (started_at, None))
+        self.assertEqual(self.poll("s2"), (started_at, None))
 
     def test_turns_without_visible_text_never_signal_owner_activity(self):
         self.before("unavailable")
-        self.assertIsNone(self.poll())
+        self.assertEqual(self.poll(), (None, None))
         self.network.sees_turn_text = True
         for kwargs in ({}, {"user_message": None}, {"user_message": ""},
                        {"user_message": [{"type": "image"}, {"type": "image"}]}):
             with self.subTest(kwargs=kwargs):
                 self.before("missing", **kwargs)
-                self.assertIsNone(self.poll())
+                self.assertEqual(self.poll(), (None, None))
 
 
 class PluginTest(PluginCase):

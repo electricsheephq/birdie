@@ -168,7 +168,8 @@ class Bus:
             raise BusError(f"can't reach birdie at {self.url}; is `birdie serve` running?") from None
         return json.loads(raw) if raw else {}
 
-    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *, triage=False, owner_at=None):
+    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *,
+              triage=False, owner_at=None, owner_busy=False):
         query = {"wait": wait}
         if push:
             query["push"] = 1  # a pull-only session gets nothing pushed
@@ -178,8 +179,11 @@ class Bus:
                     query["triage"] = 1
             if at == "turn" and digest is not None:
                 query["digest"] = digest
-            if at == "turn" and triage and owner_at is not None:
-                query["owner_at"] = owner_at
+            if at == "turn" and triage:
+                if owner_at is not None:
+                    query["owner_at"] = owner_at
+                if owner_busy:
+                    query["owner_busy"] = 1
         if session:
             query.update(session=session, lease=LEASE_SECONDS)
         if thread:
@@ -453,7 +457,7 @@ class Conversation:
         self.quiet_until = 0.0
         self.quiet_owner = ("", "")  # Hermes session and turn that requested quiet
         self.owner_turns = {}  # Hermes session id -> (turn id, monotonic start)
-        self.owner_at = None  # Unix ms of the last owner activity
+        self.owner_at = None  # Unix ms of the last observed owner turn start or end
         self.waiting = {}  # thread id -> queue, for a wait_for_reply in progress
         self.shown = {}  # thread id -> messages already put in this conversation
         # Ids of the messages put in this conversation most recently, so one that
@@ -900,6 +904,7 @@ class Network:
                         # only delays a digest, and the bus stops applying this delay at 50 minutes.
                         if self.sees_turn_text and text.strip() and not shown_ids(text):
                             conversation.owner_turns[session_id] = (kwargs.get("turn_id", ""), time.monotonic())
+                            conversation.owner_at = int(time.time() * 1000)
             if keep_warm:
                 if conversation is not None:
                     self.quiet_turn(conversation, session_id, kwargs.get("turn_id", ""), text)
@@ -953,7 +958,7 @@ class Network:
                 if owner == session_id and (not turn_id or not turn or turn == turn_id):
                     conversation.quiet_until = 0.0
                 running = conversation.owner_turns.get(session_id)
-                if running is not None and running[0] == turn_id:
+                if running is not None and (not turn_id or not running[0] or running[0] == turn_id):
                     del conversation.owner_turns[session_id]
                     conversation.owner_at = int(time.time() * 1000)
 
@@ -963,6 +968,10 @@ class Network:
             if ident and session_id:
                 self.sessions[session_id] = ident
                 conversation = self.conversations[ident]
+                with conversation.lock:
+                    running = conversation.owner_turns.pop(old_session_id, None)
+                    if running is not None:
+                        conversation.owner_turns[session_id] = running
                 if conversation.restart_record:
                     self.update_record(conversation, session_id=session_id)
 
@@ -1116,21 +1125,17 @@ class Network:
                 quiet = conversation.quiet()
                 stamp = time.monotonic()
                 at = "turn" if stamp >= self.turn_retry_at else None
-                if conversation.owner_turns:
-                    conversation.owner_turns = {
-                        session: turn for session, turn in conversation.owner_turns.items()
-                        if stamp - turn[1] <= MAX_OWNER_TURN_SECONDS
-                    }
-                    if at and not quiet and conversation.owner_turns:
-                        # Keep the last activity when a turn times out so a due digest can use the warm cache.
-                        conversation.owner_at = int(time.time() * 1000)
+                # An expired entry can still match a real end hook.
+                owner_busy = any(stamp - started < MAX_OWNER_TURN_SECONDS
+                                 for _, started in conversation.owner_turns.values())
                 owner_at = conversation.owner_at
             if quiet:
                 conversation.closed.wait(WAIT_STEP_SECONDS)
                 continue
             try:
                 messages = self.bus.inbox(conversation.id, wait=POLL_SECONDS, push=True, at=at,
-                                          digest=self.digest_seconds, triage=at == "turn", owner_at=owner_at)
+                                          digest=self.digest_seconds, triage=at == "turn",
+                                          owner_at=owner_at, owner_busy=owner_busy)
             except BusError as err:
                 if at and err.status == 400 and "at must be" in str(err):
                     with self.lock:
@@ -1151,6 +1156,8 @@ class Network:
             self.expire_pending(conversation)
 
     def deliver_digest(self, conversation, messages):
+        # Hermes queues a push behind a running owner turn. Even after the 50-minute hold limit,
+        # the digest is shown when that turn ends.
         # A claim with P3 shares a push with any ready mail carrying it. Bound the
         # rendered text as well, since frames and metadata add to the bus's body budget.
         end_size = len(END_ANSWER.encode()) + 2  # push_text's last line

@@ -70,10 +70,11 @@ const (
 )
 
 type claimPosition struct {
-	at      string
-	digest  time.Duration
-	triage  bool
-	ownerAt time.Time
+	at        string
+	digest    time.Duration
+	triage    bool
+	ownerAt   time.Time
+	ownerBusy bool
 }
 
 type Bus struct {
@@ -965,7 +966,7 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 		}
 		f.Triage = a.TriageSetting(name) == "on"
 		if f.Triage && in.At == Turn {
-			f.OwnerAt = in.OwnerAt
+			f.OwnerAt, f.OwnerBusy = in.OwnerAt, in.OwnerBusy
 		}
 	}
 	if in.Session == "" {
@@ -1002,7 +1003,8 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 				if in.At == "" {
 					delete(b.positions, key)
 				} else {
-					b.positions[key] = claimPosition{at: in.At, digest: f.Digest, triage: f.Triage, ownerAt: f.OwnerAt}
+					b.positions[key] = claimPosition{at: in.At, digest: f.Digest, triage: f.Triage,
+						ownerAt: f.OwnerAt, ownerBusy: f.OwnerBusy}
 				}
 				b.mu.Unlock()
 				break
@@ -1199,7 +1201,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 		}
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
 			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at,
-				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt}
+				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
 			open, err := b.store.InboxAllowsHeld(ctx, f, now)
 			if err != nil {
 				return "queued", ""
