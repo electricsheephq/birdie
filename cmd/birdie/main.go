@@ -52,6 +52,7 @@ Usage:
   birdie session default AGENT [NAME]
   birdie session fallback AGENT [on|off]
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
+  birdie session reply-lift AGENT[/NAME] [on|off]
   birdie session pull-only ADDRESS on|off
   birdie send --as NAME --to AGENT[/SESSION] [--thread ID] [--context TEXT] [--wanted TEXT] MESSAGE
   birdie reply --as NAME MSG_ID MESSAGE
@@ -289,7 +290,7 @@ func session(ctx context.Context, args []string) error {
 	}
 	defer st.Close()
 	b := bus.New(st, slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	return sessionCmd(ctx, b, func(agent, name string) error {
+	setDefault := func(agent, name string) error {
 		if err := st.SetAgentConfig(ctx, agent, "default_session", name); err != nil {
 			return fmt.Errorf("set default for %q: %w", agent, err)
 		}
@@ -307,7 +308,8 @@ func session(ctx context.Context, args []string) error {
 			fmt.Printf("%s: new conversations go to the session named %s when it's running\n", label, name)
 		}
 		return nil
-	}, func(agent, value string) error {
+	}
+	setFallback := func(agent, value string) error {
 		if err := st.SetAgentConfig(ctx, agent, "fallback", value); err != nil {
 			return fmt.Errorf("set fallback for %q: %w", agent, err)
 		}
@@ -321,7 +323,22 @@ func session(ctx context.Context, args []string) error {
 			fmt.Printf("%s: a message addressed to %s alone needs a session's address (birdie session list shows them), unless you chose a default session with `birdie session default`\n", a.DisplayName(), agent)
 		}
 		return nil
-	}, func(addr bus.Address, value string) error {
+	}
+	setMail := func(setting string, addr bus.Address, value string) error {
+		replyLift := setting == "reply-lift"
+		key, label, verb := bus.UnrankedKey, "unranked mail", "is handled as"
+		if replyLift {
+			key, label, verb = bus.ReplyLiftKey, "reply lift", "is"
+		}
+		effective := func(a bus.Agent, name string) string {
+			if !replyLift {
+				return a.UnrankedAs(name)
+			}
+			if a.ReplyLift(name) {
+				return "on"
+			}
+			return "off"
+		}
 		var covers []bus.Session
 		if addr.Session != "" {
 			a, err := st.GetAgent(ctx, addr.Agent)
@@ -334,14 +351,17 @@ func session(ctx context.Context, args []string) error {
 			}
 			addr.Session, addr.ID, covers = name, "", sessions
 		}
-		if err := st.SetAgentConfig(ctx, addr.Agent, bus.UnrankedKey(addr.Session), value); err != nil {
-			return fmt.Errorf("set unranked mail for %q: %w", addr, err)
+		// Reply lift has no value to clear (on is the default), so no value only reads it.
+		if value != "" || !replyLift {
+			if err := st.SetAgentConfig(ctx, addr.Agent, key(addr.Session), value); err != nil {
+				return fmt.Errorf("set %s for %q: %w", label, addr, err)
+			}
 		}
 		a, err := st.GetAgent(ctx, addr.Agent)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%s: unranked mail is handled as %s\n", addr, a.UnrankedAs(addr.Session))
+		fmt.Printf("%s: %s %s %s\n", addr, label, verb, effective(a, addr.Session))
 		if len(covers) > 0 {
 			var labels []string
 			for _, s := range covers {
@@ -357,10 +377,11 @@ func session(ctx context.Context, args []string) error {
 		}
 		if addr.Session != "" && bus.PicksSession(a) {
 			// Mail to an agent that picks its own session is left unpinned when sent, so only the agent-wide value covers it.
-			fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, a.UnrankedAs(""))
+			fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, effective(a, ""))
 		}
 		return nil
-	}, args)
+	}
+	return sessionCmd(ctx, b, setDefault, setFallback, setMail, args)
 }
 
 func send(ctx context.Context, args []string) error {

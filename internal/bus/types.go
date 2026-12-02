@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"regexp"
@@ -139,6 +140,19 @@ func (a Agent) UnrankedAs(name string) string {
 	default:
 		return "immediate"
 	}
+}
+
+// ReplyLiftKey is the config key for an agent or one of its session names.
+func ReplyLiftKey(name string) string {
+	if name == "" {
+		return "reply_lift"
+	}
+	return "reply_lift:" + name
+}
+
+// ReplyLift reports whether qualifying p3 mail is raised to p1.
+func (a Agent) ReplyLift(name string) bool {
+	return cmp.Or(a.Config[ReplyLiftKey(name)], a.Config[ReplyLiftKey("")]) != "off"
 }
 
 // Session is one running conversation of an agent, such as one open Claude

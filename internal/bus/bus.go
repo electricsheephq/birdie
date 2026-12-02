@@ -742,7 +742,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 	}
 	unranked := to.UnrankedAs(targetName)
-	if err := b.saveSend(ctx, &m, parent, unranked); err != nil {
+	if err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName)); err != nil {
 		return Message{}, err
 	}
 	m.Note, m.Cost = b.deliveryNote(ctx, to, m)
@@ -772,7 +772,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string) error {
+func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift bool) error {
 	if parent.ID != "" {
 		b.replyMu.Lock()
 		defer b.replyMu.Unlock()
@@ -781,7 +781,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	if m.Priority == "" && m.From != "me" && !IsSystemSender(m.From) && (unranked == "p1" || unranked == "p3") {
 		m.Priority, m.Defaulted = unranked, true
 	}
-	if m.Priority == "p3" {
+	if replyLift && m.Priority == "p3" {
 		liftReply := false
 		if parent.ID != "" && parent.From == m.To && m.ToSession != "" && parent.FromSession == m.ToSession {
 			liftReply = m.Defaulted

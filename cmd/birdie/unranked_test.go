@@ -105,6 +105,14 @@ func TestBirdieHelpShowsHowToSetTheUnrankedPriority(t *testing.T) {
 
 func unrankedSessions(t *testing.T) (*store.SQLite, func(string) (string, error)) {
 	t.Helper()
+	st, run := mailSettingSessions(t)
+	return st, func(target string) (string, error) {
+		return run("unranked", target, "p3")
+	}
+}
+
+func mailSettingSessions(t *testing.T) (*store.SQLite, func(...string) (string, error)) {
+	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	db := filepath.Join(dir, "bus.db")
@@ -126,7 +134,7 @@ func unrankedSessions(t *testing.T) (*store.SQLite, func(string) (string, error)
 	if err := b.EndSession(ctx, "claude", "c3d4"); err != nil {
 		t.Fatal(err)
 	}
-	return st, func(target string) (string, error) {
+	return st, func(args ...string) (string, error) {
 		t.Helper()
 		f, err := os.CreateTemp(dir, "stdout")
 		if err != nil {
@@ -136,7 +144,7 @@ func unrankedSessions(t *testing.T) (*store.SQLite, func(string) (string, error)
 		stdout := os.Stdout
 		defer func() { os.Stdout = stdout }()
 		os.Stdout = f
-		runErr := session(ctx, []string{"unranked", target, "p3"})
+		runErr := session(ctx, args)
 		out, err := os.ReadFile(f.Name())
 		if err != nil {
 			t.Fatal(err)

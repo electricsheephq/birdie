@@ -26,7 +26,7 @@ func (b *Bus) UnrankedTarget(ctx context.Context, a Agent, addr Address) (string
 		}
 		if matchesID {
 			if s.Name == "" {
-				return "", nil, fmt.Errorf("session %s has no name; set unranked mail for %s instead", s.Address, a.Name)
+				return "", nil, fmt.Errorf("session %s has no name; use the agent address %s instead", s.Address, a.Name)
 			}
 			name = s.Name
 			addr.ID = ""
