@@ -157,6 +157,10 @@ func claudeDir() string {
 	return filepath.Join(home, ".claude")
 }
 
+func claudeSessionPath(pid int) string {
+	return filepath.Join(claudeDir(), "sessions", fmt.Sprintf("%d.json", pid))
+}
+
 // entry reads the process's registry entry. When the read fails or is cut
 // short, as while Claude Code rewrites the entry at /clear, e is the last
 // whole entry, if there was one. That keeps the session's identity steady:
@@ -170,7 +174,7 @@ func (h *claudeHost) entry() (e claudeEntry, ok, sure bool) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	b, err := os.ReadFile(filepath.Join(claudeDir(), "sessions", fmt.Sprintf("%d.json", h.pid)))
+	b, err := os.ReadFile(claudeSessionPath(h.pid))
 	if err != nil || json.Unmarshal(b, &e) != nil {
 		if h.last == nil {
 			return claudeEntry{}, false, true
@@ -379,19 +383,27 @@ func encodeClaudeFrame(text []string) ([]byte, error) {
 
 func (h *claudeHost) Observe(json.RawMessage) {}
 
+var claudeProcInfo = procInfo
+
 func claudeAncestor() int {
 	pid := os.Getppid()
+	fallback := 0
 	for depth := 0; depth < 8 && pid > 1; depth++ {
-		ppid, argv, err := procInfo(pid)
-		if err != nil {
-			return 0
-		}
-		if isClaudeCode(argv) {
+		// Background sessions can have registry entries under command names
+		// that isClaudeCode doesn't recognize.
+		if _, err := os.Stat(claudeSessionPath(pid)); err == nil {
 			return pid
+		}
+		ppid, argv, err := claudeProcInfo(pid)
+		if err != nil {
+			break
+		}
+		if fallback == 0 && isClaudeCode(argv) {
+			fallback = pid
 		}
 		pid = ppid
 	}
-	return 0
+	return fallback
 }
 
 // maxPushBytes is the longest message pushed into a conversation whole. A
