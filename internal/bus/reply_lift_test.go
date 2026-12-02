@@ -99,3 +99,29 @@ func TestReplyLiftUsesTheSessionSettingForAnExplicitP3ToAnyDelivery(t *testing.T
 		}
 	}
 }
+
+func TestReplyLiftOffKeepsALaterUnrankedReplyAtP3(t *testing.T) {
+	for _, tc := range []struct{ setting, want string }{{"off", "p3"}, {"", "p1"}} {
+		ctx := context.Background()
+		b, st := newBus(t)
+		addAgent(t, st, "alice", nil)
+		addAgent(t, st, "bob", nil)
+		for key, value := range map[string]string{"reply_lift": tc.setting, "unranked_as": "p3"} {
+			if err := st.SetAgentConfig(ctx, "bob", key, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		report(t, b, "bob", "desk", "work", bus.TierPush, time.Now())
+		parent, err := b.Send(ctx, "bob", bus.SendInput{To: "alice", FromSession: "desk", Content: "request"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, content := range []string{"ack", "answer"} {
+			m, err := b.Send(ctx, "alice", bus.SendInput{InReplyTo: parent.ID, Content: content})
+			if err != nil || m.Priority != tc.want || !m.Defaulted {
+				t.Errorf("reply_lift %q, %s: priority = %q, defaulted = %t, err = %v; want %q",
+					tc.setting, content, m.Priority, m.Defaulted, err, tc.want)
+			}
+		}
+	}
+}

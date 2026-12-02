@@ -419,8 +419,9 @@ setting, whichever session takes it later. Pass an address from `birdie session 
 name and see every recent session it covers. Omit the value to clear the setting,
 or use `immediate` to keep a session's mail unranked even if its agent uses p1 or p3.
 
-`birdie session reply-lift` uses the same addressing. A p3 reply to an unanswered message, sent back to the session that
-asked, and a p3 question are normally raised to p1. Set it to `off` to keep them at p3. It defaults to `on`. Omit the
+`birdie session reply-lift` uses the same addressing. A p3 reply sent back to the session that asked is normally raised
+to p1 when it is the first reply, or when it was sent without a priority and took p3 from `unranked`. A p3 question is
+raised too. Set it to `off` to keep all of them at p3. It defaults to `on`. Omit the
 value to read the effective setting, and use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
