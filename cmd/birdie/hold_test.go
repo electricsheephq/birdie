@@ -46,7 +46,6 @@ func TestSessionHoldAcceptsDurationClockAndOneRunningSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report("s1", "api")
 	run := func(args ...string) (string, error) {
 		t.Helper()
 		return runTriageSession(t, append([]string{"hold"}, args...)...)
@@ -58,6 +57,11 @@ func TestSessionHoldAcceptsDurationClockAndOneRunningSession(t *testing.T) {
 			t.Fatalf("%v = %q, %v; want %q", args, out, err, want)
 		}
 	}
+	if _, err := run("claude"); err == nil || !strings.Contains(err.Error(), "claude has no running session") ||
+		!strings.Contains(err.Error(), "birdie session list --all") {
+		t.Errorf("no running session: %v", err)
+	}
+	report("s1", "api")
 	check("claude/api#s1: no hold", "claude")
 	for _, duration := range []string{"45m", "12h"} {
 		out, err := run("claude", duration)

@@ -1192,14 +1192,14 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 		name += " · " + target.Name
 	}
 	now := b.now()
-	if target.HoldUntil.After(now) && !PassesHold(m) {
-		return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held"
-	}
 	if m.Priority != "p3" && target.cacheWarm(now) {
 		cost = "warm"
 	}
 	switch target.Tier {
 	case TierPush:
+		if target.HoldUntil.After(now) && !PassesHold(m) {
+			return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held"
+		}
 		b.mu.Lock()
 		position := b.positions[[2]string{to.Name, target.ID}]
 		b.mu.Unlock()
@@ -1208,7 +1208,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			cost = "wakes_cold"
 		}
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
-			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at,
+			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true,
 				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
 			open, err := b.store.InboxAllowsHeld(ctx, f, now)
 			if err != nil {

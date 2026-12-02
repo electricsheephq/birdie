@@ -219,6 +219,33 @@ class ToolDescriptionTest(unittest.TestCase):
         self.assertEqual(body["priority"], "p1")
 
 
+class HoldToolTest(unittest.TestCase):
+    def setUp(self):
+        self.network = object.__new__(plugin.Network)
+        self.network.bus = mock.Mock()
+        self.conversation = plugin.Conversation("hold-test", "", "", True)
+
+    def test_hold_time_accepts_go_fraction_lengths(self):
+        local = plugin.datetime(2026, 12, 3, 10, 30, tzinfo=plugin.timezone.utc).astimezone()
+        for fraction in (".1", ".12", ".123", ""):
+            stamp = "2026-12-03T10:30:00" + fraction + "Z"
+            self.network.bus.call.return_value = {"hold_until": stamp}
+            for args in ({"minutes": 45}, {"until": stamp}):
+                with self.subTest(stamp=stamp, args=args):
+                    text = self.network.hold_inbox(self.conversation, args)
+                    self.assertIn(f"Inbox held until {local:%H:%M} (local).", text)
+
+    def test_clear_points_pull_sessions_to_check_inbox(self):
+        self.conversation.wake = True
+        clear = "Hold cleared; held mail comes with your next delivery."
+        for tier, pull_only in (("push", False), ("pull", False), ("push", True)):
+            with self.subTest(tier=tier, pull_only=pull_only):
+                self.network.bus.call.return_value = {"tier": tier, "pull_only": pull_only}
+                want = clear if tier == "push" and not pull_only else (
+                    clear + " This session isn't pushed to: call check_inbox.")
+                self.assertEqual(self.network.hold_inbox(self.conversation, {"clear": True}), want)
+
+
 class TriageTest(unittest.TestCase):
     def test_triage_notes_leave_the_stored_fingerprint_intact_and_confirm_after_reload(self):
         stored = {"id": "m1", "thread_id": "t", "from": "peer", "to_session": "s1",
@@ -645,7 +672,7 @@ class PluginTest(PluginCase):
         self.assertEqual(network.bus.inbox(ident, push=True, at="turn"), [])
         self.assertEqual(network.bus.call("GET", f"/v1/unread?session={ident}")["unread"], 0)
         self.assertEqual(self.call(ctx, "birdie_hold_inbox", {"clear": True}, session=session),
-                         "Hold cleared; held mail comes now.")
+                         "Hold cleared; held mail comes with your next delivery.")
         claimed = network.bus.inbox(ident, push=True, at="turn")
         self.assertEqual([m["id"] for m in claimed], [message["id"]])
         network.bus.ack(message["id"])

@@ -392,6 +392,14 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def parse_hold_time(value):
+    # Python 3.9 expects three or six fractional digits; Go trims trailing zeros.
+    value = re.sub(r"\.([0-9]+)", lambda m: "." + m[1][:6].ljust(6, "0"), value)
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    return datetime.fromisoformat(value)
+
+
 def turn_text(user_message):
     """A turn's user message as text: a string, or the text of a list of content parts."""
     if isinstance(user_message, str):
@@ -1542,15 +1550,18 @@ class Network:
                     else:
                         raise ValueError("The longest inbox hold is 12 hours.")
                 else:
-                    end = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    end = parse_hold_time(value)
                     if end.tzinfo is None:
                         raise ValueError("Give an RFC3339 end time or local HH:MM.")
             body = {"until": end.isoformat()}
         path = "/v1/sessions/" + urllib.parse.quote(session, safe="") + "/hold"
         result = self.bus.call("PUT", path, body)
         if "clear" in body:
-            return "Hold cleared; held mail comes now."
-        clock = datetime.fromisoformat(result["hold_until"].replace("Z", "+00:00")).astimezone()
+            text = "Hold cleared; held mail comes with your next delivery."
+            if result.get("tier") == "pull" or result.get("pull_only"):
+                text += " This session isn't pushed to: call check_inbox."
+            return text
+        clock = parse_hold_time(result["hold_until"]).astimezone()
         return (f"Inbox held until {clock:%H:%M} (local). p0, the owner's messages and birdie notices still come through, "
                 "and so does a reply you wait for with birdie_wait_for_reply. Everything else waits for the end, "
                 "or for birdie_hold_inbox clear.")

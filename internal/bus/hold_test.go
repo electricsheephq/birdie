@@ -225,3 +225,115 @@ func TestHoldRefusesEndsInThePastOrPastTwelveHours(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldReleaseGivesReadyMailSpaceBeforeTheDigest(t *testing.T) {
+	for _, mode := range []string{"off", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now().Truncate(time.Millisecond)
+			b, st := holdInbox(t, func() time.Time { return now })
+			if err := st.SetAgentConfig(t.Context(), "bob", "triage", mode); err != nil {
+				t.Fatal(err)
+			}
+			until := now.Add(time.Minute)
+			setHold(t, b, until)
+			var digest []string
+			for i := range 3 {
+				in := bus.SendInput{
+					To: "bob/work", Priority: "p3", Content: strings.Repeat(string(rune('a'+i)), 30<<10),
+				}
+				if i == 2 {
+					in.Kind, in.State = "status", "blocked"
+				}
+				m := holdSend(t, b, "alice", in)
+				digest = append(digest, m.ID)
+			}
+			p1 := holdSend(t, b, "alice", bus.SendInput{To: "bob/work", Priority: "p1", Content: "answer"})
+			unranked := holdSend(t, b, "alice", bus.SendInput{To: "bob/work", Content: "unranked"})
+			in := bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: bus.Midturn, Triage: mode == "on"}
+			holdClaim(t, b, in)
+			now = until
+			if in.Triage {
+				digest = []string{digest[2], digest[0], digest[1]}
+			}
+			holdClaim(t, b, in, p1.ID, unranked.ID, digest[0], digest[1])
+			holdClaim(t, b, in)
+			holdClaim(t, b, bus.ReceiveInput{Agent: "bob", Session: "desk"}, digest[2])
+		})
+	}
+}
+
+func TestHoldClearWithoutAHoldLeavesAFreshDigestWaiting(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	in := bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: bus.Boundary}
+	p3 := holdSend(t, b, "alice", bus.SendInput{To: "bob/work", Priority: "p3", Content: "fresh update"})
+	holdClaim(t, b, in)
+	if end := setHold(t, b, time.Time{}).HoldUntil; !end.IsZero() {
+		t.Errorf("clearing a session that never held set hold_until to %v", end)
+	}
+	holdClaim(t, b, in)
+	holdClaim(t, b, bus.ReceiveInput{Agent: "bob", Session: "desk"}, p3.ID)
+}
+
+func TestHoldMovesFromAStandInAndKeepsTheLaterEnd(t *testing.T) {
+	for _, existing := range []time.Duration{0, time.Hour / 2, 2 * time.Hour} {
+		t.Run(existing.String(), func(t *testing.T) {
+			now := time.Now().Truncate(time.Millisecond)
+			b, _ := holdInbox(t, func() time.Time { return now })
+			report(t, b, "bob", "proc-1", "", bus.TierPush, now)
+			if _, err := b.SetHold(t.Context(), "bob", "proc-1", now.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if existing > 0 {
+				report(t, b, "bob", "real-1", "", bus.TierPush, now)
+				if _, err := b.SetHold(t.Context(), "bob", "real-1", now.Add(existing)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := b.ReportSession(t.Context(), "bob", "real-1", bus.SessionInput{Tier: bus.TierPush, Replaces: "proc-1"}); err != nil {
+				t.Fatal(err)
+			}
+			s, err := b.Session(t.Context(), "bob", "real-1")
+			want := now.Add(max(time.Hour, existing))
+			if err != nil || !s.HoldUntil.Equal(want) {
+				t.Fatalf("replacement hold = %v, %v; want %v", s.HoldUntil, err, want)
+			}
+		})
+	}
+}
+
+func TestHoldSendNoteAppliesOnlyToPushSessions(t *testing.T) {
+	for _, mode := range []string{"pull", "pull-only", "turn"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now().Truncate(time.Millisecond)
+			b, _ := holdInbox(t, func() time.Time { return now })
+			switch mode {
+			case "pull-only":
+				if _, err := b.SetPullOnly(t.Context(), "bob/work", true); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				report(t, b, "bob", "desk", "work", mode, now)
+			}
+			in := bus.SendInput{To: "bob/work", Priority: "p1", Content: "answer"}
+			before := holdSend(t, b, "alice", in)
+			setHold(t, b, now.Add(time.Hour))
+			during := holdSend(t, b, "alice", in)
+			if during.Note != before.Note || during.Cost != before.Cost {
+				t.Fatalf("send during hold = %q (%s); want %q (%s)", during.Note, during.Cost, before.Note, before.Cost)
+			}
+		})
+	}
+}
+
+func TestHoldSendNoteDoesNotCountHeldMailAsReady(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	setHold(t, b, now.Add(time.Hour))
+	holdSend(t, b, "alice", bus.SendInput{To: "bob/work", Priority: "p1", Content: "held answer"})
+	holdClaim(t, b, bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: bus.Boundary})
+	p3 := holdSend(t, b, "me", bus.SendInput{To: "bob/work", Priority: "p3", Content: "owner update"})
+	if want := "held: goes in its next digest"; !strings.HasPrefix(p3.Note, want) || p3.Cost != "held" {
+		t.Fatalf("owner update got %q (%s); want %q (held)", p3.Note, p3.Cost, want)
+	}
+}

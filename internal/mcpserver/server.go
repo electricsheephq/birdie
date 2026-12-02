@@ -521,7 +521,7 @@ func (s *Server) pump(ctx context.Context) {
 		// queue: the conversation changed (/clear), so they wait for the old
 		// one, or the bridge can't tell which conversation it serves.
 		var stop error
-		failed, relearn := false, false
+		failed, relearn, heldBack := false, false, false
 		b := s.newBatch(ctx)
 		checkedHold := false
 		focusHeld := func(m bus.Message) bool {
@@ -534,7 +534,11 @@ func (s *Server) pump(ctx context.Context) {
 				checkedHold = true
 				s.syncSession(ctx, h)
 			}
-			return s.focusHeld(polled, m)
+			if s.focusHeld(polled, m) {
+				heldBack = true
+				return true
+			}
+			return false
 		}
 		var ready, alreadyShown []bus.Message
 		for _, m := range msgs {
@@ -655,7 +659,8 @@ func (s *Server) pump(ctx context.Context) {
 			unsure = 0
 		}
 		switch {
-		case failed:
+		case failed, heldBack:
+			// A stale hold or a failed refresh can give us the same rows again.
 			pause(ctx, 5*time.Second)
 		case stop != nil:
 			// Can't tell which conversation: most often a registry read that

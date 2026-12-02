@@ -152,6 +152,9 @@ func (b *Bus) HoldTarget(ctx context.Context, address string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
+	if len(live) == 0 {
+		return Session{}, &AddressError{Code: RecipientNotFound, Msg: fmt.Sprintf("%s has no running session. See birdie session list --all.", a.Name), kind: ErrNotFound}
+	}
 	if len(live) != 1 {
 		return Session{}, &AddressError{Code: RecipientAmbiguous, Msg: "give the address of one running session", Live: refs(a, live), kind: ErrInvalid}
 	}

@@ -109,7 +109,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		return nil, &rpcError{-32602, "invalid params"}
 	}
 	var sessionID string
-	s.syncMu.Lock()
+	syncSession := s.syncSession
+	if p.Name == "hold_inbox" {
+		s.syncMu.Lock()
+		syncSession = s.syncSessionLocked
+	}
 	if h := s.currentHost(); h != nil {
 		tier := h.Tier()
 		if len(p.Meta) > 0 {
@@ -121,13 +125,15 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if h.Tier() != tier || sessionID != s.c.Session() {
 			// Not cut short if the call is cancelled: the old conversation
 			// must still be ended, or nothing will end it.
-			s.syncSessionLocked(context.WithoutCancel(ctx), h)
+			syncSession(context.WithoutCancel(ctx), h)
 		}
 	}
 	// Read once: /clear can switch the bridge to another conversation while
 	// the call runs, but its answer goes to this one.
 	*shownIn = s.convNow()
-	s.syncMu.Unlock()
+	if p.Name == "hold_inbox" {
+		s.syncMu.Unlock()
+	}
 	var a toolArgs
 	if len(p.Arguments) > 0 {
 		if err := json.Unmarshal(p.Arguments, &a); err != nil {
@@ -285,7 +291,11 @@ func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint
 	session.ID = id
 	s.focusHold.Store(&session)
 	if until.IsZero() {
-		return toolText("Hold cleared; held mail comes now.", false)
+		text := "Hold cleared; held mail comes with your next delivery."
+		if session.Tier == bus.TierPull || session.PullOnly {
+			text += " This session isn't pushed to: call check_inbox."
+		}
+		return toolText(text, false)
 	}
 	return toolText(fmt.Sprintf("Inbox held until %s (local). p0, the owner's messages and birdie notices still come through, and so does a reply you wait for with wait_for_reply. Everything else waits for the end, or for hold_inbox clear.", session.HoldUntil.Local().Format("15:04")), false)
 }

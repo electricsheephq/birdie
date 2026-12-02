@@ -608,9 +608,6 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		}
 		cols = strings.Replace(msgCols, "m.content", digestContent, 1)
 	}
-	if release {
-		order = "m.seq"
-	}
 	// Sizes first, so only what fits in one batch is read.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+`, (m.status != 'queued' OR m.taken_by != '')
 		FROM messages m WHERE`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
@@ -1006,9 +1003,10 @@ func (s *SQLite) GetSession(ctx context.Context, agent, id string) (bus.Session,
 	return scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE agent = ? AND id = ?`, agent, id))
 }
 
-func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until time.Time) (bus.Session, error) {
-	return scanSession(s.db.QueryRowContext(ctx, `UPDATE sessions SET hold_until = ?
-		WHERE agent = ? AND id = ? RETURNING `+sessionCols, until.UnixMilli(), agent, id))
+func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until time.Time, clear bool) (bus.Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, `UPDATE sessions
+		SET hold_until = CASE WHEN ? AND hold_until <= 0 THEN hold_until ELSE ? END
+		WHERE agent = ? AND id = ? RETURNING `+sessionCols, clear, until.UnixMilli(), agent, id))
 }
 
 func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error {
@@ -1027,9 +1025,10 @@ func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error 
 			return err
 		}
 	}
-	// The same conversation: it stays pull-only if its stand-in was.
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pull_only = 1 WHERE agent = ? AND id = ?
-		AND EXISTS (SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND pull_only = 1)`, agent, to, agent, from); err != nil {
+	// The stand-in and the real session are the same conversation.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions AS dst
+		SET pull_only = MAX(dst.pull_only, src.pull_only), hold_until = MAX(dst.hold_until, src.hold_until)
+		FROM sessions AS src WHERE dst.agent = ? AND dst.id = ? AND src.agent = dst.agent AND src.id = ?`, agent, to, from); err != nil {
 		return err
 	}
 	return tx.Commit()

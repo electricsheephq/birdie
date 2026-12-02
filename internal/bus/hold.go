@@ -9,15 +9,16 @@ import (
 // SetHold sets a session's focus hold. A zero end requests a release now.
 func (b *Bus) SetHold(ctx context.Context, agent, sessionID string, until time.Time) (Session, error) {
 	now := b.now()
+	clear := until.IsZero()
 	switch {
-	case until.IsZero():
+	case clear:
 		until = now
 	case until.After(now.Add(HoldCeiling)):
 		return Session{}, fmt.Errorf("%w: the longest inbox hold is 12 hours", ErrInvalid)
 	case until.UnixMilli() <= now.UnixMilli():
 		return Session{}, fmt.Errorf("%w: the inbox hold must end in the future", ErrInvalid)
 	}
-	s, err := b.store.SetSessionHold(ctx, agent, sessionID, until)
+	s, err := b.store.SetSessionHold(ctx, agent, sessionID, until, clear)
 	if err == nil {
 		b.notify(agent)
 	}

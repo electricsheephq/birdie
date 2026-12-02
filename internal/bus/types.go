@@ -405,7 +405,7 @@ type Store interface {
 	// UpsertSession records a report from a running session.
 	UpsertSession(ctx context.Context, s Session) error
 	GetSession(ctx context.Context, agent, id string) (Session, error)
-	SetSessionHold(ctx context.Context, agent, id string, until time.Time) (Session, error)
+	SetSessionHold(ctx context.Context, agent, id string, until time.Time, clear bool) (Session, error)
 	// EndSession records that a session closed. Until it reports again, it no
 	// longer counts as running.
 	EndSession(ctx context.Context, agent, id string, at time.Time) error

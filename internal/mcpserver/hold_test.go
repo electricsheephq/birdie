@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,7 +48,7 @@ func holdBridge(t *testing.T, wrap func(http.Handler) http.Handler) (*Server, *b
 	return srv, b, h
 }
 
-func callHold(t *testing.T, srv *Server, args string, want string, isError bool) {
+func callHold(t *testing.T, srv *Server, args string, want string, isError bool) string {
 	t.Helper()
 	var taken []bus.Message
 	v, err := srv.callTool(t.Context(), json.RawMessage(`{"name":"hold_inbox","arguments":`+args+`}`), &taken, new(uint64))
@@ -59,6 +60,7 @@ func callHold(t *testing.T, srv *Server, args string, want string, isError bool)
 	if !strings.HasPrefix(out, want) || res["isError"] != isError {
 		t.Fatalf("%s: %q, isError = %v; want %q, %v", args, out, res["isError"], want, isError)
 	}
+	return out
 }
 
 func TestHoldToolAcceptsExactlyOneArgumentAndNamesItsEnd(t *testing.T) {
@@ -76,9 +78,73 @@ func TestHoldToolAcceptsExactlyOneArgumentAndNamesItsEnd(t *testing.T) {
 	b.Now = nil
 	callHold(t, srv, `{"minutes":720}`, "Inbox held until ", false)
 	callHold(t, srv, `{"minutes":721}`, "The longest inbox hold is 12 hours", true)
-	callHold(t, srv, `{"clear":true}`, "Hold cleared; held mail comes now.", false)
+	const clearText = "Hold cleared; held mail comes with your next delivery."
+	if got := callHold(t, srv, `{"clear":true}`, clearText, false); got != clearText {
+		t.Fatalf("push clear = %q; want %q", got, clearText)
+	}
 	srv.host = nil
 	callHold(t, srv, `{"minutes":10}`, "Birdie has no session", true)
+}
+
+func TestHoldClearPointsPullSessionsToCheckInbox(t *testing.T) {
+	for _, mode := range []string{"pull", "pull-only", "turn"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, b, _ := holdBridge(t, nil)
+			if mode == "pull-only" {
+				if _, err := b.SetPullOnly(t.Context(), "claude/api", true); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := b.ReportSession(t.Context(), "claude", "s1", bus.SessionInput{Name: "api", Tier: mode}); err != nil {
+				t.Fatal(err)
+			}
+			want := "Hold cleared; held mail comes with your next delivery."
+			if mode != "turn" {
+				want += " This session isn't pushed to: call check_inbox."
+			}
+			if got := callHold(t, srv, `{"clear":true}`, want, false); got != want {
+				t.Fatalf("clear = %q; want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestHoldCacheFollowsTheStandInToTheRealID(t *testing.T) {
+	srv, b, _ := holdBridge(t, nil)
+	standIn := &plainHost{info: SessionInfo{ID: procID()}}
+	srv.host = standIn
+	srv.syncSession(t.Context(), standIn)
+	callHold(t, srv, `{"minutes":45}`, "Inbox held until ", false)
+	want := srv.focusHold.Load().HoldUntil
+
+	real := &plainHost{info: SessionInfo{ID: "real-1"}}
+	srv.host = real
+	srv.syncSession(t.Context(), real)
+	s, err := b.Session(t.Context(), "claude", "real-1")
+	if err != nil || !s.HoldUntil.Equal(want) {
+		t.Errorf("stored hold = %v, %v; want %v", s.HoldUntil, err, want)
+	}
+	if cached := srv.focusHold.Load(); cached == nil || cached.ID != "real-1" || !cached.HoldUntil.Equal(want) {
+		t.Fatalf("cached hold = %+v; want real-1 held until %v", cached, want)
+	}
+}
+
+func TestHoldSessionLockDoesNotDelayToolsForTheSameConversation(t *testing.T) {
+	srv, _, _ := holdBridge(t, nil)
+	srv.syncMu.Lock()
+	defer srv.syncMu.Unlock()
+	complete := make(chan *rpcError, 1)
+	go func() {
+		_, err := srv.callTool(t.Context(), json.RawMessage(`{"name":"list_agents"}`), new([]bus.Message), new(uint64))
+		complete <- err
+	}()
+	select {
+	case err := <-complete:
+		if err != nil {
+			t.Fatalf("list_agents: %+v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("list_agents waited for the session report lock")
+	}
 }
 
 type switchingHoldHost struct {
@@ -106,11 +172,23 @@ func TestHoldToolCannotMoveToTheNextConversation(t *testing.T) {
 
 func TestHoldBridgeReturnsAnInFlightPushAndHonorsAnExternalClear(t *testing.T) {
 	claimed, release, nacked := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
-	first := true
+	polledAgain := make(chan struct{}, 1)
+	var sawPoll, failRefresh atomic.Bool
 	srv, b, h := holdBridge(t, func(api http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/v1/inbox" && r.URL.Query().Get("push") == "1" && first {
-				first = false
+			if r.Method == http.MethodPut && r.URL.Path == "/v1/sessions/s1" && failRefresh.Swap(false) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.URL.Path == "/v1/inbox" && r.URL.Query().Get("push") == "1" {
+				if sawPoll.Swap(true) {
+					select {
+					case polledAgain <- struct{}{}:
+					default:
+					}
+					api.ServeHTTP(w, r)
+					return
+				}
 				rec := httptest.NewRecorder()
 				api.ServeHTTP(rec, r)
 				close(claimed)
@@ -143,6 +221,7 @@ func TestHoldBridgeReturnsAnInFlightPushAndHonorsAnExternalClear(t *testing.T) {
 		t.Fatal("pump did not claim")
 	}
 	callHold(t, srv, `{"minutes":45}`, "Inbox held until ", false)
+	failRefresh.Store(true)
 	close(release)
 	select {
 	case <-nacked:
@@ -150,6 +229,11 @@ func TestHoldBridgeReturnsAnInFlightPushAndHonorsAnExternalClear(t *testing.T) {
 		t.Fatalf("pushed leased row during a hold: %s", id)
 	case <-time.After(3 * time.Second):
 		t.Fatal("pump did not give back the leased row")
+	}
+	select {
+	case <-polledAgain:
+		t.Error("pump polled again immediately after the hold refresh failed")
+	case <-time.After(250 * time.Millisecond):
 	}
 	// The bridge has not reported since this clear. It must not give the release back.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut,
@@ -173,7 +257,55 @@ func TestHoldBridgeReturnsAnInFlightPushAndHonorsAnExternalClear(t *testing.T) {
 		}
 	case <-nacked:
 		t.Fatal("gave back the one-shot release")
-	case <-time.After(3 * time.Second):
+	case <-time.After(loadedMacWait):
 		t.Fatal("pump did not push the release")
 	}
+}
+
+type readyHoldHost struct {
+	Host
+	beforeCheck func()
+}
+
+func (h *readyHoldHost) conversation() (string, error) {
+	h.beforeCheck()
+	return hostConversation(h.Host)
+}
+
+func TestHoldReturnsClaudeReadyFrameMembersBeforeShowingIt(t *testing.T) {
+	f := newClaudeInbox(t, "idle")
+	poll := f.poll(t, bus.Boundary)
+	p0 := f.send(t, "carol", "p0", "stop")
+	ready := f.send(t, "alice", "p1", "already in the ready frame")
+	last := f.send(t, "bob", "p1", "last row in the claim")
+	f.now.Add((3 * time.Second).Milliseconds())
+	poll.resume <- func() {
+		// The pump has already retained the Claude socket host for this poll.
+		// Count its conversation checks to set the hold before the last row,
+		// after the first two have entered the ready frame.
+		srv := f.srv
+		claude := srv.currentHost()
+		checks := 0
+		host := &readyHoldHost{Host: claude, beforeCheck: func() {
+			checks++
+			if checks != 3 {
+				return
+			}
+			s, err := srv.c.SetHold(t.Context(), "desk", time.Now().Add(45*time.Minute))
+			if err != nil {
+				t.Errorf("set hold during frame assembly: %v", err)
+			} else {
+				srv.focusHold.Store(&s)
+			}
+			srv.hostMu.Lock()
+			srv.host = claude
+			srv.hostMu.Unlock()
+		}}
+		srv.hostMu.Lock()
+		srv.host = host
+		srv.hostMu.Unlock()
+	}
+	f.frame(t, p0)
+	f.statusIs(t, ready, bus.StatusQueued)
+	f.statusIs(t, last, bus.StatusQueued)
 }
