@@ -302,6 +302,36 @@ func TestHoldMovesFromAStandInAndKeepsTheLaterEnd(t *testing.T) {
 	}
 }
 
+func TestHoldClearedAfterAMoveStaysClearedWhenTheStandInMovesAgain(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	ctx := t.Context()
+	report(t, b, "bob", "proc-1", "", bus.TierPush, now)
+	if _, err := b.SetHold(ctx, "bob", "proc-1", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ReportSession(ctx, "bob", "real-1", bus.SessionInput{Tier: bus.TierPush, Replaces: "proc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := b.Session(ctx, "bob", "proc-1"); err != nil || !s.HoldUntil.IsZero() {
+		t.Fatalf("stand-in after the move: hold = %v, err = %v; want none", s.HoldUntil, err)
+	}
+	if _, err := b.SetHold(ctx, "bob", "real-1", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "bob", Session: "real-1", Push: true, At: bus.Boundary}); err != nil {
+		t.Fatal(err) // spends the release
+	}
+	// The bridge falls back to its stand-in for a moment, then names the real session again.
+	report(t, b, "bob", "proc-1", "", bus.TierPush, now)
+	if err := b.ReportSession(ctx, "bob", "real-1", bus.SessionInput{Tier: bus.TierPush, Replaces: "proc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := b.Session(ctx, "bob", "real-1"); err != nil || !s.HoldUntil.IsZero() {
+		t.Fatalf("real session after a second move: hold = %v, err = %v; want none", s.HoldUntil, err)
+	}
+}
+
 func TestHoldSendNoteAppliesOnlyToPushSessions(t *testing.T) {
 	for _, mode := range []string{"pull", "pull-only", "turn"} {
 		t.Run(mode, func(t *testing.T) {

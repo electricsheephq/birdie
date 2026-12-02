@@ -1031,6 +1031,10 @@ func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error 
 		FROM sessions AS src WHERE dst.agent = ? AND dst.id = ? AND src.agent = dst.agent AND src.id = ?`, agent, to, from); err != nil {
 		return err
 	}
+	// The hold moved with it; left on the stand-in, a later move could bring back a hold already cleared.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET hold_until = 0 WHERE agent = ? AND id = ?`, agent, from); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
