@@ -89,13 +89,15 @@ func TestReplyLiftUsesTheSessionSettingForAnExplicitP3ToAnyDelivery(t *testing.T
 	addAgent(t, st, "alice", nil)
 	addAgent(t, st, "bob", map[string]string{"reply_lift": "on", "reply_lift:work": "off"})
 	report(t, b, "bob", "desk", "work", bus.TierPush, time.Now())
-	for _, tc := range []struct{ to, priority, want string }{
-		{"bob/work", "p3", "p3"}, {"bob/work", "p1", "p1"}, {"bob/work", "p0", "p0"},
+	report(t, b, "bob", "phone", "other", bus.TierPush, time.Now())
+	for _, tc := range []struct{ to, priority, want, session string }{
+		{"bob/work", "p3", "p3", "desk"}, {"bob/work", "p1", "p1", "desk"}, {"bob/work", "p0", "p0", "desk"},
+		{"bob/phone", "p3", "p1", "phone"}, // no value for its name: the agent-wide one
 	} {
 		m, err := b.Send(ctx, "alice", bus.SendInput{To: tc.to, Priority: tc.priority, Content: bus.ClarifyMarker + " Which option?"})
-		if err != nil || m.Priority != tc.want || m.ToSession != "desk" {
-			t.Errorf("send %s to %s: priority = %q, session = %q, err = %v; want %q at desk",
-				tc.priority, tc.to, m.Priority, m.ToSession, err, tc.want)
+		if err != nil || m.Priority != tc.want || m.ToSession != tc.session || m.Held != "" {
+			t.Errorf("send %s to %s: priority = %q, session = %q, held = %q, err = %v; want %q at %s, not held",
+				tc.priority, tc.to, m.Priority, m.ToSession, m.Held, err, tc.want, tc.session)
 		}
 	}
 }
