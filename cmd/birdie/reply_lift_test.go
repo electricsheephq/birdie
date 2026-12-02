@@ -50,8 +50,9 @@ func TestSessionReplyLiftRejectsBadTargetsAndValues(t *testing.T) {
 		{[]string{"reply-lift", "claude", "p3"}, "usage: birdie session reply-lift"},
 		{[]string{"reply-lift", "claude/lcm-x@"}, "usage: birdie session reply-lift"},
 		{[]string{"reply-lift", "claude/lcm-x#missing", "off"}, "no recent session matches"},
-		{[]string{"reply-lift", "claude/unnamed", "off"}, "has no name; use the agent address claude instead"},
-		{nil, "reply-lift AGENT[/NAME] [on|off]"},
+		{[]string{"reply-lift", "claude/unnamed", "off"}, "has no name; set reply lift for claude instead"},
+		{nil, "reply-lift AGENT[/NAME] [on|off|inherit]"},
+		{[]string{"reply-lift", "claude", "inherit"}, "usage: birdie session reply-lift"},
 	} {
 		out, err := run(tc.args...)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || out != "" {
@@ -62,7 +63,30 @@ func TestSessionReplyLiftRejectsBadTargetsAndValues(t *testing.T) {
 	if err != nil || len(a.Config) != 0 {
 		t.Errorf("config = %v, err = %v", a.Config, err)
 	}
-	if !strings.Contains(usage, "birdie session reply-lift AGENT[/NAME] [on|off]") {
+	if !strings.Contains(usage, "birdie session reply-lift AGENT[/NAME] [on|off|inherit]") {
 		t.Error("birdie help omits the session reply-lift command")
+	}
+}
+
+func TestSessionReplyLiftInheritClearsTheSessionValue(t *testing.T) {
+	st, run := mailSettingSessions(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"claude/lcm-x", "off"}, "claude/lcm-x: reply lift is off"},
+		{[]string{"claude", "off"}, "claude: reply lift is off"},
+		{[]string{"claude/lcm-x", "on"}, "claude/lcm-x: reply lift is on"},
+		{[]string{"claude/a1b2", "inherit"}, "claude/lcm-x: reply lift is off"},
+		{[]string{"claude/lcm-x"}, "claude/lcm-x: reply lift is off"},
+	} {
+		out, err := run(append([]string{"reply-lift"}, tc.args...)...)
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("%v: output = %q, err = %v; want %q", tc.args, out, err, tc.want)
+		}
+	}
+	a, err := st.GetAgent(context.Background(), "claude")
+	if _, ok := a.Config["reply_lift:lcm-x"]; err != nil || ok || a.Config["reply_lift"] != "off" {
+		t.Errorf("config = %v, err = %v; want only reply_lift=off", a.Config, err)
 	}
 }

@@ -82,3 +82,20 @@ func TestReplyLiftUsesTheNamedOverrideOnlyForMailRoutedToThatSession(t *testing.
 		t.Errorf("pinned reply: priority = %q, session = %q, err = %v; want p3 at desk", m.Priority, m.ToSession, err)
 	}
 }
+
+func TestReplyLiftUsesTheSessionSettingForAnExplicitP3ToAnyDelivery(t *testing.T) {
+	ctx := context.Background()
+	b, st := newBus(t)
+	addAgent(t, st, "alice", nil)
+	addAgent(t, st, "bob", map[string]string{"reply_lift": "on", "reply_lift:work": "off"})
+	report(t, b, "bob", "desk", "work", bus.TierPush, time.Now())
+	for _, tc := range []struct{ to, priority, want string }{
+		{"bob/work", "p3", "p3"}, {"bob/work", "p1", "p1"}, {"bob/work", "p0", "p0"},
+	} {
+		m, err := b.Send(ctx, "alice", bus.SendInput{To: tc.to, Priority: tc.priority, Content: bus.ClarifyMarker + " Which option?"})
+		if err != nil || m.Priority != tc.want || m.ToSession != "desk" {
+			t.Errorf("send %s to %s: priority = %q, session = %q, err = %v; want %q at desk",
+				tc.priority, tc.to, m.Priority, m.ToSession, err, tc.want)
+		}
+	}
+}

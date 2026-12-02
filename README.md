@@ -401,7 +401,7 @@ birdie agent list | rm NAME
 birdie agent prompt grok-bot [--save]
 birdie session list [--all] | default AGENT [NAME]
 birdie session unranked AGENT[/NAME] [immediate|p1|p3]
-birdie session reply-lift AGENT[/NAME] [on|off]
+birdie session reply-lift AGENT[/NAME] [on|off|inherit]
 birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
@@ -419,7 +419,9 @@ setting, whichever session takes it later. Pass an address from `birdie session 
 name and see every recent session it covers. Omit the value to clear the setting,
 or use `immediate` to keep a session's mail unranked even if its agent uses p1 or p3.
 
-Use `birdie session reply-lift` with the same addressing rules. It defaults to `on`. Set it to `off` to keep qualifying replies and questions at p3, or omit the value to read the effective setting.
+`birdie session reply-lift` uses the same addressing. A p3 reply to an unanswered message, sent back to the session that
+asked, and a p3 question are normally raised to p1. Set it to `off` to keep them at p3. It defaults to `on`. Omit the
+value to read the effective setting, and use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
 `list_agents`.

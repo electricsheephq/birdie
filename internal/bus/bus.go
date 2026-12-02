@@ -732,8 +732,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		CreatedAt:   b.now().UTC(),
 	}
 	var targetName string
-	if m.ToSession != "" && (to.Delivery == DeliveryPull || m.Priority == "") {
-		// The setting of the session the mail lands on: pinned, in a thread, or routed to a chosen default.
+	if m.ToSession != "" && (to.Delivery == DeliveryPull || m.Priority == "" || m.Priority == "p3") {
+		// The settings of the session the mail lands on (pinned, in a thread, or routed to a chosen default):
+		// unranked mail, and the reply lift for an explicit p3.
 		session, stopped := b.sessionAtSend(ctx, to.Name, m.ToSession)
 		targetName = session.Name
 		// Stored with the message, so a notice can't also tell the sender.
