@@ -126,7 +126,12 @@ birdie session default claude        # no default again
 birdie session fallback claude on    # let claude pick its most recently active session too
 birdie session pull-only claude/api on   # nothing is pushed into that session; it reads with check_inbox
 birdie session pull-only claude/api off  # back to its usual delivery
+birdie session hold claude/api 45m       # hold ordinary pushes for 45 minutes
 ```
+
+Use `birdie session hold ADDRESS` to see the current hold, or pass `clear` to end it.
+A hold can last up to 12 hours. P0, owner messages, birdie notices, and replies
+you actively wait for still come through. Setting or clearing uses the running daemon.
 
 A pull-only session gets messages only when it checks (`check_inbox`,
 `wait_for_reply`). Nothing starts a turn in it, and nothing is put into its
@@ -425,7 +430,7 @@ override agent settings. Pass a name or an address from `birdie session list`
 to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
 
-MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
+MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
 `list_agents`.
 
 The MCP and Hermes send tools ask for a kind: `decision`, `question`,

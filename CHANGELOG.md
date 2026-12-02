@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Session focus holds defer ordinary pushes for up to 12 hours while urgent mail, owner messages, notices, and active thread waits still get through.
 - Hermes triage gives a due P3-only digest up to 50 minutes from the oldest update to wait for a five-minute pause in the owner's conversation.
 - Opt in to triage with `birdie session triage AGENT[/NAME] on` to group P3 updates in Claude Code socket pushes and Hermes turns.
 - Hermes: with `wake` off, the plugin restores nothing after a restart, so after a restart `wake: false` keeps it from pushing or taking mail (a registration from before the restart lapses within 90 seconds). A birdie notice pushed as its own turn tells the model not to message its user about it then.

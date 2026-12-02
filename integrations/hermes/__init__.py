@@ -1514,6 +1514,47 @@ class Network:
             messages = self.take(conversation, wait)
         return "\n\n".join(frame(m) for m in messages) if messages else "No new messages."
 
+    def hold_inbox(self, conversation, args):
+        session = self.session_of(conversation)
+        if not session or conversation.closed.is_set():
+            return json.dumps({"error": "Birdie has no session for this call. Use birdie_hold_inbox from a running session."})
+        options = set(args) & {"minutes", "until", "clear"}
+        if len(options) != 1 or ("clear" in options and args["clear"] is not True):
+            raise ValueError("Give exactly one of minutes, until or clear: true.")
+        if "clear" in options:
+            body = {"clear": True}
+        else:
+            now = time.time()
+            if "minutes" in options:
+                minutes = args["minutes"]
+                if type(minutes) not in (int, float) or not minutes > 0:
+                    raise ValueError("Hold minutes must be positive.")
+                if minutes > 720:
+                    raise ValueError("The longest inbox hold is 12 hours.")
+                end = datetime.fromtimestamp(now + minutes * 60, timezone.utc)
+            else:
+                value = args["until"]
+                if re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                    for at in range((int(now) // 60 + 1) * 60, int(now + 12 * 3600) + 1, 60):
+                        if datetime.fromtimestamp(at).strftime("%H:%M") == value:
+                            end = datetime.fromtimestamp(at, timezone.utc)
+                            break
+                    else:
+                        raise ValueError("The longest inbox hold is 12 hours.")
+                else:
+                    end = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if end.tzinfo is None:
+                        raise ValueError("Give an RFC3339 end time or local HH:MM.")
+            body = {"until": end.isoformat()}
+        path = "/v1/sessions/" + urllib.parse.quote(session, safe="") + "/hold"
+        result = self.bus.call("PUT", path, body)
+        if "clear" in body:
+            return "Hold cleared; held mail comes now."
+        clock = datetime.fromisoformat(result["hold_until"].replace("Z", "+00:00")).astimezone()
+        return (f"Inbox held until {clock:%H:%M} (local). p0, the owner's messages and birdie notices still come through, "
+                "and so does a reply you wait for with birdie_wait_for_reply. Everything else waits for the end, "
+                "or for birdie_hold_inbox clear.")
+
     def wait_for_reply(self, conversation, args):
         thread = args["thread_id"]
         seconds = max(0, min(float(args.get("timeout_seconds") or 120), MAX_REPLY_SECONDS))
@@ -1596,6 +1637,12 @@ TOOLS = (
     ("birdie_check_inbox", "check_inbox",
      "Fetch new messages other agents sent you. Each message is returned once.",
      {"wait_seconds": {"type": "number", "description": "Wait if the inbox is empty and pushes are off. Default 0, max 120 seconds."}},
+     []),
+    ("birdie_hold_inbox", "hold_inbox",
+     "Hold ordinary pushes to your inbox for up to 12 hours. P0, owner messages, birdie notices and replies you actively wait for still come through.",
+     {"minutes": {"type": "number", "description": "Hold for this many minutes."},
+      "until": text("End at the next local HH:MM or at an RFC3339 timestamp."),
+      "clear": {"type": "boolean", "description": "Set true to release held mail now."}},
      []),
     ("birdie_wait_for_reply", "wait_for_reply",
      "Wait for the answer to a message you sent, when your user is waiting on it. Returns it, or says none came in time.",

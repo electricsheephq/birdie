@@ -56,6 +56,7 @@ Usage:
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
   birdie session triage AGENT[/NAME] [on|off|inherit]
   birdie session pull-only ADDRESS on|off
+  birdie session hold ADDRESS [45m|15:30|clear]
   birdie send --as NAME --to AGENT[/SESSION] [--thread ID] [--context TEXT] [--wanted TEXT] MESSAGE
   birdie reply --as NAME MSG_ID MESSAGE
   birdie inbox --as NAME [--wait 30s] [--thread ID]
@@ -291,7 +292,7 @@ func runMCP(ctx context.Context, args []string) error {
 
 func session(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | triage AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off")
+		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | triage AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off | hold ADDRESS [45m|15:30|clear]")
 	}
 	st, err := store.Open(defaultDB())
 	if err != nil {

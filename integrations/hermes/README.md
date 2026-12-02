@@ -61,6 +61,7 @@ To undo it, run `birdie setup hermes --remove`, then clear the token with
 | `birdie_list_agents` | Lists who you can reach, and their running sessions |
 | `birdie_send_message` | Sends a message or a reply |
 | `birdie_check_inbox` | Fetches new messages for this conversation |
+| `birdie_hold_inbox` | Holds ordinary pushes for up to 12 hours |
 | `birdie_wait_for_reply` | Waits for the answer to something you sent |
 | `birdie_get_thread` | Reads a thread's history |
 

@@ -628,6 +628,28 @@ class PluginTest(PluginCase):
         self.turn(ctx, session=session, user_message=text)
         self.assertEqual(status(next_mail["id"]), "delivered")
 
+    def test_hold_inbox_sets_and_clears_the_conversations_hold(self):
+        self.write_config(True)
+        ctx, network = self.load()
+        session = "focus-hold"
+        with mock.patch.object(network, "start_threads"):
+            self.turn(ctx, session=session, user_message="hello")
+        ident = network.conversation(session).id
+        now = int(time.time())
+        end = plugin.datetime.fromtimestamp(now + 45 * 60, plugin.timezone.utc)
+        args = {"until": end.isoformat()}
+        text = self.call(ctx, "birdie_hold_inbox", args, session=session)
+        self.assertIn(f"Inbox held until {end.astimezone():%H:%M} (local).", text)
+        self.assertIn("birdie_wait_for_reply", text)
+        message = peer("POST", "/v1/messages", {"to": f"hermes/{ident}", "content": "held", "priority": "p1"})
+        self.assertEqual(network.bus.inbox(ident, push=True, at="turn"), [])
+        self.assertEqual(network.bus.call("GET", f"/v1/unread?session={ident}")["unread"], 0)
+        self.assertEqual(self.call(ctx, "birdie_hold_inbox", {"clear": True}, session=session),
+                         "Hold cleared; held mail comes now.")
+        claimed = network.bus.inbox(ident, push=True, at="turn")
+        self.assertEqual([m["id"] for m in claimed], [message["id"]])
+        network.bus.ack(message["id"])
+
     def test_check_inbox_confirms_already_shown_mail_without_showing_it_again(self):
         self.write_config(True)
         ctx, network = self.load()

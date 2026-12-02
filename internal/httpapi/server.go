@@ -37,6 +37,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/messages/{id}/ack", s.auth(s.ack))
 	mux.HandleFunc("POST /v1/messages/{id}/nack", s.auth(s.nack))
 	mux.HandleFunc("PUT /v1/sessions/{id}", s.auth(s.reportSession))
+	mux.HandleFunc("PUT /v1/sessions/{id}/hold", s.auth(s.setHold))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
 	mux.HandleFunc("GET /v1/threads/{id}", s.auth(s.thread))
 	return mux
@@ -187,13 +188,39 @@ func (s *server) reportSession(w http.ResponseWriter, r *http.Request, a bus.Age
 		s.fail(w, err)
 		return
 	}
-	// The session learns from the answer whether someone made it pull-only.
-	on, err := s.b.PullOnly(r.Context(), a.Name, r.PathValue("id"))
+	// The session learns the delivery settings that survive its reports.
+	session, err := s.b.Session(r.Context(), a.Name, r.PathValue("id"))
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"pull_only": on})
+	writeJSON(w, http.StatusOK, map[string]any{"pull_only": session.PullOnly, "hold_until": session.HoldUntil})
+}
+
+func (s *server) setHold(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	var in struct {
+		Until *time.Time `json:"until"`
+		Clear *bool      `json:"clear"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
+		s.fail(w, errors.Join(bus.ErrInvalid, err))
+		return
+	}
+	var until time.Time
+	switch {
+	case in.Clear == nil && in.Until != nil && !in.Until.IsZero():
+		until = *in.Until
+	case in.Clear != nil && *in.Clear && in.Until == nil:
+	default:
+		s.fail(w, errors.Join(bus.ErrInvalid, errors.New("give an RFC3339 until time or clear: true")))
+		return
+	}
+	session, err := s.b.SetHold(r.Context(), a.Name, r.PathValue("id"), until)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
 }
 
 func (s *server) endSession(w http.ResponseWriter, r *http.Request, a bus.Agent) {

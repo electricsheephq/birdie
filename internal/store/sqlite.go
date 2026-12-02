@@ -90,12 +90,13 @@ var addedColumns = []struct{ table, column, def string }{
 	{"messages", "priority", "INTEGER NOT NULL DEFAULT -1"},
 	{"messages", "release_id", "INTEGER NOT NULL DEFAULT 0"},
 	{"messages", "folded_into", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "hold_until", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 const (
 	msgCols     = `m.id, m.thread_id, m.in_reply_to, m.sender, m.recipient, m.from_session, m.to_session, m.content, m.meta, m.status, m.attempts, m.created_at, m.priority`
 	agentCols   = `a.name, a.token_hash, a.delivery, a.config, a.created_at`
-	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only`
+	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
 )
@@ -374,6 +375,11 @@ func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, agent string
 func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 	q := ` m.recipient = ? AND (m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?))`
 	args := []any{f.Agent, now.UnixMilli()}
+	if f.RespectHold {
+		q += ` AND (m.priority = 0 OR m.sender IN (?, ?, ?) OR NOT EXISTS
+			(SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND hold_until > ?))`
+		args = append(args, "me", bus.SystemSender, bus.LegacySystemSender, f.Agent, f.Session, now.UnixMilli())
+	}
 	if f.Thread != "" {
 		q += ` AND m.thread_id = ?`
 		args = append(args, f.Thread)
@@ -551,19 +557,40 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 	}
 	defer tx.Rollback()
 
+	var holdUntil int64
+	if f.RespectHold {
+		err := tx.QueryRowContext(ctx, `SELECT hold_until FROM sessions WHERE agent = ? AND id = ?`, f.Agent, f.Session).Scan(&holdUntil)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, err
+		}
+	}
+	wake := max(0, time.UnixMilli(holdUntil).Sub(now))
+	release := holdUntil > 0 && wake == 0
+	if release {
+		// Consume the release with the claim, even when the inbox is empty.
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET hold_until = 0 WHERE agent = ? AND id = ?`, f.Agent, f.Session); err != nil {
+			return nil, 0, err
+		}
+	}
 	where, args := inboxWhere(f, now)
 	order, cols := "m.seq", msgCols
 	positioned := f.At != ""
 	limit := f.Limit
 	if positioned {
-		gate, carry, err := positionGate(ctx, tx, f, where, args, now)
-		if err != nil {
-			return nil, 0, err
+		gate, carry := "", release
+		if !release {
+			gate, carry, err = positionGate(ctx, tx, f, where, args, now)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 		where += gate
-		if f.Thread == "" {
+		if !release && f.Thread == "" {
 			delay, err := s.settleDelay(ctx, tx, f, where, args, now)
 			if err != nil || delay > 0 {
+				if wake > 0 && delay > 0 {
+					delay = min(wake, delay)
+				}
 				return nil, delay, err
 			}
 		}
@@ -580,6 +607,9 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 				ELSE 3 END, m.seq`
 		}
 		cols = strings.Replace(msgCols, "m.content", digestContent, 1)
+	}
+	if release {
+		order = "m.seq"
 	}
 	// Sizes first, so only what fits in one batch is read.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+`, (m.status != 'queued' OR m.taken_by != '')
@@ -619,8 +649,11 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		}
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil || len(ids) == 0 {
-		return []bus.Message{}, 0, err
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) == 0 {
+		return []bus.Message{}, wake, tx.Commit()
 	}
 	if positioned && f.Triage {
 		order = "m.seq" // Triage needs the original sequence for trails and newest leads.
@@ -649,7 +682,7 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 	reserved := false
 	for _, m := range msgs {
 		var releaseID int64
-		if positioned && (m.Priority == "p3" || (f.At == bus.Midturn && m.Priority == "p1")) {
+		if ((positioned || release) && m.Priority == "p3") || (f.At == bus.Midturn && m.Priority == "p1") {
 			// Keep earlier reservations even when an expired member rides
 			// with another claim. Returning that claim cancels only its own.
 			result, err := tx.ExecContext(ctx, `INSERT INTO inbox_releases (recipient, session, digest, released_at)
@@ -969,6 +1002,15 @@ func (s *SQLite) EndSession(ctx context.Context, agent, id string, at time.Time)
 	return err
 }
 
+func (s *SQLite) GetSession(ctx context.Context, agent, id string) (bus.Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE agent = ? AND id = ?`, agent, id))
+}
+
+func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until time.Time) (bus.Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, `UPDATE sessions SET hold_until = ?
+		WHERE agent = ? AND id = ? RETURNING `+sessionCols, until.UnixMilli(), agent, id))
+}
+
 func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1062,19 +1104,28 @@ func collectSessions(rows *sql.Rows, err error) ([]bus.Session, error) {
 	defer rows.Close()
 	var out []bus.Session
 	for rows.Next() {
-		var ses bus.Session
-		var active, seen, ended int64
-		if err := rows.Scan(&ses.Agent, &ses.ID, &ses.Name, &ses.Cwd, &ses.Branch, &ses.Tier, &ses.State, &active, &seen, &ended, &ses.PullOnly); err != nil {
+		ses, err := scanSession(rows)
+		if err != nil {
 			return nil, err
 		}
-		if ses.PullOnly {
-			ses.Tier = bus.TierPull
-		}
-		ses.ActiveAt, ses.LastSeen = time.UnixMilli(active).UTC(), time.UnixMilli(seen).UTC()
-		ses.EndedAt = unixMilli(ended)
 		out = append(out, ses)
 	}
 	return out, rows.Err()
+}
+
+func scanSession(r scanner) (bus.Session, error) {
+	var ses bus.Session
+	var active, seen, ended, hold int64
+	err := r.Scan(&ses.Agent, &ses.ID, &ses.Name, &ses.Cwd, &ses.Branch, &ses.Tier, &ses.State, &active, &seen, &ended, &ses.PullOnly, &hold)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ses, bus.ErrNotFound
+	}
+	if ses.PullOnly {
+		ses.Tier = bus.TierPull
+	}
+	ses.ActiveAt, ses.LastSeen = time.UnixMilli(active).UTC(), time.UnixMilli(seen).UTC()
+	ses.EndedAt, ses.HoldUntil = unixMilli(ended), unixMilli(hold)
+	return ses, err
 }
 
 // unixMilli reads a time stored as milliseconds, where 0 means none.

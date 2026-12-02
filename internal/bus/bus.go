@@ -205,6 +205,9 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 			}
 			s.Warm = s.Running && s.cacheWarm(now)
 			s.DeliveryNote = sessionDeliveryNote(s, now)
+			if s.HoldUntil.After(now) {
+				s.DeliveryNote += ", hold until " + s.HoldUntil.Local().Format("15:04")
+			}
 			agents[i].Sessions = append(agents[i].Sessions, s)
 		}
 		if unpinned > 0 {
@@ -933,6 +936,7 @@ func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	f.RespectHold = in.Session != ""
 	return b.store.CountInbox(ctx, f, now)
 }
 
@@ -996,6 +1000,7 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 		return f, err
 	}
 	if in.Push {
+		f.RespectHold = true
 		for _, session := range live {
 			if session.ID == in.Session {
 				b.mu.Lock()
@@ -1187,6 +1192,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 		name += " · " + target.Name
 	}
 	now := b.now()
+	if target.HoldUntil.After(now) && !PassesHold(m) {
+		return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held"
+	}
 	if m.Priority != "p3" && target.cacheWarm(now) {
 		cost = "warm"
 	}

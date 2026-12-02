@@ -194,7 +194,8 @@ type Session struct {
 	EndedAt time.Time `json:"ended_at,omitzero"`
 	// PullOnly: someone chose that this session gets messages only when it
 	// checks, never pushed in. Its Tier then reads TierPull.
-	PullOnly bool `json:"pull_only,omitempty"`
+	PullOnly  bool      `json:"pull_only,omitempty"`
+	HoldUntil time.Time `json:"hold_until,omitempty,omitzero"`
 }
 
 // Live reports whether the session counts as running at now.
@@ -326,6 +327,8 @@ type ClaimFilter struct {
 	Triage                 bool
 	OwnerAt                time.Time
 	OwnerBusy              bool
+	// RespectHold applies the session's focus hold.
+	RespectHold bool
 	// Unpinned also takes messages not pinned to any session.
 	Unpinned bool
 	// Orphans, with Unpinned, also takes messages pinned to a session that is
@@ -370,7 +373,7 @@ type Store interface {
 	ThreadSession(ctx context.Context, threadID, from, agent string) (string, error)
 	// ClaimInbox takes queued messages and claims whose lease ran out. A
 	// positioned P0 batch can exceed f.Limit to fill a push frame. A positive
-	// duration means eligible messages are settling and nothing was claimed.
+	// duration means nothing was claimed and says when to check again.
 	ClaimInbox(ctx context.Context, f ClaimFilter, now time.Time) ([]Message, time.Duration, error)
 	// CountInbox counts what ClaimInbox would take.
 	CountInbox(ctx context.Context, f ClaimFilter, now time.Time) (int, error)
@@ -401,6 +404,8 @@ type Store interface {
 
 	// UpsertSession records a report from a running session.
 	UpsertSession(ctx context.Context, s Session) error
+	GetSession(ctx context.Context, agent, id string) (Session, error)
+	SetSessionHold(ctx context.Context, agent, id string, until time.Time) (Session, error)
 	// EndSession records that a session closed. Until it reports again, it no
 	// longer counts as running.
 	EndSession(ctx context.Context, agent, id string, at time.Time) error
