@@ -195,7 +195,8 @@ func TestClaudeAncestorPrefersTheNearestRegistryEntry(t *testing.T) {
 		{"versioned background", []string{"/Users/x/.local/share/claude/versions/2.1.334", "/Applications/ClaudeCode.app/Contents/MacOS/claude"}, []int{0}, 0},
 		{"desktop with registry", []string{"wrapper", "/Applications/ClaudeCode.app/Contents/MacOS/claude", "launchd"}, []int{1}, 1},
 		{"no registry", []string{"wrapper", "claude", "claude"}, nil, 1},
-		{"registry after a command match", []string{"claude", "claude bg-spare", "claude"}, []int{1, 2}, 1},
+		{"stops at the nearest claude without an entry", []string{"claude", "claude bg-spare", "claude"}, []int{1, 2}, 0},
+		{"nested claude under an outer session", []string{"claude", "python", "bash", "/bin/zsh", "/Applications/ClaudeCode.app/Contents/MacOS/claude"}, []int{4}, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

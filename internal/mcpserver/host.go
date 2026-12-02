@@ -387,7 +387,6 @@ var claudeProcInfo = procInfo
 
 func claudeAncestor() int {
 	pid := os.Getppid()
-	fallback := 0
 	for depth := 0; depth < 8 && pid > 1; depth++ {
 		// Background sessions can have registry entries under command names
 		// that isClaudeCode doesn't recognize.
@@ -396,14 +395,16 @@ func claudeAncestor() int {
 		}
 		ppid, argv, err := claudeProcInfo(pid)
 		if err != nil {
-			break
+			return 0
 		}
-		if fallback == 0 && isClaudeCode(argv) {
-			fallback = pid
+		// Stop at the nearest Claude Code even without an entry: going past
+		// it could take an outer session's conversation and socket.
+		if isClaudeCode(argv) {
+			return pid
 		}
 		pid = ppid
 	}
-	return fallback
+	return 0
 }
 
 // maxPushBytes is the longest message pushed into a conversation whole. A
