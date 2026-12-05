@@ -363,9 +363,13 @@ func TestReportCountsEachSendersPrioritiesAndSharedDeliveries(t *testing.T) {
 		}
 		send(fmt.Sprintf("s%02d", i), fmt.Sprintf("sender-%02d", i), priority, time.Duration(300+30*i)*time.Second)
 	}
-	r, err := store.ReadInboxReport(ctx, path, "bob", since, since.Add(time.Hour), since.Add(time.Hour))
+	// All recipients, so frank's mail is in the window too.
+	r, err := store.ReadInboxReport(ctx, path, "", since, since.Add(time.Hour), since.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(r.Recipients) != 2 || r.Recipients[0].Recipient != "bob" {
+		t.Fatalf("recipients: %+v", r.Recipients)
 	}
 	if got := r.Recipients[0].DeliveryWakes; got != 3+13 {
 		t.Fatalf("delivery_wakes = %d", got)
