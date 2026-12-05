@@ -23,11 +23,13 @@ func claudePreToolUse(stdin []byte) string {
 	if !strings.HasPrefix(to, "uds:") {
 		return ""
 	}
-	text := stringField(ev.ToolInput, "message")
-	if text == "" {
-		text = stringField(ev.ToolInput, "content")
+	// content is only a fallback for inputs that have no message at all.
+	field := "message"
+	if _, ok := ev.ToolInput[field]; !ok {
+		field = "content"
 	}
-	if text == "" {
+	text := stringField(ev.ToolInput, field)
+	if strings.TrimSpace(text) == "" {
 		return ""
 	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "p0:") {

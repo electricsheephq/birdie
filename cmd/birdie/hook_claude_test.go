@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -14,7 +15,12 @@ func TestClaudeHookDeniesASendToAPeerSocket(t *testing.T) {
 	for _, input := range []string{
 		claudePeerSendEvent,
 		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","content":"hello"}}`,
-		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"","content":"hello"}}`,
+		// Only a leading "p0:" is a stop sign.
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"p0"}}`,
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"p0 stop"}}`,
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"p0 : stop"}}`,
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"note p0: later"}}`,
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"hello","content":"p0: stop"}}`,
 	} {
 		got := claudePreToolUse([]byte(input))
 		var decision map[string]map[string]string
@@ -67,6 +73,12 @@ func TestClaudeHookAllowsWhatItCannotRead(t *testing.T) {
 		`{"tool_name":"SendMessage","tool_input":{"to":42,"message":"hello"}}`,
 		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":{"text":"hello"}}}`,
 		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x"}}`,
+		`{"tool_name":"SendMessage","tool_input":null}`,
+		`{"tool_name":"SendMessage","tool_input":{"to":null,"message":"hello"}}`,
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"  \n "}}`,
+		// A message field that isn't text isn't replaced by content.
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":"","content":"hello"}}`,
+		`{"tool_name":"SendMessage","tool_input":{"to":"uds:x","message":{"text":"hello"},"content":"hello"}}`,
 	} {
 		if got := claudePreToolUse([]byte(input)); got != "" {
 			t.Errorf("expected silence for %q, got %q", input, got)
@@ -126,4 +138,19 @@ func runClaudeHook(t *testing.T, event string) (stdout, stderr string) {
 		return string(b)
 	}
 	return read(out), read(errOut)
+}
+
+func TestClaudeHookIsSilentForOtherArgumentsAndOversizedInput(t *testing.T) {
+	for _, args := range [][]string{nil, {"pre-tool-use", "extra"}} {
+		var out bytes.Buffer
+		if err := claudeHook(args, strings.NewReader(claudePeerSendEvent), &out); err != nil || out.Len() != 0 {
+			t.Errorf("args %q: expected silence, got %q, %v", args, out.String(), err)
+		}
+	}
+	// Past 1 MiB the event is cut off, can't be read, and is allowed.
+	big := strings.Replace(claudePeerSendEvent, "hello", strings.Repeat("x", 1<<20), 1)
+	var out bytes.Buffer
+	if err := claudeHook([]string{"pre-tool-use"}, strings.NewReader(big), &out); err != nil || out.Len() != 0 {
+		t.Fatalf("expected silence for an oversized event, got %d bytes, %v", out.Len(), err)
+	}
 }
