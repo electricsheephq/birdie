@@ -258,6 +258,7 @@ type Trace struct {
 type Receipt struct {
 	State       string    `json:"state"`
 	Note        string    `json:"note,omitempty"`
+	Deadline    string    `json:"deadline,omitempty"`
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
 	AckedAt     time.Time `json:"acked_at,omitzero"`
 	AckNote     string    `json:"ack_note,omitempty"`
@@ -315,6 +316,8 @@ const (
 	Turn              = "turn"
 	MaxDigestBytes    = 64 << 10
 	MaxPushFrameBytes = 256 << 10
+	MinNotice         = 10 * time.Minute
+	MaxProceed        = 7 * 24 * time.Hour
 )
 
 type SendInput struct {
@@ -323,6 +326,7 @@ type SendInput struct {
 	Content   string            `json:"content"`
 	ThreadID  string            `json:"thread_id,omitempty"`
 	InReplyTo string            `json:"in_reply_to,omitempty"`
+	ProceedAt string            `json:"proceed_at,omitempty"`
 	Meta      map[string]string `json:"meta,omitempty"`
 	Kind      string            `json:"kind,omitempty"`
 	State     string            `json:"state,omitempty"`

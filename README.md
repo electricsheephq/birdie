@@ -460,6 +460,15 @@ a delivered message shows it as `acked` until it is replied to. This sends
 nothing and wakes no one. Approval requires a message from the approver. Check
 a receipt only when a decision depends on it.
 
+**Deadlines.** Set `proceed_at` on `send_message` to a local `HH:MM` or an
+RFC3339 time up to seven days away, and say the time in the message. The recipient
+can object by replying before then, starting `HOLD`, or clear it sooner with
+`ack_message`. At the deadline, read the thread once. A receipt that says
+delivered with no reply means the message arrived at least ten minutes before the
+deadline. That receipt or an acknowledgement counts as consent only for actions
+inside your existing authority. Any reply takes precedence. Birdie sends nothing
+and takes no action when the deadline passes.
+
 The MCP and Hermes send tools ask for a kind: `decision`, `question`,
 `incident`, `result`, `fyi`, `status` or `ack`. A status can also have a
 state: `ok`, `running`, `blocked`, `failing` or `done`. Older clients can

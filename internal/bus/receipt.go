@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -40,7 +41,7 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 	r := &Receipt{State: state, AckedAt: m.Trace.AckedAt, AckNote: m.Trace.AckNote}
 	switch state {
 	case StatusQueued:
-		note, cost := b.deliveryNote(ctx, to, m, labelSession)
+		note, cost, _ := b.deliveryNote(ctx, to, m, labelSession)
 		r.Note = note
 		if cost == "held" || cost == "waits" {
 			r.State = "held"
@@ -77,7 +78,36 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 	return r
 }
 
-func (b *Bus) setReceipts(ctx context.Context, msgs []Message) {
+func deadline(m Message, thread []Message, now time.Time) string {
+	at := m.ProceedAt()
+	if at.IsZero() {
+		return ""
+	}
+	clock := func(t time.Time) string { return t.Local().Format("15:04") }
+	i := slices.IndexFunc(thread, func(x Message) bool { return x.ID == m.ID })
+	if i >= 0 {
+		for _, x := range thread[i+1:] {
+			own := m.From == m.To && x.FromSession != "" && x.FromSession == m.FromSession
+			if !IsSystemSender(x.From) && x.From == m.To && x.To == m.From && !own {
+				return "replied at " + clock(x.CreatedAt)
+			}
+		}
+	}
+	if !m.Trace.AckedAt.IsZero() {
+		return "acked at " + clock(m.Trace.AckedAt)
+	}
+	if now.Before(at) {
+		return "open until " + clock(at)
+	}
+	delivered := m.Trace.DeliveredAt
+	if (m.Status == StatusDelivered || m.Status == StatusReplied) && !delivered.IsZero() && !delivered.After(at.Add(-MinNotice)) {
+		return "passed, delivered " + clock(delivered) + ", no reply"
+	}
+	return "passed, not delivered in time"
+}
+
+func (b *Bus) setReceipts(ctx context.Context, msgs []Message, threadRead bool) error {
+	now := b.now()
 	recipients := make(map[string]Agent)
 	recent := make(map[string][]Session)
 	labelSession := func(ctx context.Context, to Agent, id string) string {
@@ -102,7 +132,19 @@ func (b *Bus) setReceipts(ctx context.Context, msgs []Message) {
 			recipients[m.To] = to
 		}
 		msgs[i].Receipt = b.receipt(ctx, m, to, labelSession)
+		if !m.ProceedAt().IsZero() {
+			thread := msgs
+			if !threadRead {
+				var err error
+				thread, err = b.store.Thread(ctx, m.ThreadID, m.From)
+				if err != nil {
+					return err
+				}
+			}
+			msgs[i].Receipt.Deadline = deadline(m, thread, now)
+		}
 	}
+	return nil
 }
 
 func (b *Bus) ThreadWithReceipts(ctx context.Context, threadID, agent string) ([]Message, error) {
@@ -110,7 +152,9 @@ func (b *Bus) ThreadWithReceipts(ctx context.Context, threadID, agent string) ([
 	if err != nil {
 		return nil, err
 	}
-	b.setReceipts(ctx, msgs)
+	if err := b.setReceipts(ctx, msgs, true); err != nil {
+		return nil, err
+	}
 	return msgs, nil
 }
 
@@ -119,7 +163,9 @@ func (b *Bus) Sent(ctx context.Context, agent, session string, since time.Time, 
 	if err != nil {
 		return nil, err
 	}
-	b.setReceipts(ctx, msgs)
+	if err := b.setReceipts(ctx, msgs, false); err != nil {
+		return nil, err
+	}
 	for i := range msgs {
 		m := &msgs[i]
 		line, _, newline := strings.Cut(m.Content, "\n")
@@ -136,7 +182,7 @@ func (b *Bus) Sent(ctx context.Context, agent, session string, since time.Time, 
 		}
 		m.Content = strings.Clone(line)
 		for key := range m.Meta {
-			if key != "kind" && key != "state" {
+			if key != "kind" && key != "state" && key != "proceed_at" {
 				delete(m.Meta, key)
 			}
 		}

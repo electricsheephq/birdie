@@ -7,6 +7,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -27,7 +28,7 @@ var kindPrefix = regexp.MustCompile(`^(?:(?:#+|-)[\t\p{Zs}]+|\*\*|__)*([a-zA-Z]+
 
 func (b *Bus) recordKind(ctx context.Context, m *Message, in SendInput, resultFits bool) string {
 	m.Meta = maps.Clone(m.Meta)
-	for _, key := range [...]string{"kind", "kind_source", "state", "route", "kind_warning"} {
+	for _, key := range [...]string{"kind", "kind_source", "state", "route", "kind_warning", "proceed_at"} {
 		delete(m.Meta, key)
 	}
 	if via := m.Meta["via"]; via != "delegate" && via != "background" {
@@ -135,4 +136,22 @@ func (m Message) SentVia() string {
 		return fmt.Sprintf("Sent via a %s of %s, not its main session", via, m.From)
 	}
 	return ""
+}
+
+func (m Message) ProceedAt() time.Time {
+	at, _ := time.Parse(time.RFC3339, m.Meta["proceed_at"])
+	return at
+}
+
+func (m Message) ProceedLine() string {
+	at := m.ProceedAt()
+	if at.IsZero() {
+		return ""
+	}
+	local := at.Local()
+	layout := "15:04"
+	if local.Format(time.DateOnly) != m.CreatedAt.Local().Format(time.DateOnly) {
+		layout = "Jan 2 15:04"
+	}
+	return fmt.Sprintf("The sender proceeds at %s unless you object. To object, reply before then, starting HOLD. To clear it sooner, call ack_message.", local.Format(layout))
 }

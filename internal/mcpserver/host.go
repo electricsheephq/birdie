@@ -443,6 +443,9 @@ func PushText(m bus.Message) string {
 		if notes := triageNotes(m); notes != "" {
 			pointer += "\n" + strings.TrimSuffix(notes, "\n")
 		}
+		if line := m.ProceedLine(); line != "" {
+			pointer += "\n" + line
+		}
 		if triageInformation(m) {
 			pointer += "\n" + informationFooter
 		}

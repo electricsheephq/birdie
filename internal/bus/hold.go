@@ -37,16 +37,24 @@ func PassesHold(m Message) bool {
 
 // HoldClock resolves the next occurrence of a local HH:MM within the hold ceiling.
 func HoldClock(value string, now time.Time) (time.Time, error) {
+	at, err := nextClock(value, now, HoldCeiling)
+	if err == ErrInvalid {
+		return time.Time{}, fmt.Errorf("%w: the longest inbox hold is 12 hours", ErrInvalid)
+	}
+	return at, err
+}
+
+func nextClock(value string, now time.Time, limit time.Duration) (time.Time, error) {
 	clock, err := time.Parse("15:04", value)
 	if err != nil || len(value) != len("15:04") {
 		return time.Time{}, fmt.Errorf("%w: give a local time as HH:MM", ErrInvalid)
 	}
-	limit := now.Add(HoldCeiling)
+	end := now.Add(limit)
 	// Walk real minutes so repeated or skipped wall times behave across a clock change.
-	for at := now.Local().Truncate(time.Minute).Add(time.Minute); !at.After(limit); at = at.Add(time.Minute) {
+	for at := now.Local().Truncate(time.Minute).Add(time.Minute); !at.After(end); at = at.Add(time.Minute) {
 		if at.Hour() == clock.Hour() && at.Minute() == clock.Minute() {
 			return at, nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("%w: the longest inbox hold is 12 hours", ErrInvalid)
+	return time.Time{}, ErrInvalid
 }

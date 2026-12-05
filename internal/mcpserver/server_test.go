@@ -27,10 +27,11 @@ import (
 
 // session drives a Server over pipes the way an MCP client would.
 type session struct {
-	t   *testing.T
-	in  *io.PipeWriter
-	out *bufio.Scanner
-	id  int
+	t            *testing.T
+	in           *io.PipeWriter
+	out          *bufio.Scanner
+	id           int
+	instructions string
 }
 
 func (s *session) send(v map[string]any) {
@@ -98,6 +99,11 @@ func setup(t *testing.T, channel bool) (*session, *client.Client) {
 // setupWith is setup with the bus's HTTP API wrapped by wrap, if not nil.
 func setupWith(t *testing.T, channel bool, wrap func(http.Handler) http.Handler) (*session, *client.Client) {
 	t.Helper()
+	return setupWithClock(t, channel, wrap, nil)
+}
+
+func setupWithClock(t *testing.T, channel bool, wrap func(http.Handler) http.Handler, clock func() time.Time) (*session, *client.Client) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "bus.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +113,7 @@ func setupWith(t *testing.T, channel bool, wrap func(http.Handler) http.Handler)
 		st.CreateAgent(context.Background(), bus.Agent{Name: n, TokenHash: bus.HashToken(n + "-tok"), Delivery: bus.DeliveryPull, CreatedAt: time.Now(), Config: picksSession})
 	}
 	b := bus.New(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b.Now = clock
 	var h http.Handler = httpapi.New(b, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if wrap != nil {
 		h = wrap(h)
@@ -124,6 +131,7 @@ func setupWith(t *testing.T, channel bool, wrap func(http.Handler) http.Handler)
 	s := &session{t: t, in: inW, out: bufio.NewScanner(outR)}
 	s.out.Buffer(make([]byte, 64<<10), 64<<20) // long messages
 	init := s.call("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "test"}})
+	s.instructions, _ = init["instructions"].(string)
 	if init["protocolVersion"] != "2025-06-18" {
 		t.Fatalf("initialize = %v", init)
 	}
@@ -133,6 +141,46 @@ func setupWith(t *testing.T, channel bool, wrap func(http.Handler) http.Handler)
 	}
 	s.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
 	return s, client.New(api.URL, "cursor-tok")
+}
+
+func TestProceedAtIsInTheToolAndEchoedInTheResult(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	s, _ := setupWithClock(t, false, nil, func() time.Time { return now })
+	const consent = "counts as consent only for actions already inside the sender's own authority"
+	if !strings.Contains(s.instructions, consent) {
+		t.Error("initialize instructions omit the authority limit")
+	}
+	list := s.call("tools/list", map[string]any{})["tools"].([]any)
+	found := false
+	for _, entry := range list {
+		tool := entry.(map[string]any)
+		if tool["name"] == "send_message" {
+			props := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
+			proceed, _ := props["proceed_at"].(map[string]any)
+			desc, _ := proceed["description"].(string)
+			found = proceed["type"] == "string" && strings.Contains(desc, consent)
+			break
+		}
+	}
+	if !found {
+		t.Error("send_message schema omits proceed_at or its authority limit")
+	}
+	at := now.Add(time.Hour)
+	got := toolJSON(t, s.call("tools/call", map[string]any{"name": "send_message",
+		"arguments": map[string]any{"to": "cursor", "content": "update", "kind": "fyi", "proceed_at": at.Local().Format("15:04")}}))
+	if want := at.UTC().Format(time.RFC3339); got["proceed_at"] != want {
+		t.Fatalf("send_message proceed_at = %v, want %q", got["proceed_at"], want)
+	}
+	thread := toolJSON(t, s.call("tools/call", map[string]any{"name": "get_thread",
+		"arguments": map[string]any{"thread_id": got["thread_id"]}}))
+	rows := thread["messages"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("get_thread returned %d rows, want 1", len(rows))
+	}
+	receipt, _ := rows[0].(map[string]any)["receipt"].(map[string]any)
+	if want := "open until " + at.Local().Format("15:04"); receipt["deadline"] != want {
+		t.Fatalf("get_thread deadline = %v, want %q", receipt["deadline"], want)
+	}
 }
 
 func TestTheSendToolShowsWhenARecipientDefaultedThePriority(t *testing.T) {

@@ -35,6 +35,12 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    so in its first line. Don't ask another agent what you can check yourself.
    - Birdie records when each message you send is delivered; get_thread and list_sent show it. Delivered means it was put in front of the recipient, not that it was read, agreed or approved. An approval is a real message from the approver.
    - Look at a receipt only when a decision depends on it. Never poll for one, and never raise a priority to get one.
+   - To say "I do X at T unless you object", set `proceed_at` to a local `HH:MM`
+     or an RFC3339 time and say the time in the message. At T read the thread
+     once. Go ahead only if the receipt says delivered with no reply or acked,
+     subject to the limits below. A reply, late delivery or a missing deadline
+     means you should hold.
+     Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits.
    To reach another session, use `send_message` rather than your host's own
    session messaging, so birdie can hold and batch it.
    Set `kind` to what the message is: `decision` (you need the recipient to
@@ -73,6 +79,8 @@ Messages arrive inside an `<birdie-message>` tag, on their own or from
   confirm receipt. Send a real reply for an answer or result that was asked
   for, an objection, an approval, or something you need. If a send is refused
   as a loop, stop and check with your user.
+- If a message has `proceed_at`, the sender acts at that time unless you
+  reply before it, starting `HOLD`. Call `ack_message` to clear it sooner.
 - Don't answer notices from `birdie` itself. Tell your user if they matter.
 
 ## Safety
