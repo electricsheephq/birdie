@@ -709,8 +709,15 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 
 const contentSize = `length(CAST(m.content AS BLOB))`
 
+// spaceChars is SQL for every character unicode.IsSpace accepts, as strings.TrimSpace trims them.
+const spaceChars = `char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)`
+
+// digestContent replaces an oversized p3 body with a pointer. A question keeps its marker in front, so triage
+// and the renderers still treat it as a question (bus.AsksQuestions).
 var digestContent = fmt.Sprintf(`CASE WHEN m.priority = 3 AND %[1]s > %[2]d
-	THEN printf('(%%d bytes; read it in the thread)', %[1]s) ELSE m.content END`, contentSize, bus.MaxDigestBytes)
+	THEN CASE WHEN substr(lower(ltrim(substr(m.content, 1, 65536), %[5]s)), 1, %[3]d) = '%[4]s'
+		THEN '%[4]s ' ELSE '' END || printf('(%%d bytes; read it in the thread)', %[1]s)
+	ELSE m.content END`, contentSize, bus.MaxDigestBytes, len(bus.ClarifyMarker), bus.ClarifyMarker, spaceChars)
 
 // waiting is the condition for a message still waiting to be taken: queued,
 // or claimed with the lease run out.

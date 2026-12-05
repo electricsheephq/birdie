@@ -41,7 +41,8 @@ func TriageClaim(msgs []Message, reclaimed map[string]bool) ([]Message, map[stri
 				distinct = distinct || (len(states) > 0 && state != states[0])
 				states = append(states, state)
 			}
-			if m.Priority == "p3" && blandStatus(state) {
+			// A message that asks questions is never folded into another.
+			if m.Priority == "p3" && blandStatus(state) && !AsksQuestions(m) {
 				if lead, found := leads[state]; found {
 					folded[m.ID] = msgs[lead].ID
 					msgs[lead].Folded++
@@ -65,7 +66,7 @@ func TriageClaim(msgs []Message, reclaimed map[string]bool) ([]Message, map[stri
 			continue
 		}
 		kind := m.Meta["kind"]
-		if kind == "fyi" || (kind == "status" && blandStatus(m.Meta["state"])) {
+		if !AsksQuestions(*m) && (kind == "fyi" || (kind == "status" && blandStatus(m.Meta["state"]))) {
 			kept[m.ThreadID]++
 			if kept[m.ThreadID] > 10 {
 				folded[m.ID] = msgs[lead].ID

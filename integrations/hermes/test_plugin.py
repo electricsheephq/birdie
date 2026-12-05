@@ -247,6 +247,24 @@ class HoldToolTest(unittest.TestCase):
 
 
 class TriageTest(unittest.TestCase):
+    def test_a_question_tagged_fyi_keeps_the_question_instruction(self):
+        question = {"id": "q", "thread_id": "t", "from": "peer", "priority": "p3", "digest": True,
+                    "content": "(question / not a steer) 1. which branch?", "meta": {"kind": "fyi"}}
+        for pushed in (True, False):
+            with self.subTest(pushed=pushed):
+                text = plugin.frame(question, pushed=pushed)
+                self.assertNotIn("For information:", text)
+                self.assertIn("asks you questions", text)
+
+    def test_an_oversized_question_pointer_is_not_framed_as_information(self):
+        # The bus keeps the question marker in front of an oversized p3 body's pointer.
+        pointer = {"id": "q", "thread_id": "t", "from": "peer", "priority": "p3", "digest": True,
+                   "content": "(question / not a steer) (70000 bytes; read it in the thread)", "content_bytes": 70000,
+                   "meta": {"kind": "status", "state": "running"}}
+        text = plugin.push_frame(pointer)
+        self.assertIn("too long to show here (70000 bytes)", text)
+        self.assertNotIn("For information:", text)
+
     def test_triage_notes_leave_the_stored_fingerprint_intact_and_confirm_after_reload(self):
         stored = {"id": "m1", "thread_id": "t", "from": "peer", "to_session": "s1",
                   "content": "running", "priority": "p3", "meta": {"kind": "status", "state": "running"}}
