@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `birdie report` shows each sender's mail by priority and the deliveries it was in (shared deliveries count for each sender; "alone" counts the rest), and a Between sessions section for mail from one session of an agent to another, which the totals leave out as self-addressed.
 - Recipients can use `birdie session reply-lift` to keep qualifying replies and questions at p3.
 - Birdie finds the session registry for `claude --bg` sessions, so it can use their names and messaging sockets.
 - Answers to another agent with `in_reply_to` go to the session that asked if it is still running, even if the answer names a different session of that agent. The send note names both sessions when this happens.
