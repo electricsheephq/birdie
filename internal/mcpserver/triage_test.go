@@ -169,7 +169,7 @@ func TestTriageOversizedQuestionKeepsItsMarkerInThePointer(t *testing.T) {
 	}
 	f.addTriageMessage(t, "ready", "t", "p1", "", "")
 	big := bus.Message{ID: "big", ThreadID: "t", From: "alice", To: "claude", ToSession: "desk", Priority: "p3",
-		Content: "  " + bus.ClarifyMarker + " 1. which branch?\n" + strings.Repeat("x", bus.MaxDigestBytes+1),
+		Content: " \u00a0\u3000" + bus.ClarifyMarker + " 1. which branch?\n" + strings.Repeat("x", bus.MaxDigestBytes+1),
 		Status:  bus.StatusQueued, CreatedAt: time.UnixMilli(f.now.Load()), Meta: map[string]string{"kind": "fyi"}}
 	if err := f.st.InsertMessage(context.Background(), big); err != nil {
 		t.Fatal(err)
