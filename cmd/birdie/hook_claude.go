@@ -1,0 +1,64 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+const claudePeerSendReason = `Send this through birdie instead, so it can be held and batched: use the birdie send_message tool with the session's address from list_agents, at priority p3 unless it is an answer that was asked for, a final result, or a new task or question. For a stop sign only, send it again here with the message starting "p0:".`
+
+// An empty result lets Claude Code continue without a hook decision.
+func claudePreToolUse(stdin []byte) string {
+	var ev struct {
+		ToolName  string                     `json:"tool_name"`
+		ToolInput map[string]json.RawMessage `json:"tool_input"`
+	}
+	if json.Unmarshal(stdin, &ev) != nil || ev.ToolName != "SendMessage" {
+		return ""
+	}
+	to := stringField(ev.ToolInput, "to")
+	if !strings.HasPrefix(to, "uds:") {
+		return ""
+	}
+	text := stringField(ev.ToolInput, "message")
+	if text == "" {
+		text = stringField(ev.ToolInput, "content")
+	}
+	if text == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "p0:") {
+		return ""
+	}
+	out, _ := json.Marshal(map[string]map[string]string{"hookSpecificOutput": {
+		"hookEventName":            "PreToolUse",
+		"permissionDecision":       "deny",
+		"permissionDecisionReason": claudePeerSendReason,
+	}})
+	return string(out)
+}
+
+func stringField(fields map[string]json.RawMessage, key string) string {
+	var value string
+	if json.Unmarshal(fields[key], &value) != nil {
+		return ""
+	}
+	return value
+}
+
+func claudeHook(args []string, in io.Reader, out io.Writer) error {
+	if len(args) != 1 || args[0] != "pre-tool-use" {
+		fmt.Fprintln(os.Stderr, "birdie hook: usage: birdie hook claude pre-tool-use")
+		return nil
+	}
+	input, err := io.ReadAll(io.LimitReader(in, 1<<20))
+	if err == nil {
+		if decision := claudePreToolUse(input); decision != "" {
+			fmt.Fprintln(out, decision)
+		}
+	}
+	return nil
+}
