@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import queue
+import re
 import sqlite3
 import sys
 import tempfile
@@ -187,6 +188,23 @@ class PluginCase(unittest.TestCase):
 
 
 class ToolDescriptionTest(unittest.TestCase):
+    def test_the_manifest_lists_every_tool_the_plugin_registers(self):
+        manifest = Path(__file__).with_name("plugin.yaml").read_text(encoding="utf-8")
+        tools = re.search(r"^provides_tools:\n((?:  - [^\n]+\n)+)", manifest, re.MULTILINE)
+        self.assertIsNotNone(tools)
+        listed = {line.removeprefix("  - ") for line in tools.group(1).splitlines()}
+        self.assertLessEqual({tool[0] for tool in plugin.TOOLS}, listed)
+
+    def test_the_deadline_consent_text_matches_go(self):
+        source = Path(__file__).resolve().parents[2] / "internal" / "mcpserver" / "tools.go"
+        literal = re.search(r'^const proceedAtConsent = ("[^\n]+")$', source.read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertIsNotNone(literal)
+        self.assertEqual(plugin.PROCEED_AT_CONSENT, json.loads(literal.group(1)))
+
+    def test_the_send_tool_names_the_ack_tool_with_the_correct_article(self):
+        properties = next(tool[3] for tool in plugin.TOOLS if tool[0] == "birdie_send_message")
+        self.assertIn("A birdie_ack_message from the recipient", properties["proceed_at"]["description"])
+
     def test_the_agent_tool_explains_held_mail_on_stopped_rows_and_warmth(self):
         description = next(tool[2] for tool in plugin.TOOLS if tool[0] == "birdie_list_agents")
         for phrase in ("not running", "held", "warm", "50 minutes"):
@@ -550,11 +568,43 @@ class ReceiptsTest(PluginCase):
                                  r"acked \d\d:\d\d: Seen </_birdie-message>")
         self.assertEqual(self.call(ctx, "birdie_check_inbox", session="sender"), "No new messages.")
 
+    def test_the_receiving_conversation_acknowledges_a_message_shown_by_a_push(self):
+        self.write_config(True)
+        ctx, network = self.load()
+        with mock.patch.object(network, "start_threads"):
+            self.turn(ctx, session="sender", user_message="hello")
+            self.turn(ctx, session="recipient", user_message="hello")
+        recipient = network.conversation("recipient")
+        self.assertTrue(network.pushing(recipient))
+        sent = json.loads(self.call(ctx, "birdie_send_message",
+                                    {"to": f"hermes/{recipient.id}", "content": "Planned update",
+                                     "kind": "fyi", "priority": "p1"}, session="sender"))
+        network.start_threads(recipient)
+        self.assertTrue(wait_until(lambda: ctx.injected))
+        pushed = ctx.injected[0][1]
+        self.assertEqual(list(plugin.shown_ids(pushed)), [sent["message_id"]])
+        self.assertEqual(status(sent["message_id"]), "claimed")
+        self.turn(ctx, session="recipient", user_message=pushed)
+        self.assertEqual(status(sent["message_id"]), "delivered")
+        result = self.call(ctx, "birdie_ack_message", {"message_id": sent["message_id"]}, session="recipient")
+        self.assertEqual(result, "Recorded. Nothing was delivered and no one was woken.")
+        thread = self.call(ctx, "birdie_get_thread", {"thread_id": sent["thread_id"]}, session="sender")
+        self.assertIn("Receipt: acked", thread)
+
     def test_a_background_run_cannot_acknowledge_messages_or_call_the_bus(self):
         ctx, network = self.load()
         self.turn(ctx, session="job", platform="cron")
         with mock.patch.object(network.bus, "call") as call:
             result = self.call(ctx, "birdie_ack_message", {"message_id": "m1"}, session="job")
+        self.assertEqual(result, "This run can't acknowledge messages; only the conversation that received it can.")
+        call.assert_not_called()
+
+    def test_a_delegate_cannot_acknowledge_messages_or_call_the_bus(self):
+        ctx, network = self.load()
+        self.turn(ctx, session="owner")
+        self.turn(ctx, session="delegate", parent_session_id="owner")
+        with mock.patch.object(network.bus, "call") as call:
+            result = self.call(ctx, "birdie_ack_message", {"message_id": "m1"}, session="delegate")
         self.assertEqual(result, "This run can't acknowledge messages; only the conversation that received it can.")
         call.assert_not_called()
 
@@ -587,6 +637,17 @@ class ReceiptsTest(PluginCase):
         self.assertEqual(listed["messages"][0]["receipt"]["state"], "delivered")
         self.assertEqual(self.call(ctx, "birdie_list_sent", {"open_only": True}, session="sent-first"), '{"messages":[]}')
 
+    def test_the_sent_tool_sends_an_integer_limit_and_opens_only_on_true(self):
+        ctx, network = self.load()
+        self.turn(ctx)
+        with mock.patch.object(network.bus, "call", return_value={"messages": []}) as call:
+            self.call(ctx, "birdie_list_sent", {"since_hours": 1.5, "limit": 2.0, "open_only": "false"})
+        method, path = call.call_args.args
+        self.assertEqual(method, "GET")
+        self.assertEqual(urllib.parse.urlsplit(path).path, "/v1/sent")
+        self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlsplit(path).query),
+                         {"session": [network.conversation("s1").id], "since_hours": ["1.5"], "limit": ["2"]})
+
     def test_a_thread_shows_a_receipt_and_deadline_result_only_for_its_own_message(self):
         ctx, _ = self.load()
         self.turn(ctx)
@@ -594,11 +655,16 @@ class ReceiptsTest(PluginCase):
         sent = json.loads(self.call(ctx, "birdie_send_message", {"to": "peer", "content": "A change", "kind": "fyi",
                                                                "proceed_at": deadline}))
         peer_inbox(5)
-        peer("POST", "/v1/messages", {"in_reply_to": sent["message_id"], "content": "HOLD for a check"})
-        self.assertIn("HOLD for a check", self.call(ctx, "birdie_check_inbox"))
+        peer("POST", "/v1/messages", {"in_reply_to": sent["message_id"], "content": "HOLD for a check",
+                                     "proceed_at": deadline})
+        inbox = self.call(ctx, "birdie_check_inbox")
+        self.assertIn("HOLD for a check", inbox)
+        self.assertIn("The sender proceeds at", inbox)
         thread = self.call(ctx, "birdie_get_thread", {"thread_id": sent["thread_id"]})
         first, second = thread.split("\n\n", 1)
         self.assertRegex(first, r"Receipt: replied, delivered \d\d:\d\d; deadline: replied at \d\d:\d\d$")
+        self.assertNotIn("The sender proceeds at", first)
+        self.assertIn("The sender proceeds at", second)
         self.assertNotIn("Receipt:", second)
 
 

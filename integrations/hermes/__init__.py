@@ -287,7 +287,7 @@ def proceed_line(message):
             "birdie_send_message, starting HOLD. To clear it sooner, call birdie_ack_message.")
 
 
-def triage_lines(message):
+def triage_lines(message, *, own=False):
     lines = []
     if trail := message.get("trail"):
         lines.append(f"Status trail on this thread: {trail}")
@@ -295,7 +295,7 @@ def triage_lines(message):
         lines.append(f"{folded} earlier status messages in the same state are folded into this one.")
     if more := message.get("more"):
         lines.append(f"+{more} more on this thread (read them with birdie_get_thread).")
-    if line := proceed_line(message):
+    if not own and (line := proceed_line(message)):
         lines.append(line)
     return lines
 
@@ -307,7 +307,7 @@ def triage_information(message):
             and not meta.get("proceed_at") and not asks_questions(message))
 
 
-def frame(message, pushed=False):
+def frame(message, pushed=False, *, own=False):
     """Marks a message as coming from another agent, with how to answer it. The tag
     can't be closed from inside the content, so content can't pose as text around it.
     A pushed message starts its own turn, which nobody asked for, so its frame
@@ -323,7 +323,7 @@ def frame(message, pushed=False):
     if via := via_line(message):
         parts += ["", via]
     parts.append(f"</{TAG}>")
-    parts.extend(triage_lines(message))
+    parts.extend(triage_lines(message, own=own))
     if sender in ("birdie", "agent-bus") and pushed:
         parts.append(NOTICE_PUSHED)
     elif sender in ("birdie", "agent-bus"):
@@ -1670,8 +1670,9 @@ class Network:
             return "No messages on this thread."
         frames = []
         for message in messages:
-            rendered = frame(message)
-            if message.get("from") == self.agent and (receipt := message.get("receipt")):
+            own = message.get("from") == self.agent
+            rendered = frame(message, own=own)
+            if own and (receipt := message.get("receipt")):
                 rendered += "\n" + receipt_line(receipt)
             frames.append(rendered)
         text = "\n\n".join(frames)
@@ -1680,9 +1681,12 @@ class Network:
         return text
 
     def list_sent(self, conversation, args):
-        query = {key: args[key] for key in ("since_hours", "limit") if key in args}
-        query["session"] = self.session_of(conversation)
-        if args.get("open_only"):
+        query = {"session": self.session_of(conversation)}
+        if "since_hours" in args:
+            query["since_hours"] = args["since_hours"]
+        if "limit" in args:
+            query["limit"] = int(args["limit"])
+        if args.get("open_only") is True:
             query["open"] = 1
         messages = self.bus.call("GET", "/v1/sent?" + urllib.parse.urlencode(query)).get("messages") or []
         result = []
@@ -1732,7 +1736,8 @@ TOOLS = (
       "in_reply_to": text("message_id being answered; the reply joins that thread."),
       "thread_id": text("Continue an existing thread without replying to a specific message."),
       "proceed_at": text("Optional: a local HH:MM or an RFC3339 time. You will act then unless the recipient objects; "
-                         "say the time in the message too. " + PROCEED_AT_CONSENT.replace("ack_message", "birdie_ack_message")),
+                         "say the time in the message too. "
+                         + PROCEED_AT_CONSENT.replace("An ack_message", "A birdie_ack_message")),
       "kind": {**text("Choose what this message is; recorded for the inbox report and shown to the recipient.\n"
                       "decision: you need the recipient to decide something.\n"
                       "question: you need an answer before you can go on.\n"

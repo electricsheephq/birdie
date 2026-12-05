@@ -11,10 +11,12 @@ requires_env:
 provides_tools:
   - birdie_list_agents
   - birdie_send_message
+  - birdie_ack_message
   - birdie_check_inbox
   - birdie_hold_inbox
   - birdie_wait_for_reply
   - birdie_get_thread
+  - birdie_list_sent
 provides_hooks:
   - pre_llm_call
   - on_session_finalize
