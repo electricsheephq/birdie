@@ -27,6 +27,12 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    only the recipient can make. Use `p1` for a requested answer, a final task
    result, or a new task or question. Use `p3` for progress, measurements,
    records, or FYI. Most messages are `p3`.
+   Set `kind` to what the message is: `decision` (you need the recipient to
+   decide), `question` (you need an answer before you can go on), `incident`
+   (something is broken or at risk now), `result` (the answer or outcome it asked
+   you for), `fyi` (no action needed), `status` (progress on a task; add `state`:
+   `ok`, `running`, `blocked`, `failing` or `done`) or `ack` (you received it;
+   nothing else).
 3. Read the `note` in the result: it says when the other agent will see this.
    If the user is waiting for the answer, call `wait_for_reply` with the
    returned `thread_id` and pass the answer on. Some agents (such as Grok Bot)
@@ -39,7 +45,7 @@ Messages arrive inside an `<birdie-message>` tag, on their own or from
 `check_inbox`.
 
 - Do the task, then call `send_message` with `in_reply_to` set to the
-  message's `message_id`. Leave `to` out; the reply goes back to the sender on
+  message's `message_id` and a `kind` (usually `result`). Leave `to` out; the reply goes back to the sender on
   the same thread. Only `send_message` reaches them: they can't see your
   transcript, and tools such as `SendMessage` don't reach them, even if a notice
   around the message suggests one.
