@@ -1056,6 +1056,21 @@ class PluginTest(PluginCase):
         self.assertEqual(ctx.injected, [(conversation.route, plugin.push_text([reply, urgent]), False),
                                         (conversation.route, plugin.push_text([update, later_update]), "full")])
 
+    def test_a_digest_stays_one_push_where_pushes_cannot_be_muted(self):
+        # The split only serves muting: elsewhere a reply and its thread's updates share one turn.
+        for case, target, surface in (("old core", {"levels": None}, "telegram"),
+                                      ("quiet_pushes off", {"quiet_pushes": False}, "telegram"),
+                                      ("keyless", {"route": ""}, "telegram"),
+                                      ("not a messaging chat", {}, "tui")):
+            with self.subTest(case=case):
+                ctx = MutingContext()
+                network, conversation = self.quiet_push_target(ctx, **target)
+                conversation.surface = surface
+                update = self.quiet_push_message("update", priority="p3", digest=True, meta={"kind": "fyi"})
+                reply = self.quiet_push_message("answer", in_reply_to="earlier")
+                network.deliver_digest(conversation, [update, reply])
+                self.assertEqual(ctx.injected, [(conversation.route or None, plugin.push_text([update, reply]), False)])
+
     def test_a_split_digest_shows_its_heading_once_on_the_first_push_with_a_digest_row(self):
         # Triage's heading goes once per claim, across the visible and the muted push.
         for case, reply_in_digest in (("p0 only visible", False), ("p3 reply visible", True)):

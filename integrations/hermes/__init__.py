@@ -1187,10 +1187,12 @@ class Network:
     def deliver_digest(self, conversation, messages):
         # Hermes queues a push behind a running owner turn. Even after the 50-minute hold limit,
         # the digest is shown when that turn ends.
-        # Keep replies and urgent mail ahead of updates so their push can stay visible.
+        # Where pushes can be muted, keep replies and urgent mail ahead of updates so their
+        # push can stay visible. Elsewhere the claim stays one push, as without muting.
+        split = self.can_mute_pushes(conversation)
         visible, mutable = [], []
         for message in messages:
-            group = mutable if can_mute(message) else visible
+            group = mutable if split and can_mute(message) else visible
             group.append(message)
 
         # A claim with P3 shares a push with any ready mail carrying it. Bound the
@@ -1213,10 +1215,15 @@ class Network:
             if batch and self.deliver(conversation, *batch, show_digest=show_digest):
                 show_digest = False
 
+    def can_mute_pushes(self, conversation):
+        """Whether a push into this conversation can be fully muted: a keyed messaging chat
+        on a core with quiet="full", with quiet_pushes on."""
+        return (self.mute_supported and self.mute_pushes and bool(conversation.route)
+                and conversation.surface in MESSAGING_SURFACES)
+
     def inject_push(self, text, conversation, messages):
         route = conversation.route
-        if (self.mute_supported and self.mute_pushes and route
-                and conversation.surface in MESSAGING_SURFACES and all(can_mute(m) for m in messages)):
+        if self.can_mute_pushes(conversation) and all(can_mute(m) for m in messages):
             try:
                 accepted = self.ctx.inject_message(text, session_key=route, quiet="full")
             except TypeError:
