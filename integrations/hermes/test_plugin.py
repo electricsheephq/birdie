@@ -1087,6 +1087,33 @@ class PluginTest(PluginCase):
         self.assertIn("Digest: 1 updates.", ctx.injected[0][1])
         self.assertIn("Digest: 2 updates.", ctx.injected[1][1])
 
+    def test_an_update_follows_the_ready_row_triage_attached_it_to(self):
+        # Triage attaches a thread's P3 rows to its last ready row and puts them right after it:
+        # here the newer non-reply, so the update is muted with it while the older reply stays visible.
+        ctx = MutingContext()
+        network, conversation = self.quiet_push_target(ctx)
+        reply = self.quiet_push_message("answer", in_reply_to="earlier")
+        newer = self.quiet_push_message("newer", thread_id=reply["thread_id"])
+        update = self.quiet_push_message("update", priority="p3", digest=True, thread_id=reply["thread_id"],
+                                         meta={"kind": "status", "state": "running"})
+        network.deliver_digest(conversation, [reply, newer, update])
+        self.assertEqual(ctx.injected, [(conversation.route, plugin.push_text([reply]), False),
+                                        (conversation.route, plugin.push_text([newer, update]), "full")])
+
+    def test_a_size_split_never_mutes_rides_of_a_visible_lead(self):
+        # Every row its own push: the ride alone in a later batch of the visible group stays visible.
+        ctx = MutingContext()
+        network, conversation = self.quiet_push_target(ctx)
+        reply = self.quiet_push_message("answer", in_reply_to="earlier")
+        ride = self.quiet_push_message("ride", priority="p3", digest=True, thread_id=reply["thread_id"],
+                                       meta={"kind": "status", "state": "done"})
+        update = self.quiet_push_message("update", priority="p3", digest=True, meta={"kind": "fyi"})
+        with mock.patch.object(plugin, "MAX_DIGEST_PUSH_BYTES", 1):
+            network.deliver_digest(conversation, [reply, ride, update])
+        self.assertEqual(ctx.injected, [(conversation.route, plugin.push_text([reply]), False),
+                                        (conversation.route, plugin.push_text([ride]), False),
+                                        (conversation.route, plugin.push_text([update]), "full")])
+
     def test_a_visible_push_without_digest_rows_leaves_the_heading_to_the_muted_push(self):
         ctx = MutingContext()
         network, conversation = self.quiet_push_target(ctx)
