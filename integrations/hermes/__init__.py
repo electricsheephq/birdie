@@ -964,14 +964,18 @@ class Network:
                 self.sees_turn_text = True
             ids = shown_ids(text)
             if conversation is not None:
-                notes = self.start_quiet_turn(conversation, turn_id, ids, keep_warm, "user_message" in kwargs)
+                # One lock for the owner record and the end of a keep-warm window: a poll
+                # between them would claim a due digest without triage's five-minute pause.
                 with conversation.lock:
                     conversation.owner_turns.pop(session_id, None)
-                    # Other plugins' injected turns also look like owner turns. A wrong guess
-                    # only delays a digest, and the bus stops applying this delay at 50 minutes.
-                    if not keep_warm and self.sees_turn_text and text.strip() and not ids:
-                        conversation.owner_turns[session_id] = (turn_id, time.monotonic())
-                        conversation.owner_at = int(time.time() * 1000)
+                    if not keep_warm:
+                        conversation.quiet_until = 0.0  # a real turn can follow a missing post_llm_call
+                        # Other plugins' injected turns also look like owner turns. A wrong guess
+                        # only delays a digest, and the bus stops applying this delay at 50 minutes.
+                        if self.sees_turn_text and text.strip() and not ids:
+                            conversation.owner_turns[session_id] = (turn_id, time.monotonic())
+                            conversation.owner_at = int(time.time() * 1000)
+                notes = self.start_quiet_turn(conversation, turn_id, ids, keep_warm, "user_message" in kwargs)
                 if keep_warm:
                     self.quiet_turn(conversation, session_id, turn_id, text)
             if keep_warm:

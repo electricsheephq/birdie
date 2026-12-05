@@ -475,6 +475,32 @@ class OwnerTurnTest(unittest.TestCase):
                 self.assertFalse(conversation.owner_turns)
                 self.assertEqual(self.poll(), (self.clock * 1000, None))
 
+    def test_an_owner_turn_is_recorded_whenever_its_keep_warm_window_has_ended(self):
+        # Polls read the conversation under its lock. At every release while an owner turn
+        # starts, the keep-warm window must still hold or the owner turn must be recorded.
+        self.before("first", user_message="hello")
+        self.network.after_turn(session_id="s1", turn_id="first")
+        conversation = self.network.conversation("s1", create=False)
+        conversation.quiet_until = self.clock + 60
+        states, lock = [], conversation.lock
+
+        class Probe:
+            def __enter__(self):
+                lock.acquire()
+
+            def __exit__(self, *exc):
+                states.append(conversation.quiet() or "s1" in conversation.owner_turns)
+                lock.release()
+
+        conversation.lock = Probe()
+        try:
+            self.before("owner", user_message="hello again")
+        finally:
+            conversation.lock = lock
+        self.assertTrue(states)
+        self.assertTrue(all(states), states)
+        self.assertEqual(self.poll(), (self.clock * 1000, ["1"]))
+
     def test_stopping_clears_all_running_owner_turns(self):
         started_at = self.clock * 1000
         self.before("first", user_message="hello")
