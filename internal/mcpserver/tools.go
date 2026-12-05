@@ -27,7 +27,7 @@ var tools = []schema{
 	{
 		"name": "send_message",
 		"description": "Message another AI agent or bot (for example Grok Bot, Claude, Codex or Grok): ask it something, hand it a task, or answer it. Returns message_id, thread_id, the effective priority and a note on when the recipient will see it. To answer a message, set in_reply_to to its message_id; to can then be left out." +
-			" Set priority. Most messages are p3. p0 is shown as soon as the recipient can be reached: only a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you and only the recipient can make. p1 is shown when the recipient's turn ends: an answer to something it asked you, the final result of a task it gave you, or a new task or question for it. p3 is held and shown in a digest within about 20 minutes: progress, measurements, records, FYI. Choose a kind and add state only for status. Send one complete message, not a stream, with the evidence and what you will do next. No acknowledgements or narration. The note in the result says when it will be seen; don't wait for it and don't resend.",
+			" Set priority, and default to p3. p0 is shown as soon as the recipient can be reached: only a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you and only the recipient can make. p1 is shown when the recipient's turn ends: an answer it asked you for, the final result of a task it gave you, or a new task or question it must act on. p3 is held and shown in a digest within about 20 minutes: progress, heads-ups, FYI, records, measurements. Choose a kind and add state only for status. Send one complete message, not a stream, with the evidence and what you will do next; if it needs no reply, say so in its first line. Never send acknowledgements (ok, thanks, roger, noted): silence is the acknowledgement. The note in the result says when it will be seen; don't wait for it and don't resend.",
 		"inputSchema": obj([]string{"content", "kind"}, schema{
 			"to":          str("Recipient from list_agents (e.g. grok-bot), or one running session by its address from list_agents: agent/name, agent/name#id or agent/id (e.g. claude/api). Claude sessions must be addressed one by one. Optional when in_reply_to is set."),
 			"content":     str("The message. For requests, make it self-contained: the recipient has none of your context."),
@@ -36,9 +36,9 @@ var tools = []schema{
 			"context":     str("Optional supporting files, links or notes."),
 			"wanted":      str("Optional description of the result you want back."),
 			"kind": schema{"type": "string", "enum": []string{"decision", "question", "incident", "result", "fyi", "status", "ack"},
-				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide something.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action needed.\nstatus: progress on a task, with a state.\nack: you received it; nothing else."},
+				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide something.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action or reply needed.\nstatus: progress on a task, with a state.\nack: the sender asked you to confirm receipt. Otherwise send nothing: silence is the acknowledgement."},
 			"state":    schema{"type": "string", "enum": []string{"ok", "running", "blocked", "failing", "done"}, "description": "Optional; only with kind status."},
-			"priority": schema{"type": "string", "enum": []string{"p0", "p1", "p3"}, "description": "Choose the lowest that fits."},
+			"priority": schema{"type": "string", "enum": []string{"p0", "p1", "p3"}, "description": "Choose the lowest that fits. Default to p3."},
 		}),
 	},
 	{
