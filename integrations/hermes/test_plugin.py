@@ -1097,24 +1097,32 @@ class PluginTest(PluginCase):
                 network.deliver_digest(conversation, [update, reply])
                 self.assertEqual(ctx.injected, [(conversation.route or None, plugin.push_text([update, reply]), False)])
 
-    def test_a_split_digest_shows_its_heading_once_on_the_first_push_with_a_digest_row(self):
-        # Triage's heading goes once per claim, across the visible and the muted push.
-        for case, reply_in_digest in (("p0 only visible", False), ("p3 reply visible", True)):
-            with self.subTest(case=case):
-                ctx = MutingContext()
-                network, conversation = self.quiet_push_target(ctx)
-                urgent = self.quiet_push_message("urgent", priority="p0")
-                updates = [self.quiet_push_message(f"update-{i}", priority="p3", digest=True, meta={"kind": "fyi"})
-                           for i in range(2)]
-                visible = [urgent]
-                if reply_in_digest:
-                    visible.append(self.quiet_push_message("answer", priority="p3", digest=True,
-                                                           in_reply_to="earlier"))
-                network.deliver_digest(conversation, [updates[0], *visible, updates[1]])
-                self.assertEqual(ctx.injected, [
-                    (conversation.route, plugin.push_text(visible), False),
-                    (conversation.route, plugin.push_text(updates, show_digest=not reply_in_digest), "full")])
-                self.assertEqual(sum(text.count("Digest: ") for _, text, _ in ctx.injected), 1)
+    def test_a_split_digest_keeps_rides_with_their_visible_lead_and_heads_each_push(self):
+        # Triage puts a thread's P3 updates right after their ready lead; they stay with a
+        # visible lead. The visible and the muted push are separate turns, each with its heading.
+        ctx = MutingContext()
+        network, conversation = self.quiet_push_target(ctx)
+        reply = self.quiet_push_message("answer", in_reply_to="earlier")
+        ride = self.quiet_push_message("ride", priority="p3", digest=True, thread_id=reply["thread_id"],
+                                       meta={"kind": "status", "state": "done"})
+        updates = [self.quiet_push_message(f"update-{i}", priority="p3", digest=True, meta={"kind": "fyi"})
+                   for i in range(2)]
+        network.deliver_digest(conversation, [reply, ride, *updates])
+        self.assertEqual(ctx.injected, [(conversation.route, plugin.push_text([reply, ride]), False),
+                                        (conversation.route, plugin.push_text(updates), "full")])
+        self.assertIn("Digest: 1 updates.", ctx.injected[0][1])
+        self.assertIn("Digest: 2 updates.", ctx.injected[1][1])
+
+    def test_a_visible_push_without_digest_rows_leaves_the_heading_to_the_muted_push(self):
+        ctx = MutingContext()
+        network, conversation = self.quiet_push_target(ctx)
+        urgent = self.quiet_push_message("urgent", priority="p0")
+        updates = [self.quiet_push_message(f"update-{i}", priority="p3", digest=True, meta={"kind": "fyi"})
+                   for i in range(2)]
+        network.deliver_digest(conversation, [urgent, *updates])
+        self.assertEqual(ctx.injected, [(conversation.route, plugin.push_text([urgent]), False),
+                                        (conversation.route, plugin.push_text(updates), "full")])
+        self.assertEqual([text.count("Digest: ") for _, text, _ in ctx.injected], [0, 1])
 
     def test_a_keyless_push_does_not_use_full_quiet(self):
         ctx = MutingContext()

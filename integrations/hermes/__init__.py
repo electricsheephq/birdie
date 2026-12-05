@@ -1352,22 +1352,28 @@ class Network:
     def deliver_digest(self, conversation, messages):
         # Hermes queues a push behind a running owner turn. Even after the 50-minute hold limit,
         # the digest is shown when that turn ends.
-        # Where pushes can be muted, keep replies and urgent mail ahead of updates so their
-        # push can stay visible. Elsewhere the claim stays one push, as without muting.
+        # Where pushes can be muted, replies and urgent mail go in a push that stays visible,
+        # with the P3 updates that ride them on their thread (the claim puts them right after
+        # their lead). The other updates go in a muted push. Elsewhere the claim stays one push,
+        # as without muting.
         split = self.can_mute_pushes(conversation)
+        led = {m.get("thread_id") for m in messages
+               if not can_mute(m) and m.get("priority") != "p3" and m.get("thread_id")}
         visible, mutable = [], []
         for message in messages:
-            group = mutable if split and can_mute(message) else visible
+            rides = message.get("priority") == "p3" and message.get("thread_id") in led
+            group = mutable if split and can_mute(message) and not rides else visible
             group.append(message)
 
         # A claim with P3 shares a push with any ready mail carrying it. Bound the
         # rendered text as well, since frames and metadata add to the bus's body budget.
-        # The digest heading goes once per claim, on the first push that shows a digest row.
+        # The visible and the muted push are separate turns: each shows the digest heading
+        # once, on its first push that shows a digest row.
         end_size = len(END_ANSWER.encode()) + 2  # push_text's last line
         if any(m.get("digest") for m in messages):
             end_size += len(DIGEST_HEADING.format(len(messages)).encode()) + 1
-        show_digest = True
         for group in (visible, mutable):
+            show_digest = True
             batch, size = [], end_size
             for message in group:
                 frame_size = len(push_frame(message).encode()) + 2
@@ -1377,8 +1383,8 @@ class Network:
                     batch, size = [], end_size
                 batch.append(message)
                 size += frame_size
-            if batch and self.deliver(conversation, *batch, show_digest=show_digest):
-                show_digest = False
+            if batch:
+                self.deliver(conversation, *batch, show_digest=show_digest)
 
     def can_mute_pushes(self, conversation):
         """Whether a push into this conversation can be fully muted: a keyed messaging chat
