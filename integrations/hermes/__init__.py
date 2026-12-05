@@ -53,7 +53,8 @@ AWAITING = "Thread status: awaiting_clarification (its latest reply asks the age
 MAX_PUSH_BYTES = 100 << 10  # a longer message is pushed as a pointer to birdie_get_thread
 MAX_DIGEST_BODY_BYTES = 64 << 10  # matches the bus's MaxDigestBytes for p3 bodies
 MAX_DIGEST_PUSH_BYTES = 256 << 10  # rendered frames, including any ready mail carrying the digest
-DIGEST_HEADING = "Digest: {} updates. Triage them: act only on what needs you; most need no reply."
+DIGEST_INTRO = "Digest: {} updates. Triage them: act only on what needs you"
+DIGEST_HEADING = DIGEST_INTRO + "; most need no reply."
 # How long a pushed message may wait for the turn that shows it. Hermes can accept a
 # push and drop it later, and its turn can also wait behind a long one.
 PENDING_SECONDS = 600
@@ -194,6 +195,11 @@ class Bus:
     def ack(self, message_id, timeout=10):
         self.call("POST", f"/v1/messages/{urllib.parse.quote(message_id, safe='')}/ack", timeout=timeout)
 
+    def acknowledge(self, message_id, session, note):
+        path = f"/v1/messages/{urllib.parse.quote(message_id, safe='')}/acknowledge"
+        query = urllib.parse.urlencode({"session": session})
+        self.call("POST", path + "?" + query, {"note": note})
+
     def nack(self, message_id, *, lease_until=0, timeout=10):
         path = f"/v1/messages/{urllib.parse.quote(message_id, safe='')}/nack"
         if lease_until:
@@ -257,7 +263,31 @@ def via_line(message):
     return clean_frame_text(f"Sent via a {via} of {message.get('from', '')}, not its main session")
 
 
-def triage_lines(message):
+def local_time(value):
+    if value:
+        try:
+            parsed = parse_hold_time(value)
+            if parsed.tzinfo is not None:
+                return parsed.astimezone()
+        except (ValueError, OverflowError):
+            pass
+    return None
+
+
+def proceed_line(message):
+    at = local_time((message.get("meta") or {}).get("proceed_at"))
+    if at is None:
+        return ""
+    created = local_time(message.get("created_at"))
+    clock = f"{at:%H:%M}"
+    if created is None or at.date() != created.date():
+        month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[at.month - 1]
+        clock = f"{month} {at.day} {clock}"
+    return (f"The sender proceeds at {clock} unless you object. To object, reply before then with "
+            "birdie_send_message, starting HOLD. To clear it sooner, call birdie_ack_message.")
+
+
+def triage_lines(message, *, own=False):
     lines = []
     if trail := message.get("trail"):
         lines.append(f"Status trail on this thread: {trail}")
@@ -265,16 +295,19 @@ def triage_lines(message):
         lines.append(f"{folded} earlier status messages in the same state are folded into this one.")
     if more := message.get("more"):
         lines.append(f"+{more} more on this thread (read them with birdie_get_thread).")
+    if not own and (line := proceed_line(message)):
+        lines.append(line)
     return lines
 
 
 def triage_information(message):
-    # Questions keep their own instruction, whatever kind the sender gave them.
-    return (message.get("digest") and (message.get("meta") or {}).get("kind") in ("fyi", "status")
-            and not asks_questions(message))
+    # Questions and deadlines need their own instructions, whatever kind the sender gave them.
+    meta = message.get("meta") or {}
+    return (message.get("digest") and meta.get("kind") in ("fyi", "status")
+            and not meta.get("proceed_at") and not asks_questions(message))
 
 
-def frame(message, pushed=False):
+def frame(message, pushed=False, *, own=False):
     """Marks a message as coming from another agent, with how to answer it. The tag
     can't be closed from inside the content, so content can't pose as text around it.
     A pushed message starts its own turn, which nobody asked for, so its frame
@@ -290,7 +323,7 @@ def frame(message, pushed=False):
     if via := via_line(message):
         parts += ["", via]
     parts.append(f"</{TAG}>")
-    parts.extend(triage_lines(message))
+    parts.extend(triage_lines(message, own=own))
     if sender in ("birdie", "agent-bus") and pushed:
         parts.append(NOTICE_PUSHED)
     elif sender in ("birdie", "agent-bus"):
@@ -344,7 +377,9 @@ def push_text(messages, *, show_digest=True):
     leads = [i for i, m in enumerate(messages) if m.get("digest")] if show_digest else []
     if leads:
         first = leads[0]
-        frames[first] = DIGEST_HEADING.format(len(leads)) + "\n" + frames[first]
+        heading = (DIGEST_INTRO + "." if any((m.get("meta") or {}).get("proceed_at") for m in messages)
+                   else DIGEST_HEADING)
+        frames[first] = heading.format(len(leads)) + "\n" + frames[first]
     return "\n\n".join(frames + [end])
 
 
@@ -400,6 +435,26 @@ def parse_hold_time(value):
     if value.endswith("Z"):
         value = value[:-1] + "+00:00"
     return datetime.fromisoformat(value)
+
+
+def receipt_line(receipt):
+    state = receipt["state"]
+    line = f"Receipt: {state}"
+    if delivered := local_time(receipt.get("delivered_at")):
+        line += f", delivered {delivered:%H:%M}"
+        if session := receipt.get("session"):
+            line += f" to {session}"
+        if how := receipt.get("how"):
+            line += f" ({how})"
+    if acked := local_time(receipt.get("acked_at")):
+        line += f", acked {acked:%H:%M}"
+        if note := receipt.get("ack_note"):
+            line += f": {note}"
+    if state not in ("delivered", "replied", "acked") and (note := receipt.get("note")):
+        line += f"; {note}"
+    if deadline := receipt.get("deadline"):
+        line += f"; deadline: {deadline}"
+    return clean_frame_text(line)
 
 
 def turn_text(user_message):
@@ -1481,7 +1536,7 @@ class Network:
         if not conversation.is_session:
             meta["via"] = "delegate" if conversation.parent_session_id else "background"
         body = {"content": args["content"], "kind_aware": True}
-        for key in ("to", "in_reply_to", "thread_id", "priority", "kind", "state"):
+        for key in ("to", "in_reply_to", "thread_id", "priority", "kind", "state", "proceed_at"):
             if args.get(key):
                 body[key] = args[key]
         if meta:
@@ -1497,7 +1552,17 @@ class Network:
         for key in ("priority", "defaulted", "cost"):
             if key in message:
                 result[key] = message[key]
+        if proceed := (message.get("meta") or {}).get("proceed_at"):
+            result["proceed_at"] = proceed
+        result["receipt"] = "birdie_get_thread shows when it is delivered; don't wait for it."
         return json.dumps(result, ensure_ascii=False) + self.unread_note(conversation)
+
+    def ack_message(self, conversation, args):
+        session = self.session_of(conversation)
+        if not session:
+            return "This run can't acknowledge messages; only the conversation that received it can."
+        self.bus.acknowledge(args["message_id"], session, args.get("note", ""))
+        return "Recorded. Nothing was delivered and no one was woken."
 
     def check_inbox(self, conversation, args):
         # With no session, the bus would hand over all of this agent's mail, including
@@ -1603,10 +1668,35 @@ class Network:
         messages = reply.get("messages") or []
         if not messages:
             return "No messages on this thread."
-        text = "\n\n".join(frame(m) for m in messages)
+        frames = []
+        for message in messages:
+            own = message.get("from") == self.agent
+            rendered = frame(message, own=own)
+            if own and (receipt := message.get("receipt")):
+                rendered += "\n" + receipt_line(receipt)
+            frames.append(rendered)
+        text = "\n\n".join(frames)
         if reply.get("status") == "awaiting_clarification":
             text += "\n\n" + AWAITING
         return text
+
+    def list_sent(self, conversation, args):
+        query = {"session": self.session_of(conversation)}
+        if "since_hours" in args:
+            query["since_hours"] = args["since_hours"]
+        if "limit" in args:
+            query["limit"] = int(args["limit"])
+        if args.get("open_only") is True:
+            query["open"] = 1
+        messages = self.bus.call("GET", "/v1/sent?" + urllib.parse.urlencode(query)).get("messages") or []
+        result = []
+        for message in messages:
+            item = {key: message.get(key, "") for key in ("id", "thread_id", "to", "priority", "created_at")}
+            item["kind"] = (message.get("meta") or {}).get("kind", "")
+            item["content"] = message.get("content", "")[:120]
+            item["receipt"] = message.get("receipt")
+            result.append(item)
+        return json.dumps({"messages": result}, ensure_ascii=False, separators=(",", ":"))
 
     def list_agents(self, conversation, args):
         agents = self.bus.call("GET", "/v1/agents").get("agents") or []
@@ -1625,6 +1715,14 @@ PRIORITY_GUIDANCE = (
     "acknowledgement."
 )
 
+PROCEED_AT_CONSENT = (
+    "Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside "
+    "the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts "
+    "for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs "
+    "the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits. "
+    "Delivered means handed to the recipient's host, which may hold it for its user; it does not mean seen."
+)
+
 TOOLS = (
     ("birdie_send_message", "send_message",
      "Message another AI agent or bot on this machine (for example Grok Bot, Claude or Codex): ask it something, "
@@ -1637,19 +1735,27 @@ TOOLS = (
       "content": text("The message. For requests, make it self-contained: the recipient has none of your context."),
       "in_reply_to": text("message_id being answered; the reply joins that thread."),
       "thread_id": text("Continue an existing thread without replying to a specific message."),
+      "proceed_at": text("Optional: a local HH:MM or an RFC3339 time. You will act then unless the recipient objects; "
+                         "say the time in the message too. "
+                         + PROCEED_AT_CONSENT.replace("An ack_message", "A birdie_ack_message")),
       "kind": {**text("Choose what this message is; recorded for the inbox report and shown to the recipient.\n"
                       "decision: you need the recipient to decide something.\n"
                       "question: you need an answer before you can go on.\n"
                       "incident: something is broken or at risk now.\n"
                       "result: the answer or outcome the recipient asked you for.\n"
                       "fyi: no action or reply needed.\nstatus: progress on a task, with a state.\n"
-                      "ack: the sender asked you to confirm receipt. Otherwise send nothing: silence is the acknowledgement."),
+                      "ack: don't send one; call birdie_ack_message instead, which wakes no one."),
                "enum": ["decision", "question", "incident", "result", "fyi", "status", "ack"]},
       "state": {**text("Optional; only with kind status."), "enum": ["ok", "running", "blocked", "failing", "done"]},
       "priority": {**text("Choose the lowest that fits. Default to p3."), "enum": ["p0", "p1", "p3"]},
       "context": text("Optional supporting files, links or notes."),
       "wanted": text("Optional description of the result you want back.")},
      ["content", "kind"]),
+    ("birdie_ack_message", "ack_message",
+     "Record that you got a message, with an optional short note. Nothing is delivered and no one is woken. "
+     "Use it instead of replying ok, thanks or no objection. Questions, objections and approvals are real messages.",
+     {"message_id": text("The message you received."), "note": text("Optional, up to 200 characters.")},
+     ["message_id"]),
     ("birdie_check_inbox", "check_inbox",
      "Fetch new messages other agents sent you. Each message is returned once.",
      {"wait_seconds": {"type": "number", "description": "Wait if the inbox is empty and pushes are off. Default 0, max 120 seconds."}},
@@ -1669,6 +1775,12 @@ TOOLS = (
      "Read the full history of a thread you are part of.",
      {"thread_id": text("Thread to read.")},
      ["thread_id"]),
+    ("birdie_list_sent", "list_sent",
+     "Your sent messages and how far each got: held, delivered or replied. Look only when a decision depends on it.",
+     {"since_hours": {"type": "number", "description": "Look back this many hours. Default 24, max 168."},
+      "open_only": {"type": "boolean", "description": "Set true to show only messages that are still queued or showing."},
+      "limit": {"type": "integer", "description": "Return up to this many messages. Default 20, max 50."}},
+     []),
     ("birdie_list_agents", "list_agents",
      "List the other AI agents and bots you can message. Session rows can be not running and still have held mail. "
      "A session is warm if it is running and was active in the last 50 minutes. An agent's own held count is mail waiting for a default session.",
