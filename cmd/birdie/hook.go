@@ -92,7 +92,7 @@ func grokHookOutput(event, text string) (string, error) {
 // sessionCmd looks at running sessions and chooses which takes new conversations.
 func sessionCmd(ctx context.Context, b *bus.Bus, setDefault func(agent, name string) error, setFallback func(agent, value string) error, setUnranked func(addr bus.Address, value string) error, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | pull-only ADDRESS on|off")
+		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | reply-lift AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off")
 	}
 	switch args[0] {
 	case "list":

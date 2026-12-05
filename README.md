@@ -401,6 +401,7 @@ birdie agent list | rm NAME
 birdie agent prompt grok-bot [--save]
 birdie session list [--all] | default AGENT [NAME]
 birdie session unranked AGENT[/NAME] [immediate|p1|p3]
+birdie session reply-lift AGENT[/NAME] [on|off|inherit]
 birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
@@ -417,6 +418,11 @@ left unpinned when sent (to an agent with `fallback` on) uses the agent-wide
 setting, whichever session takes it later. Pass an address from `birdie session list` to select its
 name and see every recent session it covers. Omit the value to clear the setting,
 or use `immediate` to keep a session's mail unranked even if its agent uses p1 or p3.
+
+`birdie session reply-lift` uses the same addressing. A p3 reply sent back to the session that asked is normally raised
+to p1 when it is the first reply, or when it was sent without a priority and took p3 from `unranked`. A p3 question is
+raised too. Set it to `off` to keep all of them at p3. It defaults to `on`. Omit the
+value to read the effective setting, and use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
 `list_agents`.

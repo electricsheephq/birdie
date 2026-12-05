@@ -52,6 +52,7 @@ Usage:
   birdie session default AGENT [NAME]
   birdie session fallback AGENT [on|off]
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
+  birdie session reply-lift AGENT[/NAME] [on|off|inherit]
   birdie session pull-only ADDRESS on|off
   birdie send --as NAME --to AGENT[/SESSION] [--thread ID] [--context TEXT] [--wanted TEXT] MESSAGE
   birdie reply --as NAME MSG_ID MESSAGE
@@ -289,6 +290,9 @@ func session(ctx context.Context, args []string) error {
 	}
 	defer st.Close()
 	b := bus.New(st, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if len(args) > 0 && args[0] == "reply-lift" {
+		return sessionReplyLift(ctx, b, st, args[1:])
+	}
 	return sessionCmd(ctx, b, func(agent, name string) error {
 		if err := st.SetAgentConfig(ctx, agent, "default_session", name); err != nil {
 			return fmt.Errorf("set default for %q: %w", agent, err)
@@ -361,6 +365,77 @@ func session(ctx context.Context, args []string) error {
 		}
 		return nil
 	}, args)
+}
+
+func sessionReplyLift(ctx context.Context, b *bus.Bus, st *store.SQLite, args []string) error {
+	usage := errors.New("usage: birdie session reply-lift AGENT[/NAME] [on|off|inherit] (also accepts a session address from birdie session list; omit the value to read; inherit requires a session name or address)")
+	if len(args) < 1 || len(args) > 2 {
+		return usage
+	}
+	addr, err := bus.ParseAddress(args[0])
+	if err != nil || !bus.ValidName(addr.Agent) || addr.Node != "" {
+		return usage
+	}
+	var covers []bus.Session
+	if addr.Session != "" {
+		a, err := st.GetAgent(ctx, addr.Agent)
+		if err != nil {
+			return err
+		}
+		name, sessions, err := b.UnrankedTarget(ctx, a, addr)
+		if err != nil {
+			if prefix, ok := strings.CutSuffix(err.Error(), "set unranked mail for "+addr.Agent+" instead"); ok {
+				return fmt.Errorf("%sset reply lift for %s instead", prefix, addr.Agent)
+			}
+			return err
+		}
+		addr.Session, addr.ID, covers = name, "", sessions
+	}
+	if len(args) == 2 {
+		value := args[1]
+		if value == "inherit" && addr.Session != "" {
+			value = "" // clears the session's value, so the agent-wide one applies
+		} else if value != "on" && value != "off" {
+			return usage
+		}
+		if err := st.SetAgentConfig(ctx, addr.Agent, bus.ReplyLiftKey(addr.Session), value); err != nil {
+			return fmt.Errorf("set reply lift for %q: %w", addr, err)
+		}
+	}
+	a, err := st.GetAgent(ctx, addr.Agent)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: reply lift is %s\n", addr, onOff(a.ReplyLift(addr.Session)))
+	printSessionSettingCoverage(addr.Session, covers)
+	if addr.Session != "" && bus.PicksSession(a) {
+		// Mail to an agent that picks its own session is left unpinned when sent, so only the agent-wide value covers it.
+		fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, onOff(a.ReplyLift("")))
+	}
+	return nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+func printSessionSettingCoverage(name string, covers []bus.Session) {
+	if len(covers) > 0 {
+		var labels []string
+		for _, s := range covers {
+			state := "stopped"
+			if s.Running {
+				state = "running"
+			}
+			labels = append(labels, s.Address+" ("+state+")")
+		}
+		fmt.Printf("covers: %s\n", strings.Join(labels, ", "))
+	} else if name != "" {
+		fmt.Println("no session has this name yet")
+	}
 }
 
 func send(ctx context.Context, args []string) error {

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Recipients can use `birdie session reply-lift` to keep qualifying replies and questions at p3.
 - Birdie finds the session registry for `claude --bg` sessions, so it can use their names and messaging sockets.
 - Answers to another agent with `in_reply_to` go to the session that asked if it is still running, even if the answer names a different session of that agent. The send note names both sessions when this happens.
 - Hermes: with `wake` off, the plugin restores nothing after a restart, so after a restart `wake: false` keeps it from pushing or taking mail (a registration from before the restart lapses within 90 seconds). A birdie notice pushed as its own turn tells the model not to message its user about it then.

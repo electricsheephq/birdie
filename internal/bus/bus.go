@@ -738,8 +738,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		CreatedAt:   b.now().UTC(),
 	}
 	var targetName string
-	if m.ToSession != "" && (to.Delivery == DeliveryPull || m.Priority == "") {
-		// The setting of the session the mail lands on: pinned, in a thread, or routed to a chosen default.
+	if m.ToSession != "" && (to.Delivery == DeliveryPull || m.Priority == "" || m.Priority == "p3") {
+		// The settings of the session the mail lands on (pinned, in a thread, or routed to a chosen default):
+		// unranked mail, and the reply lift for an explicit p3.
 		session, stopped := b.sessionAtSend(ctx, to.Name, m.ToSession)
 		targetName = session.Name
 		// Stored with the message, so a notice can't also tell the sender.
@@ -748,7 +749,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 	}
 	unranked := to.UnrankedAs(targetName)
-	if err := b.saveSend(ctx, &m, parent, unranked); err != nil {
+	if err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName)); err != nil {
 		return Message{}, err
 	}
 	m.Note, m.Cost = b.deliveryNote(ctx, to, m)
@@ -787,7 +788,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string) error {
+func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift bool) error {
 	if parent.ID != "" {
 		b.replyMu.Lock()
 		defer b.replyMu.Unlock()
@@ -796,7 +797,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	if m.Priority == "" && m.From != "me" && !IsSystemSender(m.From) && (unranked == "p1" || unranked == "p3") {
 		m.Priority, m.Defaulted = unranked, true
 	}
-	if m.Priority == "p3" {
+	if replyLift && m.Priority == "p3" {
 		liftReply := false
 		if parent.ID != "" && parent.From == m.To && m.ToSession != "" && parent.FromSession == m.ToSession {
 			liftReply = m.Defaulted
