@@ -158,3 +158,26 @@ func TestTriageInformationFooterNeverReplacesTheQuestionInstruction(t *testing.T
 		t.Fatalf("question tagged fyi in a digest = %q", text)
 	}
 }
+
+// An oversized p3 question is claimed as a pointer; the pointer keeps the question marker, so it is never framed as
+// information (#86).
+func TestTriageOversizedQuestionKeepsItsMarkerInThePointer(t *testing.T) {
+	f := newClaudeInbox(t, "idle")
+	poll := f.poll(t, "boundary")
+	if err := f.st.SetAgentConfig(context.Background(), "claude", "triage", "on"); err != nil {
+		t.Fatal(err)
+	}
+	f.addTriageMessage(t, "ready", "t", "p1", "", "")
+	big := bus.Message{ID: "big", ThreadID: "t", From: "alice", To: "claude", ToSession: "desk", Priority: "p3",
+		Content: "  " + bus.ClarifyMarker + " 1. which branch?\n" + strings.Repeat("x", bus.MaxDigestBytes+1),
+		Status:  bus.StatusQueued, CreatedAt: time.UnixMilli(f.now.Load()), Meta: map[string]string{"kind": "fyi"}}
+	if err := f.st.InsertMessage(context.Background(), big); err != nil {
+		t.Fatal(err)
+	}
+	f.now.Add(bus.Coalesce.Milliseconds())
+	poll.resume <- nil
+	frame := f.frame(t, "ready", "big")
+	if strings.Contains(frame, "For information:") || !strings.Contains(frame, "This message is too long to show here") {
+		t.Fatalf("oversized question frame: %s", frame)
+	}
+}
