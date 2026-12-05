@@ -89,6 +89,7 @@ var addedColumns = []struct{ table, column, def string }{
 	{"sessions", "pull_only", "INTEGER NOT NULL DEFAULT 0"},
 	{"messages", "priority", "INTEGER NOT NULL DEFAULT -1"},
 	{"messages", "release_id", "INTEGER NOT NULL DEFAULT 0"},
+	{"messages", "folded_into", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const (
@@ -556,20 +557,29 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			limit = 300
 		}
 		order = "CASE m.priority WHEN 0 THEN 0 WHEN 3 THEN 2 ELSE 1 END, m.seq"
+		if f.Triage {
+			order = `CASE WHEN m.priority = 0 THEN 0 WHEN m.priority != 3 THEN 1
+				WHEN json_extract(m.meta, '$.kind') = 'status'
+				 AND json_extract(m.meta, '$.state') IN ('blocked', 'failing') THEN 2
+				ELSE 3 END, m.seq`
+		}
 		cols = strings.Replace(msgCols, "m.content", digestContent, 1)
 	}
 	// Sizes first, so only what fits in one batch is read.
-	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+` FROM messages m WHERE`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+`, (m.status != 'queued' OR m.taken_by != '')
+		FROM messages m WHERE`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, 0, err
 	}
 	var ids []any
 	pointers := make(map[string]int)
+	reclaimed := make(map[string]bool)
 	total, digest := 0, 0
 	for rows.Next() {
 		var id string
 		var priority, size int
-		if err := rows.Scan(&id, &priority, &size); err != nil {
+		var wasClaimed bool
+		if err := rows.Scan(&id, &priority, &size, &wasClaimed); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -588,27 +598,40 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			break
 		}
 		ids, total = append(ids, id), total+size
+		if positioned && f.Triage && wasClaimed {
+			reclaimed[id] = true
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil || len(ids) == 0 {
 		return []bus.Message{}, 0, err
+	}
+	if positioned && f.Triage {
+		order = "m.seq" // Triage needs the original sequence for trails and newest leads.
 	}
 	msgs, err := collectMessages(tx.QueryContext(ctx,
 		`SELECT `+cols+` FROM messages m WHERE m.id IN (?`+strings.Repeat(", ?", len(ids)-1)+`) ORDER BY `+order, ids...))
 	if err != nil {
 		return nil, 0, err
 	}
-	reserved := false
+	var delivered any
 	for i := range msgs {
 		m := &msgs[i]
 		m.ContentBytes = pointers[m.ID]
 		m.Status = bus.StatusClaimed
-		var delivered any
 		if f.LeaseUntil.IsZero() {
 			m.Status, delivered = bus.StatusDelivered, now.UnixMilli()
 		} else {
 			m.LeaseUntil = f.LeaseUntil.UnixMilli()
 		}
+	}
+	out := msgs
+	var folded map[string]string
+	if positioned && f.Triage {
+		out, folded = bus.TriageClaim(msgs, reclaimed)
+	}
+	reserved := false
+	for _, m := range msgs {
 		var releaseID int64
 		if positioned && (m.Priority == "p3" || (f.At == bus.Midturn && m.Priority == "p1")) {
 			// Keep earlier reservations even when an expired member rides
@@ -625,7 +648,7 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			reserved = true
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE messages SET status = ?, delivered_at = ?, lease_until = ?, taken_by = ?,
-			release_id = ? WHERE id = ?`, m.Status, delivered, m.LeaseUntil, f.Session, releaseID, m.ID)
+			release_id = ?, folded_into = ? WHERE id = ?`, m.Status, delivered, m.LeaseUntil, f.Session, releaseID, folded[m.ID], m.ID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -635,7 +658,7 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			return nil, 0, err
 		}
 	}
-	return msgs, 0, tx.Commit()
+	return out, 0, tx.Commit()
 }
 
 const contentSize = `length(CAST(m.content AS BLOB))`
@@ -831,55 +854,75 @@ func (s *SQLite) MarkClaimed(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) (bool, error) {
+// Capture the lead's lease before the update changes it. Only members of that
+// claim can follow it, including when a legacy caller does not supply a lease.
+const settleLead = `WITH claim AS MATERIALIZED (SELECT lease_until FROM messages
+	WHERE id = ?1 AND recipient = ?2 AND status = 'claimed' AND (?3 = 0 OR lease_until = ?3)) `
+
+const settleMembers = ` WHERE recipient = ?2 AND status = 'claimed'
+	AND (id = ?1 OR folded_into = ?1) AND lease_until = (SELECT lease_until FROM claim)`
+
+func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error) {
 	if !ok {
 		return s.returnClaim(ctx, id, agent, leaseUntil)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE messages SET status = 'delivered', delivered_at = ?, lease_until = 0
-		WHERE id = ? AND recipient = ? AND status = 'claimed' AND (?4 = 0 OR lease_until = ?4)`, at.UnixMilli(), id, agent, leaseUntil)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return settledIDs(s.db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
-func (s *SQLite) returnClaim(ctx context.Context, id, agent string, leaseUntil int64) (bool, error) {
+func settledIDs(rows *sql.Rows, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *SQLite) returnClaim(ctx context.Context, id, agent string, leaseUntil int64) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer tx.Rollback()
-	var releaseID int64
-	err = tx.QueryRowContext(ctx, `UPDATE messages SET status = 'queued', lease_until = 0
-		WHERE id = ? AND recipient = ? AND status = 'claimed' AND (?3 = 0 OR lease_until = ?3) RETURNING release_id`, id, agent, leaseUntil).Scan(&releaseID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+	if _, err := tx.ExecContext(ctx, settleLead+`DELETE FROM inbox_releases WHERE id IN (SELECT release_id FROM messages`+
+		settleMembers+`)`, id, agent, leaseUntil); err != nil {
+		return nil, err
 	}
+	ids, err := settledIDs(tx.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'queued', lease_until = 0, folded_into = ''`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil))
 	if err != nil {
-		return false, err
-	}
-	if releaseID != 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_releases WHERE id = ?`, releaseID); err != nil {
-			return false, err
-		}
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, err
+		return nil, err
 	}
-	return true, nil
+	return ids, nil
 }
 
 func (s *SQLite) MarkReplied(ctx context.Context, id, agent, session string, sameAgent bool) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE messages SET status = 'replied', lease_until = 0,
-		delivered_at = COALESCE(delivered_at, ?1)
+	// A reply can beat the lead's ack. Deliver the rest of that claim before
+	// losing the lead's lease, but mark only the message answered as replied.
+	res, err := s.db.ExecContext(ctx, `WITH parent AS MATERIALIZED (SELECT id, status, lease_until FROM messages
 		WHERE id = ?2 AND recipient = ?3 AND status != 'failed'
 		  AND (status != 'replied' OR lease_until != 0 OR delivered_at IS NULL)
 		  AND (status IN ('delivered', 'replied', 'expired')
 		       OR (?5 = '' AND NOT ?4)
 		       OR (?5 != '' AND (
 		           (status = 'claimed' AND taken_by = ?5)
-		           OR (status = 'queued' AND (to_session = ?5 OR (to_session = '' AND NOT ?4))))))`,
+		           OR (status = 'queued' AND (to_session = ?5 OR (to_session = '' AND NOT ?4)))))))
+		UPDATE messages SET status = CASE id WHEN ?2 THEN 'replied' ELSE 'delivered' END,
+			lease_until = 0, delivered_at = COALESCE(delivered_at, ?1)
+		WHERE id IN (SELECT id FROM parent UNION ALL SELECT id FROM messages
+			WHERE recipient = ?3 AND folded_into = ?2 AND status = 'claimed'
+				AND lease_until = (SELECT lease_until FROM parent WHERE status = 'claimed'))`,
 		time.Now().UnixMilli(), id, agent, sameAgent, session)
 	if err != nil {
 		return false, err

@@ -27,15 +27,18 @@ var tools = []schema{
 	{
 		"name": "send_message",
 		"description": "Message another AI agent or bot (for example Grok Bot, Claude, Codex or Grok): ask it something, hand it a task, or answer it. Returns message_id, thread_id, the effective priority and a note on when the recipient will see it. To answer a message, set in_reply_to to its message_id; to can then be left out." +
-			" Set priority. Most messages are p3. p0 is shown as soon as the recipient can be reached: only a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you and only the recipient can make. p1 is shown when the recipient's turn ends: an answer to something it asked you, the final result of a task it gave you, or a new task or question for it. p3 is held and shown in a digest within about 20 minutes: progress, measurements, records, FYI. Send one complete message, not a stream, with the evidence and what you will do next. No acknowledgements or narration. The note in the result says when it will be seen; don't wait for it and don't resend.",
-		"inputSchema": obj([]string{"content"}, schema{
+			" Set priority. Most messages are p3. p0 is shown as soon as the recipient can be reached: only a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you and only the recipient can make. p1 is shown when the recipient's turn ends: an answer to something it asked you, the final result of a task it gave you, or a new task or question for it. p3 is held and shown in a digest within about 20 minutes: progress, measurements, records, FYI. Choose a kind and add state only for status. Send one complete message, not a stream, with the evidence and what you will do next. No acknowledgements or narration. The note in the result says when it will be seen; don't wait for it and don't resend.",
+		"inputSchema": obj([]string{"content", "kind"}, schema{
 			"to":          str("Recipient from list_agents (e.g. grok-bot), or one running session by its address from list_agents: agent/name, agent/name#id or agent/id (e.g. claude/api). Claude sessions must be addressed one by one. Optional when in_reply_to is set."),
 			"content":     str("The message. For requests, make it self-contained: the recipient has none of your context."),
 			"in_reply_to": str("message_id being answered; the reply joins that thread."),
 			"thread_id":   str("Continue an existing thread without replying to a specific message."),
 			"context":     str("Optional supporting files, links or notes."),
 			"wanted":      str("Optional description of the result you want back."),
-			"priority":    schema{"type": "string", "enum": []string{"p0", "p1", "p3"}, "description": "Choose the lowest that fits."},
+			"kind": schema{"type": "string", "enum": []string{"decision", "question", "incident", "result", "fyi", "status", "ack"},
+				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide something.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action needed.\nstatus: progress on a task, with a state.\nack: you received it; nothing else."},
+			"state":    schema{"type": "string", "enum": []string{"ok", "running", "blocked", "failing", "done"}, "description": "Optional; only with kind status."},
+			"priority": schema{"type": "string", "enum": []string{"p0", "p1", "p3"}, "description": "Choose the lowest that fits."},
 		}),
 	},
 	{
@@ -79,6 +82,8 @@ type toolArgs struct {
 	Context        string  `json:"context"`
 	Wanted         string  `json:"wanted"`
 	Priority       string  `json:"priority"`
+	Kind           string  `json:"kind"`
+	State          string  `json:"state"`
 	WaitSeconds    float64 `json:"wait_seconds"`
 	TimeoutSeconds float64 `json:"timeout_seconds"`
 }
@@ -125,7 +130,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			meta["wanted"] = a.Wanted
 		}
 		var m bus.Message
-		m, err = s.c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID, Meta: meta, Priority: a.Priority})
+		m, err = s.c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
+			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true})
 		if err == nil {
 			// A later wait_for_reply is for the answer to this, not what came before.
 			s.waitMu.Lock()
@@ -170,7 +176,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if err == nil {
 			*taken = msgs
 		}
-		out = map[string]any{"messages": msgs}
+		out = map[string]any{"messages": toolMessages(msgs)}
 	case "wait_for_reply":
 		if a.ThreadID == "" {
 			return toolText("thread_id is required", true), nil
@@ -187,7 +193,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			}
 			return toolText(note, false), nil
 		}
-		reply := map[string]any{"messages": msgs}
+		reply := map[string]any{"messages": toolMessages(msgs)}
 		if err == nil && slices.ContainsFunc(msgs, bus.AsksQuestions) {
 			if status := s.threadStatus(ctx, a.ThreadID); status != "" {
 				reply["thread_status"] = status
@@ -197,7 +203,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	case "get_thread":
 		var msgs []bus.Message
 		msgs, err = s.c.Thread(ctx, a.ThreadID)
-		thread := map[string]any{"messages": msgs}
+		thread := map[string]any{"messages": toolMessages(msgs)}
 		if status := bus.ThreadStatus(msgs); status != "" {
 			thread["status"] = status
 		}
@@ -218,6 +224,20 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		text += s.unreadNotice(ctx)
 	}
 	return toolText(text, false), nil
+}
+
+func toolMessages(msgs []bus.Message) []bus.Message {
+	msgs = slices.Clone(msgs)
+	for i := range msgs {
+		meta := make(map[string]string, len(msgs[i].Meta))
+		for k, v := range msgs[i].Meta {
+			if !shadowMeta(k) {
+				meta[k] = v
+			}
+		}
+		msgs[i].Meta = meta
+	}
+	return msgs
 }
 
 // unreadNotice tells a session that can't be pushed to that mail is waiting.
