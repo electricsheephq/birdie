@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/client"
 	"birdie/internal/mcpserver"
 )
 
@@ -92,7 +93,7 @@ func grokHookOutput(event, text string) (string, error) {
 // sessionCmd looks at running sessions and chooses which takes new conversations.
 func sessionCmd(ctx context.Context, b *bus.Bus, setDefault func(agent, name string) error, setFallback func(agent, value string) error, setUnranked func(addr bus.Address, value string) error, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | pull-only ADDRESS on|off")
+		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | reply-lift AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off | hold ADDRESS [45m|15:30|clear]")
 	}
 	switch args[0] {
 	case "list":
@@ -155,6 +156,46 @@ func sessionCmd(ctx context.Context, b *bus.Bus, setDefault func(agent, name str
 			fmt.Printf("%s: back to its usual delivery (%s)\n", s.Address, s.Tier)
 		}
 		return nil
+	case "hold":
+		return sessionHold(ctx, b, args[1:])
 	}
 	return fmt.Errorf("unknown session subcommand %q", args[0])
+}
+
+func sessionHold(ctx context.Context, b *bus.Bus, args []string) error {
+	if len(args) < 1 || len(args) > 2 {
+		return errors.New("usage: birdie session hold ADDRESS [45m|15:30|clear]")
+	}
+	s, err := b.HoldTarget(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	end := s.HoldUntil
+	if len(args) == 2 {
+		now := time.Now()
+		until := time.Time{}
+		if args[1] != "clear" {
+			if span, err := time.ParseDuration(args[1]); err == nil {
+				until = now.Add(span)
+			} else if until, err = bus.HoldClock(args[1], now); err != nil {
+				return err
+			}
+		}
+		token, err := readToken(s.Agent)
+		if err != nil {
+			return fmt.Errorf("read token for %s: %w", s.Agent, err)
+		}
+		// Write through the daemon so clearing wakes its waiting push poll.
+		updated, err := client.New(envOr("BIRDIE_URL", defaultURL), token).SetHold(ctx, s.ID, until)
+		if err != nil {
+			return err
+		}
+		end = updated.HoldUntil
+	}
+	if end.After(time.Now()) {
+		fmt.Printf("%s: inbox held until %s (local)\n", s.Address, end.Local().Format("15:04"))
+	} else {
+		fmt.Printf("%s: no hold\n", s.Address)
+	}
+	return nil
 }

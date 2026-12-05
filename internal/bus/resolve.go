@@ -133,6 +133,34 @@ func ago(t, now time.Time) string {
 	return fmt.Sprintf("%dd ago", int(d/(24*time.Hour)))
 }
 
+// HoldTarget resolves the owner's address for a session hold.
+func (b *Bus) HoldTarget(ctx context.Context, address string) (Session, error) {
+	addr, err := ParseAddress(address)
+	if err != nil {
+		return Session{}, err
+	}
+	a, err := b.store.GetAgent(ctx, addr.Agent)
+	if err != nil {
+		return Session{}, err
+	}
+	if addr.Session != "" {
+		s, _, err := b.findSession(ctx, a, addr)
+		s.Address = addressOf(a, s)
+		return s, err
+	}
+	live, err := b.Sessions(ctx, a)
+	if err != nil {
+		return Session{}, err
+	}
+	if len(live) == 0 {
+		return Session{}, &AddressError{Code: RecipientNotFound, Msg: fmt.Sprintf("%s has no running session. See birdie session list --all.", a.Name), kind: ErrNotFound}
+	}
+	if len(live) != 1 {
+		return Session{}, &AddressError{Code: RecipientAmbiguous, Msg: "give the address of one running session", Live: refs(a, live), kind: ErrInvalid}
+	}
+	return live[0], nil
+}
+
 // findSession resolves addr, an address naming one of to's sessions, to a
 // running session. An id wins over a name. A name with an id (name#id) must
 // match both. A name that several running sessions share goes to the most

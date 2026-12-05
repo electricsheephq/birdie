@@ -38,6 +38,8 @@ const (
 var supportedProtocols = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
 type Server struct {
+	focusHold atomic.Pointer[bus.Session]
+
 	// pullOnly: someone made this session pull-only (birdie session
 	// pull-only), as the bus said when it last reported.
 	pullOnly atomic.Bool
@@ -338,7 +340,7 @@ func (s *Server) instructions() string {
 	text := fmt.Sprintf(`These tools connect you, as the agent %q, to other AI agents and bots on this machine (for example Grok Bot, Claude, Codex, Grok). Use them whenever the user asks you to ask, tell, check with, or hand something to another agent or bot by name; the user does not need to mention these tools.
 
 - list_agents shows who you can reach and what each one is for. Match the user's words to an agent name ("Grok Bot" is grok-bot).
-- send_message sends. Make requests self-contained: the other agent has none of your context. To answer a message, pass its message_id as in_reply_to (to can be left out).
+- send_message sends. Choose a kind and add state only for status. Make requests self-contained: the other agent has none of your context. To answer a message, pass its message_id as in_reply_to (to can be left out).
 - Choose the lowest priority that fits. Use p0 for a stop sign (data loss, a live failure, or something irreversible) or a decision that blocks you and only the recipient can make. Use p1 for a requested answer, a final task result, or a new task or question. Use p3 for progress, measurements, records, or FYI. Most messages are p3.
 - When the user is waiting on the answer, call wait_for_reply with the returned thread_id; otherwise carry on and check later.
 - Don't answer replies that are only acknowledgements or thanks, so two agents don't loop.
@@ -352,7 +354,7 @@ func (s *Server) instructions() string {
 	default:
 		text += "\n- Call check_inbox to see new messages. Tool results here mention when any are waiting."
 	}
-	return text
+	return text + "\n- Use hold_inbox to pause ordinary pushes to your session for up to 12 hours."
 }
 
 func (s *Server) currentHost() Host {
@@ -394,6 +396,10 @@ func (s *Server) pushing() bool { return s.tier() == bus.TierPush }
 func (s *Server) syncSession(ctx context.Context, h Host) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
+	s.syncSessionLocked(ctx, h)
+}
+
+func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	info := h.Session()
 	s.convMu.Lock()
 	old := s.c.Session()
@@ -427,12 +433,14 @@ func (s *Server) syncSession(ctx context.Context, h Host) {
 	if s.replaces == info.ID {
 		s.replaces = ""
 	}
-	pullOnly, err := s.c.ReportSession(ctx, info.ID, bus.SessionInput{
+	session, err := s.c.ReportSessionState(ctx, info.ID, bus.SessionInput{
 		Name: info.Name, Cwd: info.Cwd, Branch: gitBranch(info.Cwd), Tier: s.canTier(), State: info.State, ActiveAt: info.ActiveAt,
 		Replaces: s.replaces,
 	})
 	if err == nil {
-		s.pullOnly.Store(pullOnly)
+		s.pullOnly.Store(session.PullOnly)
+		session.ID = info.ID
+		s.focusHold.Store(&session)
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -513,8 +521,25 @@ func (s *Server) pump(ctx context.Context) {
 		// queue: the conversation changed (/clear), so they wait for the old
 		// one, or the bridge can't tell which conversation it serves.
 		var stop error
-		failed, relearn := false, false
+		failed, relearn, heldBack := false, false, false
 		b := s.newBatch(ctx)
+		checkedHold := false
+		focusHeld := func(m bus.Message) bool {
+			if !s.focusHeld(polled, m) {
+				return false
+			}
+			// A claim may race a newly set hold or an external clear.
+			// Refresh once before giving back a frame that may be its release.
+			if h := s.currentHost(); !checkedHold && h != nil {
+				checkedHold = true
+				s.syncSession(ctx, h)
+			}
+			if s.focusHeld(polled, m) {
+				heldBack = true
+				return true
+			}
+			return false
+		}
 		var ready, alreadyShown []bus.Message
 		for _, m := range msgs {
 			// The conversation can change between members or while a
@@ -537,6 +562,10 @@ func (s *Server) pump(ctx context.Context) {
 			}
 			if s.route(m) {
 				continue // the waiter confirms it, or gives it back
+			}
+			if focusHeld(m) {
+				b.nack(m)
+				continue
 			}
 			if s.pullOnly.Load() {
 				// Taken just before it was made pull-only: back to the queue
@@ -568,6 +597,13 @@ func (s *Server) pump(ctx context.Context) {
 			b.ack(m)
 		}
 		var shown, returned []bus.Message
+		ready = slices.DeleteFunc(ready, func(m bus.Message) bool {
+			if focusHeld(m) {
+				b.nack(m)
+				return true
+			}
+			return false
+		})
 		if len(ready) > 0 {
 			if stop == nil {
 				stop = s.check(polled, pollConv)
@@ -623,7 +659,8 @@ func (s *Server) pump(ctx context.Context) {
 			unsure = 0
 		}
 		switch {
-		case failed:
+		case failed, heldBack:
+			// A stale hold or a failed refresh can give us the same rows again.
 			pause(ctx, 5*time.Second)
 		case stop != nil:
 			// Can't tell which conversation: most often a registry read that
@@ -636,6 +673,11 @@ func (s *Server) pump(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (s *Server) focusHeld(session string, m bus.Message) bool {
+	hold := s.focusHold.Load()
+	return hold != nil && hold.ID == session && hold.HoldUntil.After(time.Now()) && !bus.PassesHold(m)
 }
 
 // unsureRetry is how soon the pump tries again when the host couldn't tell
@@ -824,25 +866,64 @@ func (s *Server) convNow() uint64 {
 
 const messageTag = "birdie-message"
 
+func messageHeader(m bus.Message) string {
+	header := fmt.Sprintf("<%s from=%q message_id=%q thread_id=%q", messageTag, m.From, m.ID, m.ThreadID)
+	for _, key := range []string{"kind", "state"} {
+		if val := m.Meta[key]; val != "" {
+			header += fmt.Sprintf(" %s=%q", key, defangMessage.Replace(val))
+		}
+	}
+	return header + ">"
+}
+
+var defangMessage = strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+messageTag, "</_"+messageTag)
+
+const informationFooter = "For information: reply only if it needs something from you."
+
+func triageInformation(m bus.Message) bool {
+	kind := m.Meta["kind"]
+	// Questions keep their own instruction, whatever kind the sender gave them.
+	return m.Digest && !bus.IsSystemSender(m.From) && !bus.AsksQuestions(m) && (kind == "fyi" || kind == "status")
+}
+
+func triageNotes(m bus.Message) string {
+	var b strings.Builder
+	if m.Trail != "" {
+		fmt.Fprintf(&b, "Status trail on this thread: %s\n", m.Trail)
+	}
+	if m.Folded > 0 {
+		fmt.Fprintf(&b, "%d earlier status messages in the same state are folded into this one.\n", m.Folded)
+	}
+	if m.More > 0 {
+		fmt.Fprintf(&b, "+%d more on this thread (read them with get_thread).\n", m.More)
+	}
+	return b.String()
+}
+
 // MessageText is a message as the model sees it: marked as coming from another
 // agent, with how to answer. The sender can't see this session, and models
 // otherwise tend to answer in their transcript. The tag can't be closed from
 // inside the content, so content can't pose as text around the message.
 func MessageText(m bus.Message) string {
-	defang := strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+messageTag, "</_"+messageTag)
 	var b strings.Builder
-	fmt.Fprintf(&b, "<%s from=%q message_id=%q thread_id=%q>\n", messageTag, m.From, m.ID, m.ThreadID)
-	b.WriteString(defang.Replace(m.Content))
+	b.WriteString(messageHeader(m) + "\n")
+	b.WriteString(defangMessage.Replace(m.Content))
 	if v := m.Meta["context"]; v != "" {
-		b.WriteString("\n\nContext:\n" + defang.Replace(v))
+		b.WriteString("\n\nContext:\n" + defangMessage.Replace(v))
 	}
 	if v := m.Meta["wanted"]; v != "" {
-		b.WriteString("\n\nWanted:\n" + defang.Replace(v))
+		b.WriteString("\n\nWanted:\n" + defangMessage.Replace(v))
+	}
+	if via := m.SentVia(); via != "" {
+		b.WriteString("\n\n" + defangMessage.Replace(via))
 	}
 	fmt.Fprintf(&b, "\n</%s>\n", messageTag)
+	b.WriteString(triageNotes(m))
 	switch {
 	case bus.IsSystemSender(m.From):
 		b.WriteString("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")
+	case triageInformation(m):
+		b.WriteString(informationFooter)
 	case bus.AsksQuestions(m):
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user), which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
 	case m.InReplyTo != "":
@@ -855,10 +936,14 @@ func MessageText(m bus.Message) string {
 
 var metaKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
+func shadowMeta(key string) bool {
+	return key == "route" || key == "kind_source" || key == "kind_warning"
+}
+
 func channelMeta(m bus.Message) map[string]string {
 	meta := map[string]string{}
 	for k, v := range m.Meta {
-		if metaKey.MatchString(k) {
+		if !shadowMeta(k) && metaKey.MatchString(k) {
 			meta[k] = v
 		}
 	}

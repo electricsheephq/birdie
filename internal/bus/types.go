@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"regexp"
@@ -141,6 +142,39 @@ func (a Agent) UnrankedAs(name string) string {
 	}
 }
 
+// ReplyLiftKey is the config key for an agent or one of its session names.
+func ReplyLiftKey(name string) string {
+	if name == "" {
+		return "reply_lift"
+	}
+	return "reply_lift:" + name
+}
+
+// ReplyLift reports whether qualifying p3 mail is raised to p1.
+func (a Agent) ReplyLift(name string) bool {
+	return cmp.Or(a.Config[ReplyLiftKey(name)], a.Config[ReplyLiftKey("")]) != "off"
+}
+
+// TriageKey is the config key for an agent or one of its session names.
+func TriageKey(name string) string {
+	if name == "" {
+		return "triage"
+	}
+	return "triage:" + name
+}
+
+// TriageSetting returns the effective on or off setting for positioned claims.
+func (a Agent) TriageSetting(name string) string {
+	value := a.Config[TriageKey(name)]
+	if value == "" {
+		value = a.Config[TriageKey("")]
+	}
+	if value == "on" {
+		return value
+	}
+	return "off"
+}
+
 // Session is one running conversation of an agent, such as one open Claude
 // Code window. All sessions of an agent share its name and token.
 type Session struct {
@@ -174,7 +208,8 @@ type Session struct {
 	EndedAt time.Time `json:"ended_at,omitzero"`
 	// PullOnly: someone chose that this session gets messages only when it
 	// checks, never pushed in. Its Tier then reads TierPull.
-	PullOnly bool `json:"pull_only,omitempty"`
+	PullOnly  bool      `json:"pull_only,omitempty"`
+	HoldUntil time.Time `json:"hold_until,omitempty,omitzero"`
 }
 
 // Live reports whether the session counts as running at now.
@@ -227,6 +262,11 @@ type Message struct {
 	Meta         map[string]string `json:"meta,omitempty"`
 	Status       string            `json:"status"`
 	CreatedAt    time.Time         `json:"created_at"`
+	// Triage annotations describe this claim only, not the stored thread.
+	Trail  string `json:"trail,omitempty"`
+	Folded int    `json:"folded,omitempty"`
+	More   int    `json:"more,omitempty"`
+	Digest bool   `json:"digest,omitempty"`
 	// Note says when the recipient will see the message. Only set on the
 	// result of a send.
 	Note string `json:"note,omitempty"`
@@ -260,6 +300,9 @@ type SendInput struct {
 	ThreadID  string            `json:"thread_id,omitempty"`
 	InReplyTo string            `json:"in_reply_to,omitempty"`
 	Meta      map[string]string `json:"meta,omitempty"`
+	Kind      string            `json:"kind,omitempty"`
+	State     string            `json:"state,omitempty"`
+	KindAware bool              `json:"kind_aware,omitempty"`
 	// FromSession is the sending session, so an answer can come back to it.
 	FromSession string `json:"from_session,omitempty"`
 }
@@ -280,8 +323,14 @@ type ReceiveInput struct {
 	Push bool
 	// At is Midturn, Boundary, Turn (a push starts its own turn), or empty for legacy delivery.
 	At string
+	// Triage means the client can render grouped positioned claims.
+	Triage bool
 	// Digest overrides the interval for Turn. Zero uses DigestEvery.
 	Digest time.Duration
+	// OwnerAt is the last observed start or end of an owner turn.
+	OwnerAt time.Time
+	// OwnerBusy reports a running owner turn for a triage turn claim.
+	OwnerBusy bool
 }
 
 // ClaimFilter is ReceiveInput as the store needs it.
@@ -289,6 +338,11 @@ type ClaimFilter struct {
 	Agent, Thread, Session string
 	At                     string
 	Digest                 time.Duration // Effective interval for Turn.
+	Triage                 bool
+	OwnerAt                time.Time
+	OwnerBusy              bool
+	// RespectHold applies the session's focus hold.
+	RespectHold bool
 	// Unpinned also takes messages not pinned to any session.
 	Unpinned bool
 	// Orphans, with Unpinned, also takes messages pinned to a session that is
@@ -307,6 +361,7 @@ type Outbound struct {
 }
 
 type Store interface {
+	GetState(ctx context.Context, key string) (string, error)
 	CreateAgent(ctx context.Context, a Agent) error
 	DeleteAgent(ctx context.Context, name string) error
 	GetAgent(ctx context.Context, name string) (Agent, error)
@@ -332,7 +387,7 @@ type Store interface {
 	ThreadSession(ctx context.Context, threadID, from, agent string) (string, error)
 	// ClaimInbox takes queued messages and claims whose lease ran out. A
 	// positioned P0 batch can exceed f.Limit to fill a push frame. A positive
-	// duration means eligible messages are settling and nothing was claimed.
+	// duration means nothing was claimed and says when to check again.
 	ClaimInbox(ctx context.Context, f ClaimFilter, now time.Time) ([]Message, time.Duration, error)
 	// CountInbox counts what ClaimInbox would take.
 	CountInbox(ctx context.Context, f ClaimFilter, now time.Time) (int, error)
@@ -350,7 +405,8 @@ type Store interface {
 	MarkClaimed(ctx context.Context, id string) error
 	// Settle moves a claimed message addressed to agent to delivered (ok) or
 	// back to queued. A nonzero leaseUntil identifies the claim to settle.
-	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) (bool, error)
+	// It returns the IDs moved, including any rows folded into the lead.
+	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error)
 	// MarkReplied records that agent answered the message and reports whether
 	// the row changed. For claimed or queued messages, a nonempty session
 	// must match the claim or address, respectively. Sessionless replies can
@@ -362,6 +418,8 @@ type Store interface {
 
 	// UpsertSession records a report from a running session.
 	UpsertSession(ctx context.Context, s Session) error
+	GetSession(ctx context.Context, agent, id string) (Session, error)
+	SetSessionHold(ctx context.Context, agent, id string, until time.Time, clear bool) (Session, error)
 	// EndSession records that a session closed. Until it reports again, it no
 	// longer counts as running.
 	EndSession(ctx context.Context, agent, id string, at time.Time) error

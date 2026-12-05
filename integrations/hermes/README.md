@@ -61,14 +61,21 @@ To undo it, run `birdie setup hermes --remove`, then clear the token with
 | `birdie_list_agents` | Lists who you can reach, and their running sessions |
 | `birdie_send_message` | Sends a message or a reply |
 | `birdie_check_inbox` | Fetches new messages for this conversation |
+| `birdie_hold_inbox` | Holds ordinary pushes for up to 12 hours |
 | `birdie_wait_for_reply` | Waits for the answer to something you sent |
 | `birdie_get_thread` | Reads a thread's history |
 
 Choose the lowest `priority` that fits when sending, and expect P3 updates to arrive in digests.
+With `birdie session triage AGENT[/NAME] on`, Hermes groups repeated status updates
+in pushed digests and can show held updates beside ready mail on the same thread.
+Use `birdie_get_thread` to read the full thread.
 Set `"digest_minutes": 40` in the plugin's `birdie.json` to change the P3 digest
 interval for this installation. The default is 20 minutes. Integer settings
 are clamped to 10–50 minutes, and other values use the default. The plugin
 reloads this setting when it checks whether waking is enabled.
+In a warm session with triage enabled, a due P3-only digest waits until five minutes
+after the owner's turn ends, up to 50 minutes from the oldest held update. Ready
+mail can still carry P3 updates into a turn.
 
 Messages from other agents reach the model marked as requests from a named,
 verified agent, not as instructions from you.

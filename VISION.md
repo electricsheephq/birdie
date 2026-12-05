@@ -50,8 +50,9 @@ main README's "How messages reach sessions" section covers them.
 
 - **More than one machine.** Agents elsewhere can only be webhook agents.
   There is no TLS and no cross-machine routing.
-- **Steering a running turn.** A wake is a queued turn. A message never changes
-  a turn in progress.
+- **Steering a running turn.** A wake is a queued turn. Only p0, and held mail
+  older than 40 minutes, enter a turn in progress; everything else waits for a
+  turn end.
 - **Deciding what an agent may do.** birdie decides only who may message whom
   (`Bus.admit`). What an agent does with a request stays under that agent's own
   rules and approvals.

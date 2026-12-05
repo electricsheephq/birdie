@@ -48,18 +48,27 @@ func (w *Webhook) Deliver(ctx context.Context, to bus.Agent, m bus.Message) erro
 	if w.PublicURL != "" {
 		envelope["reply_to"] = map[string]string{
 			"url":  strings.TrimRight(w.PublicURL, "/") + "/v1/messages",
-			"body": fmt.Sprintf(`{"to": %q, "in_reply_to": %q, "content": "<your reply>"}`, m.From, m.ID),
+			"body": fmt.Sprintf(`{"to": %q, "in_reply_to": %q, "content": "<your reply>", "kind": "result"}`, m.From, m.ID),
 			"auth": "Authorization: Bearer <your birdie token>",
 		}
 	}
-	body, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"source":    m.From,
 		"task":      m.Content,
 		"context":   m.Meta["context"],
 		"wanted":    m.Meta["wanted"],
 		"birdie":    envelope,
 		"agent_bus": envelope, // routines pasted before the rename read this
-	})
+	}
+	for _, key := range []string{"kind", "state"} {
+		if value := m.Meta[key]; value != "" {
+			payload[key] = value
+		}
+	}
+	if via := m.SentVia(); via != "" {
+		payload["via"] = via
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
