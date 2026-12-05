@@ -269,7 +269,9 @@ def triage_lines(message):
 
 
 def triage_information(message):
-    return message.get("digest") and (message.get("meta") or {}).get("kind") in ("fyi", "status")
+    # Questions keep their own instruction, whatever kind the sender gave them.
+    return (message.get("digest") and (message.get("meta") or {}).get("kind") in ("fyi", "status")
+            and not asks_questions(message))
 
 
 def frame(message, pushed=False):

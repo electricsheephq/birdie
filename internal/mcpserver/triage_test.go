@@ -149,3 +149,12 @@ func TestTriageWaitForReplyKeepsTheClaimAnnotationsInJSON(t *testing.T) {
 	assertFields(ready, `"id": "ready"`, `"more": 1`)
 	assertFields(status, `"id": "running-2"`, `"trail": "running x3"`, `"folded": 2`)
 }
+
+func TestTriageInformationFooterNeverReplacesTheQuestionInstruction(t *testing.T) {
+	m := bus.Message{ID: "q", ThreadID: "t", From: "alice", Content: bus.ClarifyMarker + " 1. which branch?",
+		Priority: "p3", Digest: true, Meta: map[string]string{"kind": "fyi"}}
+	text := MessageText(m)
+	if strings.Contains(text, "For information:") || !strings.Contains(text, "asks you questions") {
+		t.Fatalf("question tagged fyi in a digest = %q", text)
+	}
+}

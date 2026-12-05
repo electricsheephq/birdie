@@ -882,7 +882,8 @@ const informationFooter = "For information: reply only if it needs something fro
 
 func triageInformation(m bus.Message) bool {
 	kind := m.Meta["kind"]
-	return m.Digest && !bus.IsSystemSender(m.From) && (kind == "fyi" || kind == "status")
+	// Questions keep their own instruction, whatever kind the sender gave them.
+	return m.Digest && !bus.IsSystemSender(m.From) && !bus.AsksQuestions(m) && (kind == "fyi" || kind == "status")
 }
 
 func triageNotes(m bus.Message) string {
