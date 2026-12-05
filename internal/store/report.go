@@ -102,7 +102,7 @@ mail AS MATERIALIZED (
   UNION ALL SELECT recipient, 'size', size, count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, size
 ), shadow AS (
   SELECT * FROM mail WHERE route IN ('now', 'turn', 'digest', 'stored') AND kind_source IN ('sender', 'prefix', 'none')
-), wake_buckets AS (
+), wake_buckets AS MATERIALIZED (
   SELECT DISTINCT recipient, sender, (delivered - ((delivered % 30000 + 30000) % 30000)) / 30000 AS bucket
   FROM mail WHERE delivered IS NOT NULL
 ), sender_wakes AS (
@@ -118,7 +118,7 @@ mail AS MATERIALIZED (
   LEFT JOIN sessions s ON s.agent = m.sender AND s.id = m.from_session
   LEFT JOIN sessions t ON t.agent = m.recipient AND t.id = m.to_session
   WHERE w.self AND NOT w.system AND m.from_session <> '' AND m.to_session <> '' AND m.from_session <> m.to_session
-), session_mail AS (
+), session_mail AS MATERIALIZED (
   SELECT DISTINCT m.recipient, m.to_session, m.sender, m.from_session,
          (m.delivered_at - ((m.delivered_at % 30000 + 30000) % 30000)) / 30000 AS bucket
   FROM window w JOIN messages m USING (seq)
