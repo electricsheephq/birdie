@@ -78,19 +78,19 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 	return r
 }
 
-func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agent, now time.Time) (string, error) {
+func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agent, recipientUnknown bool, now time.Time) (string, error) {
 	at := m.ProceedAt()
 	clock := func(t time.Time) string { return t.Local().Format("15:04") }
 	i := slices.IndexFunc(thread, func(x Message) bool { return x.ID == m.ID })
 	if i >= 0 {
 		for _, x := range thread[i+1:] {
-			own := m.From == m.To && x.FromSession == m.FromSession
+			own := m.From == m.To && m.FromSession != "" && x.FromSession == m.FromSession
 			if !IsSystemSender(x.From) && x.From == m.To && x.To == m.From && !own {
 				return "replied at " + clock(x.CreatedAt), nil
 			}
 		}
 	}
-	first, err := b.store.FirstMessageBetween(ctx, m.To, m.From, m.FromSession, m.CreatedAt)
+	first, err := b.store.FirstMessageBetween(ctx, m.To, m.From, m.FromSession, m.ID)
 	if err != nil {
 		return "", err
 	}
@@ -106,6 +106,9 @@ func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agen
 	if now.Before(at) {
 		return "open until " + clock(at), nil
 	}
+	if recipientUnknown {
+		return "passed, recipient unknown: not consent", nil
+	}
 	delivered := m.Trace.DeliveredAt
 	if (m.Status == StatusDelivered || m.Status == StatusReplied) && !delivered.IsZero() && !delivered.After(at.Add(-MinNotice)) {
 		return "passed, delivered " + clock(delivered) + ", no reply", nil
@@ -115,7 +118,11 @@ func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agen
 
 func (b *Bus) setReceipts(ctx context.Context, msgs []Message, threadRead bool) error {
 	now := b.now()
-	recipients := make(map[string]Agent)
+	type recipient struct {
+		agent   Agent
+		unknown bool
+	}
+	recipients := make(map[string]recipient)
 	recent := make(map[string][]Session)
 	labelSession := func(ctx context.Context, to Agent, id string) string {
 		sessions, ok := recent[to.Name]
@@ -131,14 +138,14 @@ func (b *Bus) setReceipts(ctx context.Context, msgs []Message, threadRead bool) 
 		}
 		to, ok := recipients[m.To]
 		if !ok {
-			var err error
-			to, err = b.store.GetAgent(ctx, m.To)
+			agent, err := b.store.GetAgent(ctx, m.To)
 			if err != nil {
-				to = Agent{Name: m.To}
+				agent = Agent{Name: m.To}
 			}
+			to = recipient{agent: agent, unknown: err != nil}
 			recipients[m.To] = to
 		}
-		msgs[i].Receipt = b.receipt(ctx, m, to, labelSession)
+		msgs[i].Receipt = b.receipt(ctx, m, to.agent, labelSession)
 		if !m.ProceedAt().IsZero() {
 			thread := msgs
 			if !threadRead {
@@ -148,7 +155,7 @@ func (b *Bus) setReceipts(ctx context.Context, msgs []Message, threadRead bool) 
 					return err
 				}
 			}
-			result, err := b.deadline(ctx, m, thread, to, now)
+			result, err := b.deadline(ctx, m, thread, to.agent, to.unknown, now)
 			if err != nil {
 				return err
 			}

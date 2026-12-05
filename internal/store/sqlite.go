@@ -333,14 +333,16 @@ func (s *SQLite) Thread(ctx context.Context, threadID, agent string) ([]bus.Mess
 		threadID, agent, agent))
 }
 
-func (s *SQLite) FirstMessageBetween(ctx context.Context, from, to, originalSenderSession string, after time.Time) (time.Time, error) {
+func (s *SQLite) FirstMessageBetween(ctx context.Context, from, to, originalSenderSession, afterID string) (time.Time, error) {
 	if bus.IsSystemSender(from) {
 		return time.Time{}, nil
 	}
 	var first sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT MIN(created_at) FROM messages INDEXED BY messages_sent
-		WHERE sender = ? AND recipient = ? AND created_at > ?
-		AND (sender != recipient OR from_session != ?)`, from, to, after.UnixMilli(), originalSenderSession).Scan(&first)
+	// Clock steps and equal timestamps cannot change send order.
+	err := s.db.QueryRowContext(ctx, `SELECT (SELECT created_at FROM messages INDEXED BY messages_sent
+		WHERE sender = ? AND recipient = ? AND seq > (SELECT seq FROM messages WHERE id = ?)
+		AND (sender != recipient OR ? = '' OR from_session != ?)
+		ORDER BY seq LIMIT 1)`, from, to, afterID, originalSenderSession, originalSenderSession).Scan(&first)
 	if err != nil || !first.Valid {
 		return time.Time{}, err
 	}

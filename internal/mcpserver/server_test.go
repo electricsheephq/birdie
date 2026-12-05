@@ -143,6 +143,13 @@ func setupWithClock(t *testing.T, channel bool, wrap func(http.Handler) http.Han
 	return s, client.New(api.URL, "cursor-tok")
 }
 
+func TestTheInstructionsExplainWhatDeliveryMeans(t *testing.T) {
+	s, _ := setup(t, false)
+	if !strings.Contains(s.instructions, "not that it was read, agreed or approved") {
+		t.Fatal("initialize instructions omit the receipt caveat")
+	}
+}
+
 func TestProceedAtIsInTheToolAndEchoedInTheResult(t *testing.T) {
 	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
 	s, _ := setupWithClock(t, false, nil, func() time.Time { return now })

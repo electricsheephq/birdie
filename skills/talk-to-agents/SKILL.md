@@ -33,7 +33,7 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    Send one complete message per piece of work (the evidence, any decision
    needed, your next step), not a stream of updates. If it needs no reply, say
    so in its first line. Don't ask another agent what you can check yourself.
-   - Birdie records when each message you send is delivered. Use get_thread or list_sent to see the receipt. An approval is a real message from the approver.
+   - Birdie records when each message you send is delivered. Use get_thread or list_sent to see the receipt. Delivered means it was handed to the recipient's host, not that it was read, agreed or approved. An approval is a real message from the approver.
    - Look at a receipt only when a decision depends on it. Never poll for one, and never raise a priority to get one.
    - To say "I do X at T unless you object", set `proceed_at` to a local `HH:MM`
      or an RFC3339 time and say the time in the message. At T read the thread

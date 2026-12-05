@@ -788,9 +788,15 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		case left < MinNotice:
 			m.Note += "; your deadline is under 10 minutes away, so silence can't count: move the deadline"
 		case !due.IsZero() && due.After(proceed.Add(-MinNotice)):
-			m.Note += fmt.Sprintf("; held until about %s, after your deadline (it must arrive 10 minutes before): send p1 or move the deadline", due.Local().Format("15:04"))
+			advice := "send p1 or move the deadline"
+			if strings.Contains(m.Note, inboxHoldNote) {
+				advice = "move the deadline"
+			}
+			m.Note += fmt.Sprintf("; held until about %s, after your deadline (it must arrive 10 minutes before): %s", due.Local().Format("15:04"), advice)
 		}
-		if due.IsZero() && (m.Cost == "held" || m.Cost == "waits") && proceed.Sub(now) < time.Hour {
+		if m.Cost == "waits" {
+			m.Note += "; it waits for the recipient to open a session, which may be after your deadline: move the deadline"
+		} else if due.IsZero() && m.Cost == "held" && proceed.Sub(now) < time.Hour {
 			m.Note += "; it may arrive after your deadline: move it or send p1"
 		}
 	}
@@ -1208,6 +1214,8 @@ func (b *Bus) running(ctx context.Context, agent, id string) bool {
 	return false
 }
 
+const inboxHoldNote = " holds its inbox until "
+
 // deliveryNote tells the sender when the recipient will see m and what it costs.
 func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSession func(context.Context, Agent, string) string) (note, cost string, due time.Time) {
 	switch to.Delivery {
@@ -1251,7 +1259,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 	switch target.Tier {
 	case TierPush:
 		if target.HoldUntil.After(now) && !PassesHold(m) {
-			return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held", target.HoldUntil
+			return fmt.Sprintf("held: %s"+inboxHoldNote+"%s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held", target.HoldUntil
 		}
 		b.mu.Lock()
 		position := b.positions[[2]string{to.Name, target.ID}]
