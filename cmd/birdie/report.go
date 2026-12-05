@@ -128,11 +128,11 @@ Window {{.Since.Format "2006-01-02T15:04:05.999999999Z07:00"}} to {{.Until.Forma
   - By route:{{range .Sections.route}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
   - By kind source:{{range .Sections.kind_source}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
   - By kind warning:{{range .Sections.kind_warning}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
-- Senders (a delivery is a 30-second bucket; it counts for every sender with mail in it, and "alone" for one with no other sender's mail):{{range .Sections.senders}}
+- Senders (a delivery is a 30-second bucket; it counts for every sender with mail in it, and "alone" for one no other sender's mail reached the recipient in, its own sessions included):{{range .Sections.senders}}
   - {{label .Name}}: {{.Count}}{{with .Priorities}} ({{range $i, $p := .}}{{if $i}}, {{end}}{{$p.Name}} {{$p.Count}}{{end}}){{end}}{{if .Deliveries}}, in {{.Deliveries}} deliveries ({{.Alone}} alone){{end}}{{range .Sessions}}
     - {{label .Name}}: {{.Count}}{{end}}{{else}} none counted{{end}}
 {{- if .BetweenSessions}}
-- Between sessions (mail from one of its sessions to another; a delivery is a 30-second bucket at the receiving session, and "alone" means no other sender's mail reached that session in it):
+- Between sessions (mail from one of its sessions to another; a delivery is a 30-second bucket at the session that took the mail, and "alone" means no other party's mail reached that session in it):
   - From:{{range .Sections.between_sessions}}
     - {{label .Name}}: {{.Count}}{{with .Priorities}} ({{range $i, $p := .}}{{if $i}}, {{end}}{{$p.Name}} {{$p.Count}}{{end}}){{end}}{{if .Deliveries}}, in {{.Deliveries}} deliveries ({{.Alone}} alone){{end}}{{end}}
   - To:{{range .Sections.between_sessions_to}} {{label .Name}} {{.Count}}.{{end}}
