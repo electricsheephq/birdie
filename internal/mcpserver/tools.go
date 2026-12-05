@@ -67,8 +67,17 @@ var tools = []schema{
 	},
 	{
 		"name":        "get_thread",
-		"description": "Read the full history of a thread you are part of.",
+		"description": "Read the full history of a thread you are part of. Each message carries a receipt: its state, when and to which session it was delivered, and how.",
 		"inputSchema": obj([]string{"thread_id"}, schema{"thread_id": str("Thread to read.")}),
+	},
+	{
+		"name":        "list_sent",
+		"description": "Your sent messages and how far each got: held, delivered or replied. Look only when a decision depends on it.",
+		"inputSchema": obj(nil, schema{
+			"since_hours": schema{"type": "number", "description": "Look back this many hours. Default 24, max 168."},
+			"open_only":   schema{"type": "boolean", "description": "Set true to show only messages that are still queued or showing."},
+			"limit":       schema{"type": "integer", "description": "Return up to this many messages. Default 20, max 50."},
+		}),
 	},
 	{
 		"name":        "list_agents",
@@ -95,6 +104,9 @@ type toolArgs struct {
 	State          string  `json:"state"`
 	WaitSeconds    float64 `json:"wait_seconds"`
 	TimeoutSeconds float64 `json:"timeout_seconds"`
+	SinceHours     float64 `json:"since_hours"`
+	OpenOnly       bool    `json:"open_only"`
+	Limit          int     `json:"limit"`
 
 	Minutes *float64 `json:"minutes"`
 	Until   *string  `json:"until"`
@@ -164,6 +176,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			s.waitMu.Unlock()
 		}
 		result := map[string]any{"message_id": m.ID, "thread_id": m.ThreadID, "status": m.Status, "note": m.Note, "priority": m.Priority}
+		result["receipt"] = "get_thread shows when it is delivered; don't wait for it."
 		if m.Defaulted {
 			result["defaulted"] = true
 		}
@@ -233,6 +246,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			thread["status"] = status
 		}
 		out = thread
+	case "list_sent":
+		var msgs []bus.Message
+		msgs, err = s.c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
+		out = map[string]any{"messages": toolMessages(msgs)}
 	case "list_agents":
 		var agents []bus.Agent
 		agents, err = s.c.Agents(ctx)

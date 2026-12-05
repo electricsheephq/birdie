@@ -99,6 +99,7 @@ const (
 	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
+	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.lease_until`
 )
 
 type SQLite struct {
@@ -126,6 +127,11 @@ func Open(path string) (*SQLite, error) {
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
 	if err := addColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
+	// Older databases gain from_session in addColumns.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -320,9 +326,48 @@ func (s *SQLite) ThreadAccess(ctx context.Context, threadID, agent string) (bool
 }
 
 func (s *SQLite) Thread(ctx context.Context, threadID, agent string) ([]bus.Message, error) {
-	return collectMessages(s.db.QueryContext(ctx,
-		`SELECT `+msgCols+` FROM messages m WHERE m.thread_id = ? AND (m.sender = ? OR m.recipient = ?) ORDER BY m.seq`,
+	return collectTraced(s.db.QueryContext(ctx,
+		`SELECT `+msgCols+`, `+traceCols+` FROM messages m WHERE m.thread_id = ? AND (m.sender = ? OR m.recipient = ?) ORDER BY m.seq`,
 		threadID, agent, agent))
+}
+
+func (s *SQLite) Sent(ctx context.Context, agent, session string, since time.Time, open bool, limit int) ([]bus.Message, error) {
+	query := `SELECT ` + msgCols + `, ` + traceCols + ` FROM messages m WHERE m.sender = ? AND m.from_session = ? AND m.created_at >= ?`
+	if open {
+		query += ` AND m.status IN ('queued','claimed')`
+	}
+	return collectTraced(s.db.QueryContext(ctx, query+` ORDER BY m.seq DESC LIMIT ?`, agent, session, since.UnixMilli(), limit))
+}
+
+func collectTraced(rows *sql.Rows, err error) ([]bus.Message, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	msgs := []bus.Message{}
+	for rows.Next() {
+		scan := traceScanner{rows: rows}
+		m, err := scanMessage(&scan)
+		if err != nil {
+			return nil, err
+		}
+		m.Trace = &scan.trace
+		msgs = append(msgs, m)
+	}
+	return msgs, rows.Err()
+}
+
+type traceScanner struct {
+	rows  *sql.Rows
+	trace bus.Trace
+}
+
+func (s *traceScanner) Scan(dest ...any) error {
+	var delivered, leaseUntil int64
+	err := s.rows.Scan(append(dest, &delivered, &s.trace.TakenBy, &s.trace.Released, &s.trace.Folded, &leaseUntil)...)
+	s.trace.DeliveredAt = unixMilli(delivered)
+	s.trace.LeaseUntil = unixMilli(leaseUntil)
+	return err
 }
 
 func (s *SQLite) HasNotice(ctx context.Context, threadID, agent, kind string) (bool, error) {

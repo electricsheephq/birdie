@@ -449,7 +449,13 @@ to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
-`list_agents`.
+`list_sent`, `list_agents`.
+
+**Receipts.** `get_thread` shows each message's delivery state and, when available,
+the delivery time, recipient session and delivery method. `list_sent` shows recent
+messages from your session with receipts and short previews. Delivery means the
+message was put in front of the recipient. Approval requires a message from the
+approver. Check a receipt only when a decision depends on it.
 
 The MCP and Hermes send tools ask for a kind: `decision`, `question`,
 `incident`, `result`, `fyi`, `status` or `ack`. A status can also have a
