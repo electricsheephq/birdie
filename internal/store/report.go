@@ -30,6 +30,9 @@ type RecipientReport struct {
 	NotAnswered    int                      `json:"not_answered"`
 	DeliveryWakes  int                      `json:"delivery_wakes"`
 	BackToBack     int                      `json:"back_to_back"`
+	// Self-addressed mail between two different sessions of the recipient (part of ExcludedSelf),
+	// summarized by session in the between_sessions sections.
+	BetweenSessions int `json:"between_sessions,omitempty"`
 }
 
 type ReportCount struct {
@@ -106,8 +109,29 @@ mail AS MATERIALIZED (
   SELECT w.recipient, w.sender, w.bucket, NOT EXISTS (SELECT 1 FROM wake_buckets o
     WHERE o.recipient = w.recipient AND o.bucket = w.bucket AND o.sender <> w.sender) AS alone
   FROM wake_buckets w
+), peers AS MATERIALIZED (
+  SELECT m.recipient, m.from_session, m.to_session,
+         COALESCE(NULLIF(s.name, ''), m.from_session) AS from_name, COALESCE(NULLIF(t.name, ''), m.to_session) AS to_name,
+         CASE m.priority WHEN 0 THEN 'p0' WHEN 1 THEN 'p1' WHEN 3 THEN 'p3' ELSE 'unranked' END AS priority,
+         (m.delivered_at - ((m.delivered_at % 30000 + 30000) % 30000)) / 30000 AS bucket
+  FROM window w JOIN messages m USING (seq)
+  LEFT JOIN sessions s ON s.agent = m.sender AND s.id = m.from_session
+  LEFT JOIN sessions t ON t.agent = m.recipient AND t.id = m.to_session
+  WHERE w.self AND NOT w.system AND m.from_session <> '' AND m.to_session <> '' AND m.from_session <> m.to_session
+), session_mail AS (
+  SELECT DISTINCT m.recipient, m.to_session, m.sender, m.from_session,
+         (m.delivered_at - ((m.delivered_at % 30000 + 30000) % 30000)) / 30000 AS bucket
+  FROM window w JOIN messages m USING (seq)
+  WHERE NOT w.system AND m.to_session <> '' AND m.delivered_at IS NOT NULL
+    AND NOT (w.self AND m.from_session = m.to_session)
+), peer_wakes AS (
+  SELECT p.recipient, p.from_name, NOT EXISTS (SELECT 1 FROM session_mail o
+    WHERE o.recipient = p.recipient AND o.to_session = p.to_session AND o.bucket = p.bucket
+      AND NOT (o.sender = p.recipient AND o.from_session = p.from_session)) AS alone
+  FROM (SELECT DISTINCT recipient, from_session, to_session, from_name, bucket FROM peers WHERE bucket IS NOT NULL) p
 ), stats(recipient, section, name, detail, n, a, b, c, avg, max) AS (
-  SELECT r.recipient, 'header', '', '', 0, coalesce(sum(w.self), 0), coalesce(sum(w.system), 0), 0, NULL, NULL
+  SELECT r.recipient, 'header', '', '', 0, coalesce(sum(w.self), 0), coalesce(sum(w.system), 0),
+    (SELECT count(*) FROM peers p WHERE p.recipient = r.recipient), NULL, NULL
     FROM recipients r LEFT JOIN window w ON w.recipient = r.recipient GROUP BY r.recipient
   UNION ALL SELECT recipient, 'summary', '', '', count(*), sum(replied),
     count(DISTINCT (delivered - ((delivered % 30000 + 30000) % 30000)) / 30000), coalesce(sum(back_to_back), 0), NULL, NULL
@@ -127,6 +151,11 @@ mail AS MATERIALIZED (
     FROM mail GROUP BY recipient, sender, priority
   UNION ALL SELECT recipient, 'sender_wakes', sender, '', count(*), coalesce(sum(alone), 0), 0, 0, NULL, NULL
     FROM sender_wakes GROUP BY recipient, sender
+  UNION ALL SELECT recipient, 'peer_priority', from_name, priority, count(*), 0, 0, 0, NULL, NULL
+    FROM peers GROUP BY recipient, from_name, priority
+  UNION ALL SELECT recipient, 'peer_wakes', from_name, '', count(*), coalesce(sum(alone), 0), 0, 0, NULL, NULL
+    FROM peer_wakes GROUP BY recipient, from_name
+  UNION ALL SELECT recipient, 'peer_to', to_name, '', count(*), 0, 0, 0, NULL, NULL FROM peers GROUP BY recipient, to_name
   UNION ALL SELECT recipient, 'no_action_by_sender', sender, '', count(*) FILTER (WHERE window_closed AND no_action),
     count(*) FILTER (WHERE window_closed), count(*) FILTER (WHERE NOT window_closed), 0, NULL, NULL FROM mail GROUP BY recipient, sender
   UNION ALL SELECT recipient, 'no_action_by_kind', kind, '', count(*) FILTER (WHERE window_closed AND no_action),
@@ -160,7 +189,7 @@ func ReadInboxReport(ctx context.Context, path, recipient string, since, until, 
 	}
 	defer rows.Close()
 	var r RecipientReport
-	var senders map[string]*ReportCount
+	var senders, peers map[string]*ReportCount
 	for rows.Next() {
 		var to, section, name, detail string
 		var n, a, b, c int
@@ -172,29 +201,35 @@ func ReadInboxReport(ctx context.Context, path, recipient string, since, until, 
 		switch section {
 		case "header":
 			if senders != nil {
-				report.Recipients = append(report.Recipients, finishReportRecipient(r, senders))
+				report.Recipients = append(report.Recipients, finishReportRecipient(r, senders, peers))
 			}
-			r = RecipientReport{Recipient: to, ExcludedSelf: a, ExcludedSystem: b, Sections: map[string][]ReportCount{
-				"kind": {}, "no_action_by_sender": {}, "no_action_by_kind": {},
-			}}
-			senders = make(map[string]*ReportCount)
+			r = RecipientReport{Recipient: to, ExcludedSelf: a, ExcludedSystem: b, BetweenSessions: c,
+				Sections: map[string][]ReportCount{"kind": {}, "no_action_by_sender": {}, "no_action_by_kind": {}}}
+			senders, peers = make(map[string]*ReportCount), make(map[string]*ReportCount)
 			continue
 		case "summary":
 			r.Total, r.Answered.Count, r.DeliveryWakes, r.BackToBack = n, a, b, c
 			continue
 		case "priority":
 			count.Share, count.Holding = reportShare(n, r.Total), &ReportHold{a, b, c, avg, maxMinutes}
-		case "sender", "sender_priority", "sender_wakes":
-			if senders[name] == nil {
-				senders[name] = &ReportCount{Name: name}
+		case "sender", "sender_priority", "sender_wakes", "peer_priority", "peer_wakes":
+			group := senders
+			if section == "peer_priority" || section == "peer_wakes" {
+				group = peers
 			}
-			sender := senders[name]
+			if group[name] == nil {
+				group[name] = &ReportCount{Name: name}
+			}
+			sender := group[name]
 			switch section {
 			case "sender":
 				sender.Count += n
 				sender.Sessions = append(sender.Sessions, ReportCount{Name: detail, Count: n})
-			case "sender_priority":
+			case "sender_priority", "peer_priority":
 				sender.Priorities = append(sender.Priorities, ReportCount{Name: detail, Count: n})
+				if section == "peer_priority" {
+					sender.Count += n
+				}
 			default:
 				deliveries, alone := n, a
 				sender.Deliveries, sender.Alone = &deliveries, &alone
@@ -211,24 +246,32 @@ func ReadInboxReport(ctx context.Context, path, recipient string, since, until, 
 		r.Sections[section] = append(r.Sections[section], count)
 	}
 	if senders != nil {
-		report.Recipients = append(report.Recipients, finishReportRecipient(r, senders))
+		report.Recipients = append(report.Recipients, finishReportRecipient(r, senders, peers))
 	}
 	return report, rows.Err()
 }
 
-func finishReportRecipient(r RecipientReport, senders map[string]*ReportCount) RecipientReport {
+func finishReportRecipient(r RecipientReport, senders, peers map[string]*ReportCount) RecipientReport {
 	r.Answered.Name, r.Answered.Share = "replied", reportShare(r.Answered.Count, r.Total)
 	r.NotAnswered = r.Total - r.Answered.Count
-	ranked := make([]ReportCount, 0, len(senders))
-	for _, sender := range senders {
-		sender.Sessions = topReportCounts(sender.Sessions)
-		slices.SortFunc(sender.Priorities, comparePriorities)
-		if sender.Deliveries == nil {
-			sender.Deliveries, sender.Alone = new(int), new(int)
+	rank := func(group map[string]*ReportCount) []ReportCount {
+		ranked := make([]ReportCount, 0, len(group))
+		for _, sender := range group {
+			sender.Sessions = topReportCounts(sender.Sessions)
+			slices.SortFunc(sender.Priorities, comparePriorities)
+			if sender.Deliveries == nil {
+				sender.Deliveries, sender.Alone = new(int), new(int)
+			}
+			ranked = append(ranked, *sender)
 		}
-		ranked = append(ranked, *sender)
+		return topReportCounts(ranked)
 	}
-	r.Sections["senders"] = topReportCounts(ranked)
+	r.Sections["senders"] = rank(senders)
+	if len(peers) > 0 {
+		r.Sections["between_sessions"] = rank(peers)
+		r.Sections["between_sessions_to"] = topReportCounts(r.Sections["peer_to"])
+	}
+	delete(r.Sections, "peer_to")
 	return r
 }
 

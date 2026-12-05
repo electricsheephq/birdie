@@ -372,3 +372,60 @@ func TestReportCountsEachSendersPrioritiesAndSharedDeliveries(t *testing.T) {
 	// others (3) ties with alice and carol on count and ranks after them by name.
 	assertReportJSON(t, senders[2], `{"name":"others","count":3,"priorities":[{"name":"p1","count":2},{"name":"p3","count":1}]}`)
 }
+
+func TestReportSummarizesMailBetweenSessionsOfOneAgent(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bus.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	since := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	for id, name := range map[string]string{"A": "pm", "B": "maint", "C": "other"} {
+		if err := st.UpsertSession(ctx, bus.Session{Agent: "claude", ID: id, Name: name, ActiveAt: since, LastSeen: since}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(id, from, fromSession, toSession, priority string, delivered time.Duration) {
+		t.Helper()
+		m := bus.Message{ID: "msg_" + id, ThreadID: "thr_" + id, From: from, To: "claude", FromSession: fromSession,
+			ToSession: toSession, Priority: priority, Status: bus.StatusQueued, CreatedAt: since, Content: "x"}
+		if err := st.InsertMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		if delivered >= 0 {
+			if err := st.MarkDelivered(ctx, m.ID, since.Add(delivered)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// B is woken once at 0-30 s by A (twice) and C, so neither is alone there.
+	send("ab1", "claude", "A", "B", "p1", 5*time.Second)
+	send("ab2", "claude", "A", "B", "p3", 20*time.Second)
+	send("cb", "claude", "C", "B", "p1", 25*time.Second)
+	// C is woken at 60-90 s by A and by another agent, so A isn't alone there either.
+	send("ac", "claude", "A", "C", "p3", 65*time.Second)
+	send("ec", "eva", "", "C", "p1", 70*time.Second)
+	// A session writing to itself stays plain self-addressed mail; B's message to A is never delivered.
+	send("aa", "claude", "A", "A", "p1", 90*time.Second)
+	send("ba", "claude", "B", "A", "", -1)
+	r, err := store.ReadInboxReport(ctx, path, "claude", since, since.Add(time.Hour), since.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Recipients[0]
+	if got.Total != 1 || got.ExcludedSelf != 6 || got.BetweenSessions != 5 {
+		t.Fatalf("total %d, self %d, between sessions %d", got.Total, got.ExcludedSelf, got.BetweenSessions)
+	}
+	assertReportJSON(t, got.Sections["senders"], `[{"name":"eva","count":1,"sessions":[{"name":"(no session)","count":1}],
+	  "priorities":[{"name":"p1","count":1}],"deliveries":1,"alone":1}]`)
+	assertReportJSON(t, got.Sections["between_sessions"], `[
+	  {"name":"pm","count":3,"priorities":[{"name":"p1","count":1},{"name":"p3","count":2}],"deliveries":2,"alone":0},
+	  {"name":"maint","count":1,"priorities":[{"name":"unranked","count":1}],"deliveries":0,"alone":0},
+	  {"name":"other","count":1,"priorities":[{"name":"p1","count":1}],"deliveries":1,"alone":0}]`)
+	assertReportJSON(t, got.Sections["between_sessions_to"], `[{"name":"maint","count":3},{"name":"other","count":1},{"name":"pm","count":1}]`)
+	if _, ok := got.Sections["peer_to"]; ok {
+		t.Fatal("internal peer_to section leaked into the report")
+	}
+}
