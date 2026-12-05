@@ -464,10 +464,12 @@ a receipt only when a decision depends on it.
 RFC3339 time up to seven days away, and say the time in the message. The recipient
 can object by replying before then, starting `HOLD`, or clear it sooner with
 `ack_message`. At the deadline, read the thread once. A receipt that says
-delivered with no reply means the message arrived at least ten minutes before the
-deadline. That receipt or an acknowledgement counts as consent only for actions
-inside your existing authority. Any reply takes precedence. Birdie sends nothing
-and takes no action when the deadline passes.
+delivered with no reply means Birdie handed the message to the recipient's host
+at least ten minutes before the deadline. The host may still be holding it for
+its user. That receipt or an acknowledgement counts as consent only for actions
+inside your existing authority. A reply or a message from the recipient on
+another thread takes precedence. Webhook delivery does not count as consent.
+Birdie sends nothing and takes no action when the deadline passes.
 
 The MCP and Hermes send tools ask for a kind: `decision`, `question`,
 `incident`, `result`, `fyi`, `status` or `ack`. A status can also have a

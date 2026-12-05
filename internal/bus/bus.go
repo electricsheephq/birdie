@@ -787,10 +787,11 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		switch left := proceed.Sub(now); {
 		case left < MinNotice:
 			m.Note += "; your deadline is under 10 minutes away, so silence can't count: move the deadline"
-		case m.Cost == "waits":
-			m.Note += "; this waits for a session that isn't open, so it may miss your deadline: move the deadline"
 		case !due.IsZero() && due.After(proceed.Add(-MinNotice)):
 			m.Note += fmt.Sprintf("; held until about %s, after your deadline (it must arrive 10 minutes before): send p1 or move the deadline", due.Local().Format("15:04"))
+		}
+		if due.IsZero() && (m.Cost == "held" || m.Cost == "waits") && proceed.Sub(now) < time.Hour {
+			m.Note += "; it may arrive after your deadline: move it or send p1"
 		}
 	}
 	if m.Defaulted {
@@ -1250,7 +1251,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 	switch target.Tier {
 	case TierPush:
 		if target.HoldUntil.After(now) && !PassesHold(m) {
-			return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held", due
+			return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held", target.HoldUntil
 		}
 		b.mu.Lock()
 		position := b.positions[[2]string{to.Name, target.ID}]
@@ -1289,7 +1290,8 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 					due = anchor.Add(position.digest)
 					at := due.Local().Format("15:04")
 					if position.triage {
-						return fmt.Sprintf("held until digest, about %s, or by %s if its owner is mid-conversation", at, anchor.Add(MaxDigest).Local().Format("15:04")), "held", due
+						due = anchor.Add(MaxDigest)
+						return fmt.Sprintf("held until digest, about %s, or by %s if its owner is mid-conversation", at, due.Local().Format("15:04")), "held", due
 					}
 					return fmt.Sprintf("held until digest, about %s", at), "held", due
 				}

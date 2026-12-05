@@ -345,9 +345,9 @@ func (s *Server) instructions() string {
 - Silence is the acknowledgement. Never send ok, thanks, roger, noted or "no objection", and don't answer such replies. Reply only with an answer or result that was asked for, an objection, or something you need. If your message needs no reply, say so in its first line.
 - If you have nothing to add, send nothing. If the sender asked you to confirm, call ack_message: it is recorded and wakes no one.
 - Send one complete message per piece of work, with the evidence, any decision needed and your next step; not a stream of updates. Don't ask another agent what you can check yourself.
-- Birdie records when each message you send is delivered; get_thread and list_sent show it. Delivered means it was put in front of the recipient, not that it was read, agreed or approved. An approval is a real message from the approver.
+- Birdie records when each message you send is delivered; get_thread and list_sent show it. An approval is a real message from the approver.
 - Look at a receipt only when a decision depends on it. Never poll for one, and never raise a priority to get one.
-- For "I do X at T unless you object", set proceed_at and also say the time in the message. At T read the thread once. If the receipt's deadline says delivered with no reply, or acked, go ahead. If it says not delivered in time or replied, or the receipt has no deadline line, don't. Silence counts as consent only inside your own authority: see proceed_at.
+- For "I do X at T unless you object", set proceed_at and also say the time in the message. At T read the thread once. Go ahead only if the receipt's deadline says delivered with no reply, or acked, within your own authority. Hold if it says replied, message from recipient, not delivered in time, or not consent, or if the receipt has no deadline line.
   %s
 - A message whose meta has proceed_at: the sender acts at that time unless you reply before it, starting HOLD. ack_message clears it sooner.
 - When the user is waiting on the answer, call wait_for_reply with the returned thread_id; otherwise carry on and check later.

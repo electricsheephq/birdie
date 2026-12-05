@@ -78,32 +78,39 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 	return r
 }
 
-func deadline(m Message, thread []Message, now time.Time) string {
+func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agent, now time.Time) (string, error) {
 	at := m.ProceedAt()
-	if at.IsZero() {
-		return ""
-	}
 	clock := func(t time.Time) string { return t.Local().Format("15:04") }
 	i := slices.IndexFunc(thread, func(x Message) bool { return x.ID == m.ID })
 	if i >= 0 {
 		for _, x := range thread[i+1:] {
-			own := m.From == m.To && x.FromSession != "" && x.FromSession == m.FromSession
+			own := m.From == m.To && x.FromSession == m.FromSession
 			if !IsSystemSender(x.From) && x.From == m.To && x.To == m.From && !own {
-				return "replied at " + clock(x.CreatedAt)
+				return "replied at " + clock(x.CreatedAt), nil
 			}
 		}
 	}
+	first, err := b.store.FirstMessageBetween(ctx, m.To, m.From, m.FromSession, m.CreatedAt)
+	if err != nil {
+		return "", err
+	}
+	if !first.IsZero() {
+		return "message from recipient at " + clock(first) + ": read it", nil
+	}
+	if to.Delivery == "webhook" && !now.Before(at) {
+		return "passed, delivered to a webhook: not consent", nil
+	}
 	if !m.Trace.AckedAt.IsZero() {
-		return "acked at " + clock(m.Trace.AckedAt)
+		return "acked at " + clock(m.Trace.AckedAt), nil
 	}
 	if now.Before(at) {
-		return "open until " + clock(at)
+		return "open until " + clock(at), nil
 	}
 	delivered := m.Trace.DeliveredAt
 	if (m.Status == StatusDelivered || m.Status == StatusReplied) && !delivered.IsZero() && !delivered.After(at.Add(-MinNotice)) {
-		return "passed, delivered " + clock(delivered) + ", no reply"
+		return "passed, delivered " + clock(delivered) + ", no reply", nil
 	}
-	return "passed, not delivered in time"
+	return "passed, not delivered in time", nil
 }
 
 func (b *Bus) setReceipts(ctx context.Context, msgs []Message, threadRead bool) error {
@@ -141,7 +148,11 @@ func (b *Bus) setReceipts(ctx context.Context, msgs []Message, threadRead bool) 
 					return err
 				}
 			}
-			msgs[i].Receipt.Deadline = deadline(m, thread, now)
+			result, err := b.deadline(ctx, m, thread, to, now)
+			if err != nil {
+				return err
+			}
+			msgs[i].Receipt.Deadline = result
 		}
 	}
 	return nil

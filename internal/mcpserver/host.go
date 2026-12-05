@@ -293,7 +293,8 @@ func (h *claudeHost) Push(ctx context.Context, session string, m bus.Message) er
 }
 
 const claudeFrameSeparator = "\n\n"
-const digestHeader = "Digest: %d updates. Triage them: act only on what needs you; most need no reply.\n"
+const digestHeader = "Digest: %d updates. Triage them: act only on what needs you"
+const digestNoReply = "; most need no reply"
 
 func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []bus.Message) (shown, returned []bus.Message, err error) {
 	text := make([]string, len(msgs))
@@ -349,7 +350,7 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	first := slices.IndexFunc(shown, func(m bus.Message) bool { return m.Digest })
 	size := len(text[0])
 	if first >= 0 {
-		size += len(fmt.Sprintf(digestHeader, digestCount(shown[first:])))
+		size += len(fmt.Sprintf(digestHeader+digestNoReply+".\n", digestCount(shown[first:])))
 	}
 	for i := 1; i < len(text); i++ {
 		size += len(claudeFrameSeparator) + len(text[i])
@@ -360,7 +361,11 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 		}
 	}
 	if first >= 0 && first < len(shown) {
-		text[first] = fmt.Sprintf(digestHeader, digestCount(shown[first:])) + text[first]
+		header := fmt.Sprintf(digestHeader, digestCount(shown[first:]))
+		if !slices.ContainsFunc(shown, func(m bus.Message) bool { return m.Meta["proceed_at"] != "" }) {
+			header += digestNoReply
+		}
+		text[first] = header + ".\n" + text[first]
 	}
 	frame, err := encodeClaudeFrame(text)
 	if err != nil {

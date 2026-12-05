@@ -23,7 +23,7 @@ func obj(required []string, props schema) schema {
 
 func str(desc string) schema { return schema{"type": "string", "description": desc} }
 
-const proceedAtConsent = "Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits."
+const proceedAtConsent = "Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits. Delivered means handed to the recipient's host, which may hold it for its user; it does not mean seen."
 
 var tools = []schema{
 	{

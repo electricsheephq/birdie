@@ -333,6 +333,20 @@ func (s *SQLite) Thread(ctx context.Context, threadID, agent string) ([]bus.Mess
 		threadID, agent, agent))
 }
 
+func (s *SQLite) FirstMessageBetween(ctx context.Context, from, to, originalSenderSession string, after time.Time) (time.Time, error) {
+	if bus.IsSystemSender(from) {
+		return time.Time{}, nil
+	}
+	var first sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(created_at) FROM messages INDEXED BY messages_sent
+		WHERE sender = ? AND recipient = ? AND created_at > ?
+		AND (sender != recipient OR from_session != ?)`, from, to, after.UnixMilli(), originalSenderSession).Scan(&first)
+	if err != nil || !first.Valid {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(first.Int64).UTC(), nil
+}
+
 func (s *SQLite) Sent(ctx context.Context, agent, session string, since time.Time, open bool, limit int) ([]bus.Message, error) {
 	query := `SELECT ` + msgCols + `, ` + traceCols + ` FROM messages m WHERE m.sender = ? AND m.from_session = ? AND m.created_at >= ?`
 	if open {

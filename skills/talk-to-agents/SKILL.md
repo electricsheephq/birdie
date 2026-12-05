@@ -33,14 +33,16 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    Send one complete message per piece of work (the evidence, any decision
    needed, your next step), not a stream of updates. If it needs no reply, say
    so in its first line. Don't ask another agent what you can check yourself.
-   - Birdie records when each message you send is delivered; get_thread and list_sent show it. Delivered means it was put in front of the recipient, not that it was read, agreed or approved. An approval is a real message from the approver.
+   - Birdie records when each message you send is delivered. Use get_thread or list_sent to see the receipt. An approval is a real message from the approver.
    - Look at a receipt only when a decision depends on it. Never poll for one, and never raise a priority to get one.
    - To say "I do X at T unless you object", set `proceed_at` to a local `HH:MM`
      or an RFC3339 time and say the time in the message. At T read the thread
      once. Go ahead only if the receipt says delivered with no reply or acked,
-     subject to the limits below. A reply, late delivery or a missing deadline
+     subject to the limits below. A reply, a message from the recipient on
+     another thread, late delivery, webhook delivery, or a missing deadline
      means you should hold.
      Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits.
+     Delivered means handed to the recipient's host, which may hold it for its user; it does not mean seen.
    To reach another session, use `send_message` rather than your host's own
    session messaging, so birdie can hold and batch it.
    Set `kind` to what the message is: `decision` (you need the recipient to
