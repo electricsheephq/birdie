@@ -60,7 +60,7 @@ func (w *Webhook) Deliver(ctx context.Context, to bus.Agent, m bus.Message) erro
 		"birdie":    envelope,
 		"agent_bus": envelope, // routines pasted before the rename read this
 	}
-	for _, key := range []string{"kind", "state"} {
+	for _, key := range []string{"kind", "state", "proceed_at"} {
 		if value := m.Meta[key]; value != "" {
 			payload[key] = value
 		}

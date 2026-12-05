@@ -414,3 +414,450 @@ func TestAThreadReadDescribesOtherReceiptStates(t *testing.T) {
 		})
 	}
 }
+
+func newDeadlineInbox(t *testing.T) priorityInbox {
+	t.Helper()
+	p := newPriorityInbox(t)
+	*p.now = time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	p.report(t, *p.now)
+	return p
+}
+
+func TestProceedAtIsStoredByTheBusOnly(t *testing.T) {
+	p := newDeadlineInbox(t)
+	now := *p.now
+	local := now.Add(17 * time.Hour)
+	offset := now.Add(time.Hour).In(time.FixedZone("input", 3*60*60))
+	for _, tc := range []struct {
+		input string
+		want  time.Time
+	}{
+		{local.Local().Format("15:04"), local},
+		{offset.Format(time.RFC3339), offset},
+		{now.Add(bus.MaxProceed).Format(time.RFC3339), now.Add(bus.MaxProceed)},
+		{"", time.Time{}},
+	} {
+		in := bus.SendInput{To: "bob/desk", Content: "update", ProceedAt: tc.input,
+			Meta: map[string]string{"proceed_at": now.Add(-time.Hour).Format(time.RFC3339)}}
+		m := holdSend(t, p.Bus, "alice", in)
+		thread, err := p.Thread(t.Context(), m.ThreadID, m.From)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if !tc.want.IsZero() {
+			want = tc.want.UTC().Format(time.RFC3339)
+		}
+		if got := thread[0].Meta["proceed_at"]; got != want || m.Meta["proceed_at"] != want {
+			t.Errorf("proceed_at %q stored as %q and returned as %q, want %q", tc.input, got, m.Meta["proceed_at"], want)
+		}
+	}
+	for _, input := range []string{
+		now.Add(-time.Minute).Format(time.RFC3339),
+		now.Add(bus.MaxProceed + time.Second).Format(time.RFC3339),
+		"garbage",
+	} {
+		_, err := p.Send(t.Context(), "alice", bus.SendInput{To: "bob/desk", Content: "update", ProceedAt: input})
+		if !errors.Is(err, bus.ErrInvalid) || !strings.Contains(err.Error(), "proceed_at must be a local HH:MM or an RFC3339 time, in the future and at most 7 days away") {
+			t.Errorf("proceed_at %q: got %v, want invalid deadline", input, err)
+		}
+	}
+}
+
+func TestADeadlineMessageMustFitInADigest(t *testing.T) {
+	p := newDeadlineInbox(t)
+	in := bus.SendInput{To: "bob/desk", Priority: "p3", ProceedAt: p.now.Add(time.Hour).Format(time.RFC3339),
+		Content: strings.Repeat("x", bus.MaxDigestBytes)}
+	holdSend(t, p.Bus, "alice", in)
+	in.Content += "x"
+	_, err := p.Send(t.Context(), "alice", in)
+	if !errors.Is(err, bus.ErrInvalid) || !strings.Contains(err.Error(), "a message with proceed_at must be under 64 KB") {
+		t.Fatalf("oversized deadline message: got %v, want invalid content size", err)
+	}
+}
+
+func TestADeadlineNeverChangesDelivery(t *testing.T) {
+	p := newDeadlineInbox(t)
+	p.claim(t, bus.Turn)
+	m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p3",
+		ProceedAt: p.now.Add(2 * time.Hour).Format(time.RFC3339)})
+	if m.Priority != "p3" || m.Cost != "held" {
+		t.Fatalf("send result: priority %q, cost %q, want held p3", m.Priority, m.Cost)
+	}
+	p.claim(t, bus.Turn)
+	*p.now = p.now.Add(bus.DigestEvery)
+	p.report(t, *p.now)
+	p.claim(t, bus.Turn, m.ID)
+}
+
+func TestTheSendNoteWarnsWhenADigestLandsAfterTheDeadline(t *testing.T) {
+	const short = "your deadline is under 10 minutes away, so silence can't count: move the deadline"
+	const late = "it must arrive 10 minutes before"
+	for _, tc := range []struct {
+		name string
+		left time.Duration
+		warn string
+	}{
+		{"digest inside the notice window", bus.DigestEvery + 5*time.Minute, late},
+		{"digest at the notice boundary", bus.DigestEvery + bus.MinNotice, ""},
+		{"deadline two hours out", 2 * time.Hour, ""},
+		{"under ten minutes", 5 * time.Minute, short},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			p.claim(t, bus.Turn)
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p3",
+				ProceedAt: p.now.Add(tc.left).Format(time.RFC3339)})
+			due := p.now.Add(bus.DigestEvery).Local().Format("15:04")
+			if !strings.HasPrefix(m.Note, "held until digest, about "+due) {
+				t.Fatalf("send note = %q, want digest due at %s", m.Note, due)
+			}
+			if strings.Contains(m.Note, short) != (tc.warn == short) || strings.Contains(m.Note, late) != (tc.warn == late) {
+				t.Fatalf("send note = %q, want warning %q", m.Note, tc.warn)
+			}
+			if tc.warn == late && !strings.Contains(m.Note, "held until about "+due+", after your deadline") {
+				t.Fatalf("send note = %q, want warning with estimated delivery time", m.Note)
+			}
+			if tc.warn == late && !strings.Contains(m.Note, "send p1 or move the deadline") {
+				t.Fatalf("send note = %q, want digest advice", m.Note)
+			}
+		})
+	}
+}
+
+func TestTheDeadlineWarningUsesTheInboxHoldEnd(t *testing.T) {
+	p := newDeadlineInbox(t)
+	until := p.now.Add(50 * time.Minute)
+	setHold(t, p.Bus, until)
+	m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Priority: "p3", Content: "update",
+		ProceedAt: p.now.Add(40 * time.Minute).Format(time.RFC3339)})
+	want := "; held until about " + until.Local().Format("15:04") + ", after your deadline (it must arrive 10 minutes before): move the deadline"
+	if !strings.Contains(m.Note, want) || strings.Contains(m.Note, "send p1") {
+		t.Fatalf("send note = %q, want %q", m.Note, want)
+	}
+}
+
+func TestTheDeadlineWarningUsesTheMidConversationDigestBound(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	holdClaim(t, b, bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: bus.Turn, Triage: true})
+	m := holdSend(t, b, "alice", bus.SendInput{To: "bob/desk", Priority: "p3", Content: "update",
+		ProceedAt: now.Add(40 * time.Minute).Format(time.RFC3339)})
+	// Red check: use the usual digest estimate as due during triage.
+	if want := "; held until about " + now.Add(bus.MaxDigest).Local().Format("15:04") + ", after your deadline"; !strings.Contains(m.Note, want) {
+		t.Fatalf("send note = %q, want %q", m.Note, want)
+	}
+}
+
+func TestADeadlineUnderAnHourWarnsWhenHeldWithNoKnownDeliveryTime(t *testing.T) {
+	const warning = "; it may arrive after your deadline: move it or send p1"
+	p := newDeadlineInbox(t)
+	p.claim(t, bus.Midturn)
+	for _, left := range []time.Duration{5 * time.Minute, 59 * time.Minute, time.Hour} {
+		m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Priority: "p1", Content: "update",
+			ProceedAt: p.now.Add(left).Format(time.RFC3339)})
+		if m.Cost != "held" || strings.Contains(m.Note, warning) != (left < time.Hour) {
+			t.Fatalf("send with %v left: cost = %q, note = %q", left, m.Cost, m.Note)
+		}
+	}
+}
+
+func TestWaitingForASessionWarnsEvenWhenTheDeadlineIsTwoHoursAway(t *testing.T) {
+	const warning = "; it waits for the recipient to open a session, which may be after your deadline: move the deadline"
+	p := newDeadlineInbox(t)
+	for _, left := range []time.Duration{5 * time.Minute, 2 * time.Hour} {
+		m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "carol", Priority: "p1", Content: "update",
+			ProceedAt: p.now.Add(left).Format(time.RFC3339)})
+		if m.Cost != "waits" || !strings.Contains(m.Note, warning) || strings.Contains(m.Note, "send p1") {
+			t.Fatalf("send with %v left: cost = %q, note = %q, want %q", left, m.Cost, m.Note, warning)
+		}
+	}
+}
+
+func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
+	clock := func(t time.Time) string { return t.Local().Format("15:04") }
+	for _, tc := range []struct {
+		name                    string
+		notice, replyAt, readAt time.Duration
+		ack                     bool
+		want                    func(time.Time) string
+	}{
+		{name: "open", readAt: -30 * time.Minute, want: func(at time.Time) string { return "open until " + clock(at) }},
+		{name: "queued at the deadline", want: func(time.Time) string { return "passed, not delivered in time" }},
+		{name: "delivered five minutes early", notice: 5 * time.Minute, want: func(time.Time) string { return "passed, not delivered in time" }},
+		{name: "delivered fifteen minutes early", notice: 15 * time.Minute, want: func(at time.Time) string {
+			return "passed, delivered " + clock(at.Add(-15*time.Minute)) + ", no reply"
+		}},
+		// Red check: use Before instead of !After at the notice boundary.
+		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, want: func(at time.Time) string {
+			return "passed, delivered " + clock(at.Add(-bus.MinNotice)) + ", no reply"
+		}},
+		{name: "delivered one second inside the notice window", notice: bus.MinNotice - time.Second, want: func(time.Time) string {
+			return "passed, not delivered in time"
+		}},
+		{name: "reply before the deadline", notice: 15 * time.Minute, replyAt: -5 * time.Minute, readAt: -time.Minute, want: func(at time.Time) string {
+			return "replied at " + clock(at.Add(-5*time.Minute))
+		}},
+		{name: "reply after the deadline and after an ack", notice: 15 * time.Minute, replyAt: 5 * time.Minute, readAt: 10 * time.Minute,
+			ack: true, want: func(at time.Time) string { return "replied at " + clock(at.Add(5*time.Minute)) }},
+		{name: "ack before the deadline", notice: 15 * time.Minute, ack: true, readAt: -time.Minute, want: func(at time.Time) string {
+			return "acked at " + clock(at.Add(-14*time.Minute))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			at := p.now.Add(time.Hour)
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p1",
+				ProceedAt: at.Format(time.RFC3339)})
+			if tc.notice > 0 {
+				*p.now = at.Add(-tc.notice)
+				p.report(t, *p.now)
+				p.ack(t, p.claim(t, "", m.ID))
+			}
+			if tc.ack {
+				*p.now = p.now.Add(time.Minute)
+				if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.replyAt != 0 {
+				*p.now = at.Add(tc.replyAt)
+				holdSend(t, p.Bus, "bob", bus.SendInput{To: "alice", FromSession: "desk", ThreadID: m.ThreadID, Content: "HOLD"})
+			}
+			*p.now = at.Add(tc.readAt)
+			if got, want := threadReceipt(t, p.Bus, m).Deadline, tc.want(at); got != want {
+				t.Fatalf("deadline = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestAMessageOnAnotherThreadOverridesOpenAckedAndPassed(t *testing.T) {
+	for _, state := range []string{"open", "acked", "passed"} {
+		t.Run(state, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			at := p.now.Add(time.Hour)
+			holdSend(t, p.Bus, "bob", bus.SendInput{To: "alice", FromSession: "desk", Content: "same timestamp"})
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+			*p.now = at.Add(-20 * time.Minute)
+			p.report(t, *p.now)
+			p.ack(t, p.claim(t, "", m.ID))
+			if state == "acked" {
+				if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			*p.now = at.Add(-5 * time.Minute)
+			reply := holdSend(t, p.Bus, "bob", bus.SendInput{To: "alice", FromSession: "desk", Content: "HOLD"})
+			if reply.ThreadID == m.ThreadID {
+				t.Fatal("expected a new thread")
+			}
+			if state == "passed" {
+				*p.now = at
+			}
+			// The message sent before the deadline message at the same timestamp can't count.
+			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + ": read it"
+			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+				t.Fatalf("thread deadline = %q, want %q", got, want)
+			}
+			sent, err := p.Sent(t.Context(), "alice", "", m.CreatedAt, false, 1)
+			if err != nil || len(sent) != 1 || sent[0].Receipt == nil || sent[0].Receipt.Deadline != want {
+				t.Fatalf("sent rows = %+v, %v, want deadline %q", sent, err, want)
+			}
+		})
+	}
+}
+
+func TestALaterMessageCountsEvenWhenItsTimestampIsNotLater(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step time.Duration
+	}{
+		{"same millisecond", 0},
+		{"clock moved back", -time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update",
+				ProceedAt: p.now.Add(time.Hour).Format(time.RFC3339)})
+			*p.now = p.now.Add(tc.step)
+			reply := holdSend(t, p.Bus, "bob", bus.SendInput{To: "alice", FromSession: "desk", Content: "HOLD"})
+			if reply.ThreadID == m.ThreadID {
+				t.Fatal("expected a new thread")
+			}
+			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + ": read it"
+			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+				t.Fatalf("deadline = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, fromSession string
+		sameThread        bool
+	}{
+		{"own session on a new thread", "sender", false},      // Red: drop the store's session exclusion.
+		{"sibling session on a new thread", "other", false},   // Red: exclude all same-agent mail in the store.
+		{"sibling session on the same thread", "other", true}, // Red: exclude all same-agent replies in the thread.
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			report(t, p.Bus, "bob", "sender", "sender", bus.TierPush, *p.now)
+			report(t, p.Bus, "bob", "other", "other", bus.TierPush, *p.now)
+			at := p.now.Add(time.Hour)
+			m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "sender", Content: "update",
+				ProceedAt: at.Format(time.RFC3339)})
+			*p.now = p.now.Add(time.Minute)
+			in := bus.SendInput{To: "bob/desk", FromSession: tc.fromSession, Content: "HOLD"}
+			if tc.fromSession == "other" {
+				in.To = "bob/sender"
+			}
+			if tc.sameThread {
+				in.ThreadID = m.ThreadID
+			}
+			reply := holdSend(t, p.Bus, "bob", in)
+			clock := reply.CreatedAt.Local().Format("15:04")
+			want := "open until " + at.Local().Format("15:04")
+			if tc.sameThread {
+				want = "replied at " + clock
+			} else if tc.fromSession == "other" {
+				want = "message from recipient at " + clock + ": read it"
+			}
+			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+				t.Fatalf("deadline = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestSessionlessSameAgentMailCountsAsAReply(t *testing.T) {
+	for _, path := range []string{"same thread", "new thread"} {
+		t.Run(path, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", Content: "update",
+				ProceedAt: p.now.Add(time.Hour).Format(time.RFC3339)})
+			*p.now = p.now.Add(time.Minute)
+			in := bus.SendInput{To: "bob/desk", Content: "HOLD"}
+			if path == "same thread" {
+				in.ThreadID = m.ThreadID
+			}
+			reply := holdSend(t, p.Bus, "bob", in)
+			if m.FromSession != "" || reply.FromSession != "" || (reply.ThreadID == m.ThreadID) != (path == "same thread") {
+				t.Fatal("expected a sessionless send and reply on the requested thread")
+			}
+			clock := reply.CreatedAt.Local().Format("15:04")
+			want := "message from recipient at " + clock + ": read it"
+			if path == "same thread" {
+				want = "replied at " + clock
+			}
+			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+				t.Fatalf("deadline = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestAnUnknownRecipientCannotSupplyDeadlineConsent(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	b, st := holdInbox(t, func() time.Time { return now })
+	at := now.Add(time.Hour)
+	m := holdSend(t, b, "alice", bus.SendInput{To: "bob", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+	if err := st.MarkDelivered(t.Context(), m.ID, at.Add(-bus.MinNotice)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteAgent(t.Context(), "bob"); err != nil {
+		t.Fatal(err)
+	}
+	now = at
+	if got, want := threadReceipt(t, b, m).Deadline, "passed, recipient unknown: not consent"; got != want {
+		t.Fatalf("deadline = %q, want %q", got, want)
+	}
+}
+
+func TestAWebhookDeliveryCannotSupplyDeadlineConsent(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	b, st := holdInbox(t, func() time.Time { return now })
+	if err := st.SetAgentDelivery(t.Context(), "bob", "webhook"); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(time.Hour)
+	m := holdSend(t, b, "alice", bus.SendInput{To: "bob", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+	if err := st.MarkDelivered(t.Context(), m.ID, at.Add(-bus.MinNotice)); err != nil {
+		t.Fatal(err)
+	}
+	now = at
+	// Red check: omit the webhook result.
+	if got, want := threadReceipt(t, b, m).Deadline, "passed, delivered to a webhook: not consent"; got != want {
+		t.Fatalf("deadline = %q, want %q", got, want)
+	}
+}
+
+func TestTheSendersOwnFollowUpIsNotAReply(t *testing.T) {
+	p := newDeadlineInbox(t)
+	report(t, p.Bus, "bob", "sender", "sender", bus.TierPush, *p.now)
+	at := p.now.Add(time.Hour)
+	m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "sender", Content: "update",
+		ProceedAt: at.Format(time.RFC3339)})
+	*p.now = p.now.Add(time.Minute)
+	holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "sender", ThreadID: m.ThreadID, Content: "more detail"})
+	if got, want := threadReceipt(t, p.Bus, m).Deadline, "open until "+at.Local().Format("15:04"); got != want {
+		t.Fatalf("deadline = %q, want %q", got, want)
+	}
+}
+
+func TestAnotherSessionOfTheRecipientCountsAsAReply(t *testing.T) {
+	p := newDeadlineInbox(t)
+	report(t, p.Bus, "bob", "other", "other", bus.TierPush, *p.now)
+	m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update",
+		ProceedAt: p.now.Add(time.Hour).Format(time.RFC3339)})
+	*p.now = p.now.Add(time.Minute)
+	reply := holdSend(t, p.Bus, "bob", bus.SendInput{FromSession: "other", InReplyTo: m.ID, Content: "HOLD"})
+	if got, want := threadReceipt(t, p.Bus, m).Deadline, "replied at "+reply.CreatedAt.Local().Format("15:04"); got != want {
+		t.Fatalf("deadline = %q, want %q", got, want)
+	}
+}
+
+func TestNothingHappensAtTheDeadline(t *testing.T) {
+	p := newDeadlineInbox(t)
+	at := p.now.Add(time.Hour)
+	m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update",
+		ProceedAt: at.Format(time.RFC3339)})
+	wake, stop := p.WatchWakeups("alice")
+	defer stop()
+	*p.now = at.Add(time.Minute)
+	if got := threadReceipt(t, p.Bus, m).Deadline; got != "passed, not delivered in time" {
+		t.Fatalf("deadline = %q", got)
+	}
+	thread, err := p.Thread(t.Context(), m.ThreadID, "alice")
+	if err != nil || len(thread) != 1 || thread[0].Status != bus.StatusQueued || thread[0].Receipt != nil {
+		t.Fatalf("plain thread read = %+v, %v, want the original queued message without receipts", thread, err)
+	}
+	inbox, err := p.Receive(t.Context(), "alice", "", 0)
+	if err != nil || len(inbox) != 0 {
+		t.Fatalf("sender's inbox = %+v, %v, want empty", inbox, err)
+	}
+	select {
+	case <-wake:
+		t.Fatal("deadline woke the sender")
+	default:
+	}
+}
+
+func TestListSentShowsTheSameDeadlineResult(t *testing.T) {
+	p := newDeadlineInbox(t)
+	at := p.now.Add(time.Hour)
+	m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+	*p.now = p.now.Add(time.Minute)
+	reply := holdSend(t, p.Bus, "bob", bus.SendInput{FromSession: "desk", InReplyTo: m.ID, Content: "HOLD"})
+	want := threadReceipt(t, p.Bus, m)
+	if want.Deadline != "replied at "+reply.CreatedAt.Local().Format("15:04") {
+		t.Fatalf("thread deadline = %q, want the recipient's reply", want.Deadline)
+	}
+	sent, err := p.Sent(t.Context(), "alice", "", p.now.Add(-time.Hour), false, 1)
+	if err != nil || len(sent) != 1 || sent[0].Receipt == nil || *sent[0].Receipt != want ||
+		sent[0].Meta["proceed_at"] != at.UTC().Format(time.RFC3339) {
+		t.Fatalf("sent rows = %+v, %v, want deadline and receipt %+v", sent, err, want)
+	}
+}

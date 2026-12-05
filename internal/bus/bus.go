@@ -621,6 +621,21 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if strings.TrimSpace(in.Content) == "" {
 		return Message{}, fmt.Errorf("%w: content is required", ErrInvalid)
 	}
+	var now, proceed time.Time
+	if in.ProceedAt != "" {
+		now = b.now()
+		var err error
+		proceed, err = time.Parse(time.RFC3339, in.ProceedAt)
+		if err != nil {
+			proceed, err = nextClock(in.ProceedAt, now, 24*time.Hour)
+		}
+		if err != nil || !proceed.After(now) || proceed.After(now.Add(MaxProceed)) {
+			return Message{}, fmt.Errorf("%w: proceed_at must be a local HH:MM or an RFC3339 time, in the future and at most 7 days away", ErrInvalid)
+		}
+		if len(in.Content) > MaxDigestBytes {
+			return Message{}, fmt.Errorf("%w: a message with proceed_at must be under 64 KB", ErrInvalid)
+		}
+	}
 
 	thread := in.ThreadID
 	joins := in.InReplyTo != "" // it answers, or follows up in, a conversation that exists
@@ -757,10 +772,34 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	}
 	unranked := to.UnrankedAs(targetName)
 	kindNote := b.recordKind(ctx, &m, in, parent.From == m.To || joins)
+	if !proceed.IsZero() {
+		if m.Meta == nil {
+			m.Meta = make(map[string]string)
+		}
+		m.Meta["proceed_at"] = proceed.UTC().Format(time.RFC3339)
+	}
 	if err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName)); err != nil {
 		return Message{}, err
 	}
-	m.Note, m.Cost = b.deliveryNote(ctx, to, m, b.sessionLabel)
+	var due time.Time
+	m.Note, m.Cost, due = b.deliveryNote(ctx, to, m, b.sessionLabel)
+	if !proceed.IsZero() {
+		switch left := proceed.Sub(now); {
+		case left < MinNotice:
+			m.Note += "; your deadline is under 10 minutes away, so silence can't count: move the deadline"
+		case !due.IsZero() && due.After(proceed.Add(-MinNotice)):
+			advice := "send p1 or move the deadline"
+			if strings.Contains(m.Note, inboxHoldNote) {
+				advice = "move the deadline"
+			}
+			m.Note += fmt.Sprintf("; held until about %s, after your deadline (it must arrive 10 minutes before): %s", due.Local().Format("15:04"), advice)
+		}
+		if m.Cost == "waits" {
+			m.Note += "; it waits for the recipient to open a session, which may be after your deadline: move the deadline"
+		} else if due.IsZero() && m.Cost == "held" && proceed.Sub(now) < time.Hour {
+			m.Note += "; it may arrive after your deadline: move it or send p1"
+		}
+	}
 	if m.Defaulted {
 		setting := unranked + " by the recipient's setting for unranked mail"
 		if m.Priority != unranked {
@@ -1175,20 +1214,22 @@ func (b *Bus) running(ctx context.Context, agent, id string) bool {
 	return false
 }
 
+const inboxHoldNote = " holds its inbox until "
+
 // deliveryNote tells the sender when the recipient will see m and what it costs.
-func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSession func(context.Context, Agent, string) string) (note, cost string) {
+func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSession func(context.Context, Agent, string) string) (note, cost string, due time.Time) {
 	switch to.Delivery {
 	case DeliveryPull:
 	case "webhook":
-		return fmt.Sprintf("queued: being sent to %s's webhook; it answers in its own time", to.DisplayName()), ""
+		return fmt.Sprintf("queued: being sent to %s's webhook; it answers in its own time", to.DisplayName()), "", due
 	case "acp":
-		return fmt.Sprintf("queued: birdie will start %s for this and post its answer on this thread", to.DisplayName()), ""
+		return fmt.Sprintf("queued: birdie will start %s for this and post its answer on this thread", to.DisplayName()), "", due
 	default:
-		return "queued", ""
+		return "queued", "", due
 	}
 	live, err := b.Sessions(ctx, to)
 	if err != nil {
-		return "queued", ""
+		return "queued", "", due
 	}
 	var target *Session
 	for i := range live {
@@ -1199,9 +1240,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 	if target == nil {
 		if m.ToSession != "" {
 			return fmt.Sprintf("queued: %s is no longer open, so this waits for that session to come back, for up to %s; other sessions don't get it unless one waits on this thread. To reach a %s session that is open now, send a new message to its address (list_agents shows them)",
-				labelSession(ctx, to, m.ToSession), days(b.holdFor()), to.DisplayName()), "waits"
+				labelSession(ctx, to, m.ToSession), days(b.holdFor()), to.DisplayName()), "waits", due
 		}
-		return fmt.Sprintf("queued: %s has no open session; it gets this when it next checks or starts", to.DisplayName()), "waits"
+		return fmt.Sprintf("queued: %s has no open session; it gets this when it next checks or starts", to.DisplayName()), "waits", due
 	}
 	name := to.DisplayName()
 	if target.Name != "" {
@@ -1218,7 +1259,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 	switch target.Tier {
 	case TierPush:
 		if target.HoldUntil.After(now) && !PassesHold(m) {
-			return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held"
+			return fmt.Sprintf("held: %s"+inboxHoldNote+"%s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held", target.HoldUntil
 		}
 		b.mu.Lock()
 		position := b.positions[[2]string{to.Name, target.ID}]
@@ -1232,51 +1273,54 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
 			open, err := b.store.InboxAllowsHeld(ctx, f, now)
 			if err != nil {
-				return "queued", ""
+				return "queued", "", due
 			}
 			if open {
 				if at == Boundary && target.ActiveAt.UnixMilli() <= now.Add(-CacheIdle).UnixMilli() {
-					return "goes now; it has been idle over 50 minutes, so this starts its next turn", "wakes_cold"
+					return "goes now; it has been idle over 50 minutes, so this starts its next turn", "wakes_cold", due
 				}
 				if target.cacheWarm(now) {
 					cost = "warm"
 				} else if at != Midturn {
 					cost = "wakes_cold"
 				}
-				return "goes now; it can go with the next batch", cost
+				return "goes now; it can go with the next batch", cost, due
 			}
 		}
 		if at == Turn {
 			switch m.Priority {
 			case "p0":
-				return "goes now; it starts its next turn", cost
+				return "goes now; it starts its next turn", cost, due
 			case "p1":
-				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost
+				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost, due
 			case "p3":
 				if target.ActiveAt.UnixMilli() >= now.Add(-(CacheIdle - position.digest)).UnixMilli() {
-					at := anchor.Add(position.digest).Local().Format("15:04")
+					due = anchor.Add(position.digest)
+					at := due.Local().Format("15:04")
 					if position.triage {
-						return fmt.Sprintf("held until digest, about %s, or by %s if its owner is mid-conversation", at, anchor.Add(MaxDigest).Local().Format("15:04")), "held"
+						due = anchor.Add(MaxDigest)
+						return fmt.Sprintf("held until digest, about %s, or by %s if its owner is mid-conversation", at, due.Local().Format("15:04")), "held", due
 					}
-					return fmt.Sprintf("held until digest, about %s", at), "held"
+					return fmt.Sprintf("held until digest, about %s", at), "held", due
 				}
-				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise with its next turn (at most 12 hours)", position.digest.Minutes()), "held"
+				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise with its next turn (at most 12 hours)", position.digest.Minutes()), "held", due
 			}
 		} else if at != "" {
 			switch {
 			case m.Priority == "p0":
-				return "p0: offered after a short batching window; its host may hold peer messages for its user first", cost
+				return "p0: offered after a short batching window; its host may hold peer messages for its user first", cost, due
 			case m.Priority == "p1" && at == Midturn:
-				return "held: sees this when its turn ends, or during a long turn after about 40 minutes", "held"
+				return "held: sees this when its turn ends, or during a long turn after about 40 minutes", "held", due
 			case m.Priority == "p3":
-				return fmt.Sprintf("held until digest, about %s (by %s in a long turn)", anchor.Add(DigestEvery).Local().Format("15:04"), anchor.Add(Valve).Local().Format("15:04")), "held"
+				due = anchor.Add(DigestEvery)
+				return fmt.Sprintf("held until digest, about %s (by %s in a long turn)", due.Local().Format("15:04"), anchor.Add(Valve).Local().Format("15:04")), "held", due
 			}
 		}
-		return fmt.Sprintf("queued: %s gets this right away", name), cost
+		return fmt.Sprintf("queued: %s gets this right away", name), cost, due
 	case TierTurn:
-		return fmt.Sprintf("queued: %s sees this at its next tool call or end of turn; if it's idle, it waits for its user", name), cost
+		return fmt.Sprintf("queued: %s sees this at its next tool call or end of turn; if it's idle, it waits for its user", name), cost, due
 	}
-	return fmt.Sprintf("queued: %s only sees this when it checks its inbox", name), cost
+	return fmt.Sprintf("queued: %s only sees this when it checks its inbox", name), cost, due
 }
 
 // sessionLabel names one of to's sessions as people see it: by its name if

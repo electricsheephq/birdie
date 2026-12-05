@@ -23,6 +23,8 @@ func obj(required []string, props schema) schema {
 
 func str(desc string) schema { return schema{"type": "string", "description": desc} }
 
+const proceedAtConsent = "Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits. Delivered means handed to the recipient's host, which may hold it for its user; it does not mean seen."
+
 var tools = []schema{
 	{
 		"name": "send_message",
@@ -33,6 +35,7 @@ var tools = []schema{
 			"content":     str("The message. For requests, make it self-contained: the recipient has none of your context."),
 			"in_reply_to": str("message_id being answered; the reply joins that thread."),
 			"thread_id":   str("Continue an existing thread without replying to a specific message."),
+			"proceed_at":  str("Optional: a local HH:MM or an RFC3339 time. You will act then unless the recipient objects; say the time in the message too. " + proceedAtConsent),
 			"context":     str("Optional supporting files, links or notes."),
 			"wanted":      str("Optional description of the result you want back."),
 			"kind": schema{"type": "string", "enum": []string{"decision", "question", "incident", "result", "fyi", "status", "ack"},
@@ -107,6 +110,7 @@ type toolArgs struct {
 	Content        string  `json:"content"`
 	InReplyTo      string  `json:"in_reply_to"`
 	ThreadID       string  `json:"thread_id"`
+	ProceedAt      string  `json:"proceed_at"`
 	Context        string  `json:"context"`
 	Wanted         string  `json:"wanted"`
 	Priority       string  `json:"priority"`
@@ -178,7 +182,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		var m bus.Message
 		m, err = s.c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
-			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true})
+			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
 			// A later wait_for_reply is for the answer to this, not what came before.
 			s.waitMu.Lock()
@@ -192,6 +196,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if m.Cost != "" {
 			result["cost"] = m.Cost
+		}
+		if proceed := m.Meta["proceed_at"]; proceed != "" {
+			result["proceed_at"] = proceed
 		}
 		out = result
 	case "ack_message":

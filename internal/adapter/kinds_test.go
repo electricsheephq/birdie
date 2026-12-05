@@ -7,9 +7,62 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/mcpserver"
 )
+
+func TestRecipientsSeeTheDeadlineLine(t *testing.T) {
+	created := time.Date(2030, 7, 10, 23, 50, 0, 0, time.Local)
+	at := time.Date(2030, 7, 11, 0, 25, 0, 0, time.Local)
+	proceed := at.UTC().Format(time.RFC3339)
+	m := bus.Message{ID: "msg_1", ThreadID: "thr_1", From: "sender", To: "recipient", Content: "update",
+		Priority: "p3", Digest: true, CreatedAt: created, Meta: map[string]string{"kind": "fyi", "proceed_at": proceed}}
+	line := "The sender proceeds at " + at.Local().Format("Jan 2 15:04") +
+		" unless you object. To object, reply before then, starting HOLD. To clear it sooner, call ack_message."
+	t.Run("MessageText", func(t *testing.T) {
+		got := mcpserver.MessageText(m)
+		if !strings.Contains(got, line) || strings.Contains(got, "For information:") {
+			t.Fatalf("message text = %q, want deadline instead of information framing", got)
+		}
+	})
+	t.Run("PushText pointer", func(t *testing.T) {
+		pointer := m
+		pointer.Meta = map[string]string{"kind": "fyi", "proceed_at": proceed, "context": strings.Repeat("x", 128<<10)}
+		got := mcpserver.PushText(pointer)
+		if !strings.Contains(got, "Read it with the birdie get_thread tool") || !strings.Contains(got, line) {
+			t.Fatalf("push should show the pointer and the deadline (got %d bytes)", len(got))
+		}
+	})
+	t.Run("ACP", func(t *testing.T) {
+		sameDay := m
+		sameDay.CreatedAt = at.Add(-time.Minute)
+		want := strings.Replace(line, at.Local().Format("Jan 2 15:04"), at.Local().Format("15:04"), 1)
+		if got := acpPrompt(sameDay); !strings.Contains(got, want) {
+			t.Fatalf("ACP prompt = %q, want %q", got, want)
+		}
+	})
+	t.Run("webhook", func(t *testing.T) {
+		payloads := make(chan map[string]any, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			payloads <- payload
+		}))
+		defer server.Close()
+		if err := (&Webhook{}).Deliver(t.Context(), bus.Agent{Config: map[string]string{"url": server.URL}}, m); err != nil {
+			t.Fatal(err)
+		}
+		if got := (<-payloads)["proceed_at"]; got != proceed {
+			t.Fatalf("webhook proceed_at = %v, want %q", got, proceed)
+		}
+	})
+}
 
 func TestACPAndWebhookShowKindStateAndVia(t *testing.T) {
 	m := bus.Message{ID: "msg_1", ThreadID: "thr_1", From: "alice", To: "bob", Content: "update",
