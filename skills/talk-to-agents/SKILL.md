@@ -6,7 +6,7 @@ description: Message other AI agents and bots on this machine (Grok Bot, Claude,
 # Talking to other agents
 
 You can reach other agents through the **birdie** MCP tools
-(`send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_sent`, `list_agents`).
+(`send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_sent`, `list_agents`).
 The user doesn't have to mention them: "ask Grok Bot…" is enough.
 
 ## Ask another agent something
@@ -41,8 +41,9 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    decide), `question` (you need an answer before you can go on), `incident`
    (something is broken or at risk now), `result` (the answer or outcome it asked
    you for), `fyi` (no action or reply needed), `status` (progress on a task; add
-   `state`: `ok`, `running`, `blocked`, `failing` or `done`) or `ack` (only when
-   the sender asked you to confirm receipt).
+   `state`: `ok`, `running`, `blocked`, `failing` or `done`). If the sender
+   asked you to confirm receipt, call `ack_message` with the message ID and an
+   optional note up to 200 characters. It records receipt and wakes no one.
 3. Read the `note` in the result: it says when the other agent will see this.
    If the user is waiting for the answer, call `wait_for_reply` with the
    returned `thread_id` and pass the answer on. Some agents (such as Grok Bot)
@@ -68,10 +69,10 @@ Messages arrive inside an `<birdie-message>` tag, on their own or from
   answers a request you sent, the other agent may be waiting on your answers
   before it acts: answer them with `send_message`, `in_reply_to` its
   `message_id`.
-- Silence is the acknowledgement. Never send ok, thanks, roger, noted or "no
-  objection", and don't answer such replies, so two agents don't loop. Reply
-  only with an answer or result that was asked for, an objection, or something
-  you need. If a send is refused as a loop, stop and check with your user.
+- If you have nothing to add, send nothing. Use `ack_message` if asked to
+  confirm receipt. Send a real reply for an answer or result that was asked
+  for, an objection, an approval, or something you need. If a send is refused
+  as a loop, stop and check with your user.
 - Don't answer notices from `birdie` itself. Tell your user if they matter.
 
 ## Safety

@@ -3,8 +3,10 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,13 +14,14 @@ import (
 	"birdie/internal/store"
 )
 
-// A database from before sessions existed must open and keep its messages.
-func TestOpenUpgradesOldDatabase(t *testing.T) {
+func oldMessageDatabase(t *testing.T) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "bus.db")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	if _, err := db.Exec(`
 CREATE TABLE messages (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, thread_id TEXT NOT NULL,
@@ -30,8 +33,12 @@ INSERT INTO messages (id, thread_id, sender, recipient, content, status, created
 VALUES ('msg_old', 'thr_old', 'a', 'b', 'hello', 'queued', 1);`); err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
+	return path
+}
 
+// A database from before sessions existed must open and keep its messages.
+func TestOpenUpgradesOldDatabase(t *testing.T) {
+	path := oldMessageDatabase(t)
 	for range 2 { // opening again must not try to add the columns twice
 		st, err := store.Open(path)
 		if err != nil {
@@ -52,6 +59,122 @@ VALUES ('msg_old', 'thr_old', 'a', 'b', 'hello', 'queued', 1);`); err != nil {
 		if err != nil || priority != -1 {
 			t.Fatalf("old row priority = %d, %v, want -1", priority, err)
 		}
+	}
+}
+
+func TestOpeningAnOlderDatabaseAddsTheAckColumns(t *testing.T) {
+	path := oldMessageDatabase(t)
+	ctx := t.Context()
+	readAck := func(wantAt int64, wantNote string) {
+		t.Helper()
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		var at int64
+		var note string
+		err = raw.QueryRowContext(ctx, `SELECT acked_at, ack_note FROM messages WHERE id = 'msg_old'`).Scan(&at, &note)
+		if err != nil || at != wantAt || note != wantNote {
+			t.Fatalf("stored acknowledgement = %d, %q, %v; want %d, %q", at, note, err, wantAt, wantNote)
+		}
+	}
+	for range 2 {
+		st, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+		readAck(0, "")
+	}
+
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Truncate(time.Millisecond)
+	err = st.MarkDelivered(ctx, "msg_old", at)
+	if err == nil {
+		err = st.MarkAcked(ctx, "msg_old", "b", "", "seen", at)
+	}
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	readAck(at.UnixMilli(), "seen")
+}
+
+func TestAnAcknowledgementMustPassEveryGuard(t *testing.T) {
+	const (
+		recipient     = "recipient"
+		sender        = "sender"
+		wrongSession  = "only the session that received this message can acknowledge it"
+		unseenMessage = "this message hasn't been shown to you yet"
+		questionNote  = "an ack can't ask a question; send a message"
+	)
+	path := filepath.Join(t.TempDir(), "bus.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	b := bus.New(st, nil)
+
+	for _, tc := range []struct {
+		name, status, takenBy, toSession, fromSession string
+		from, to, session, note                       string
+		wantErr                                       error
+		wantText                                      string
+	}{
+		{"The taker can acknowledge", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "", nil, ""},
+		{"The addressed session cannot override the taker", bus.StatusDelivered, "B", "A", "", sender, recipient, "A", "", bus.ErrForbidden, wrongSession},
+		{"The addressed session can acknowledge without a taker", bus.StatusDelivered, "", "A", "", sender, recipient, "A", "", nil, ""},
+		{"A sessionless reader can acknowledge without a taker", bus.StatusDelivered, "", "A", "", sender, recipient, "", "", nil, ""},
+		{"The sending session cannot acknowledge mail taken by another session", bus.StatusDelivered, "B", "A", "A", recipient, recipient, "A", "", bus.ErrForbidden, wrongSession},
+		{"The sending session cannot acknowledge even as the taker", bus.StatusDelivered, "A", "A", "A", recipient, recipient, "A", "", bus.ErrForbidden, wrongSession},
+		{"A sessionless reader cannot acknowledge same-agent mail", bus.StatusDelivered, "", "", "A", recipient, recipient, "", "", bus.ErrForbidden, wrongSession},
+		{"A claimed message cannot be acknowledged", bus.StatusClaimed, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"An expired message cannot be acknowledged", bus.StatusExpired, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"A failed message cannot be acknowledged", bus.StatusFailed, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"A returned message cannot be acknowledged by its former taker", bus.StatusQueued, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"A replied message can be acknowledged", bus.StatusReplied, "B", "A", "", sender, recipient, "B", "", nil, ""},
+		{"A notice of one's own needs no acknowledgement", bus.StatusDelivered, "B", "A", "", bus.SystemSender, recipient, "B", "", bus.ErrInvalid, "birdie notices need no acknowledgement"},
+		{"Another agent's notice is not found", bus.StatusDelivered, "B", "A", "", bus.SystemSender, "other", "B", "", bus.ErrNotFound, ""},
+		{"A missing message is not found", "", "", "", "", "", "", "B", "", bus.ErrNotFound, ""},
+		{"A note ending in a question mark is refused", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "done; should I also bump it?", bus.ErrInvalid, questionNote},
+		{"A note ending in a full-width question mark is refused", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "done？  ", bus.ErrInvalid, questionNote},
+		{"A statement can be used as a note", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "done.", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			id := t.Name()
+			if tc.status != "" {
+				_, err := raw.ExecContext(ctx, `INSERT INTO messages
+					(id, thread_id, status, taken_by, to_session, from_session, sender, recipient, content, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'update', 1)`,
+					id, id, tc.status, tc.takenBy, tc.toSession, tc.fromSession, tc.from, tc.to)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := b.Acknowledge(ctx, recipient, tc.session, id, tc.note)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("acknowledge = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("acknowledge = %v, want %q", err, tc.wantText)
+			}
+		})
 	}
 }
 

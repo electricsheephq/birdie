@@ -2,9 +2,32 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+func (b *Bus) Acknowledge(ctx context.Context, agent, session, id, note string) error {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > MaxAckNote {
+		return fmt.Errorf("%w: an ack note is at most %d characters; send a message instead", ErrInvalid, MaxAckNote)
+	}
+	if AsksQuestions(Message{Content: note}) || strings.HasSuffix(note, "?") || strings.HasSuffix(note, "？") {
+		return fmt.Errorf("%w: an ack can't ask a question; send a message", ErrInvalid)
+	}
+	m, err := b.store.GetMessage(ctx, id)
+	if err != nil {
+		return err
+	}
+	if m.To != agent {
+		return ErrNotFound
+	}
+	if IsSystemSender(m.From) {
+		return fmt.Errorf("%w: birdie notices need no acknowledgement", ErrInvalid)
+	}
+	return b.store.MarkAcked(ctx, id, agent, session, note, b.now())
+}
 
 func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession func(context.Context, Agent, string) string) *Receipt {
 	if m.Trace == nil || IsSystemSender(m.From) {
@@ -14,7 +37,7 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 	if state == StatusClaimed && !m.Trace.LeaseUntil.IsZero() && !m.Trace.LeaseUntil.After(b.now()) {
 		state = StatusQueued
 	}
-	r := &Receipt{State: state}
+	r := &Receipt{State: state, AckedAt: m.Trace.AckedAt, AckNote: m.Trace.AckNote}
 	switch state {
 	case StatusQueued:
 		note, cost := b.deliveryNote(ctx, to, m, labelSession)
@@ -24,6 +47,10 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 		}
 	case StatusClaimed:
 		r.State = "showing"
+	case StatusDelivered:
+		if !r.AckedAt.IsZero() {
+			r.State = "acked"
+		}
 	}
 	if state == StatusClaimed || state == StatusDelivered || state == StatusReplied {
 		id := m.Trace.TakenBy

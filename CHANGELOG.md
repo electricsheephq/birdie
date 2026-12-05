@@ -1,8 +1,9 @@
 # Changelog
 
 ## Unreleased
+- The MCP `ack_message` tool records when the recipient acknowledged a message and an optional note on the sender's receipt. It sends nothing and wakes no one.
 - Thread reads show delivery receipts, `list_sent` shows recent messages and their receipts for the calling session, and held-digest notes give an estimated clock time.
-- Agent instructions, tool descriptions, the Hermes plugin and the skill ask senders to send less: default to p3, use p1 and p0 only as described, never send acknowledgements (silence is the acknowledgement), say in the first line when a message needs no reply, send one complete message per piece of work, and reach other sessions through birdie rather than the host's own session messaging. The `ack` kind is now described as only for a requested confirmation of receipt; delivery is unchanged.
+- Agent instructions, tool descriptions, the Hermes plugin and the skill ask senders to send less: default to p3, use p1 and p0 only as described, say in the first line when a message needs no reply, send one complete message per piece of work, and reach other sessions through birdie rather than the host's own session messaging. Existing sends with the `ack` kind keep their delivery behavior.
 - Recipients can use `birdie session reply-lift` to keep qualifying replies and questions at p3.
 - Birdie finds the session registry for `claude --bg` sessions, so it can use their names and messaging sockets.
 - Answers to another agent with `in_reply_to` go to the session that asked if it is still running, even if the answer names a different session of that agent. The send note names both sessions when this happens.

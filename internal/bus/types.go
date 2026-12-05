@@ -243,9 +243,13 @@ type SessionInput struct {
 	Replaces string `json:"replaces,omitempty"`
 }
 
+const MaxAckNote = 200
+
 // Trace is what the store recorded about a delivery. Only Store.Thread and Store.Sent set it.
 type Trace struct {
 	DeliveredAt      time.Time
+	AckedAt          time.Time
+	AckNote          string
 	LeaseUntil       time.Time
 	TakenBy          string
 	Released, Folded bool
@@ -255,6 +259,8 @@ type Receipt struct {
 	State       string    `json:"state"`
 	Note        string    `json:"note,omitempty"`
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
+	AckedAt     time.Time `json:"acked_at,omitzero"`
+	AckNote     string    `json:"ack_note,omitempty"`
 	Session     string    `json:"session,omitempty"`
 	How         string    `json:"how,omitempty"`
 }
@@ -426,6 +432,7 @@ type Store interface {
 	// back to queued. A nonzero leaseUntil identifies the claim to settle.
 	// It returns the IDs moved, including any rows folded into the lead.
 	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error)
+	MarkAcked(ctx context.Context, id, agent, session, note string, at time.Time) error
 	// MarkReplied records that agent answered the message and reports whether
 	// the row changed. For claimed or queued messages, a nonempty session
 	// must match the claim or address, respectively. Sessionless replies can

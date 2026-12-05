@@ -36,9 +36,17 @@ var tools = []schema{
 			"context":     str("Optional supporting files, links or notes."),
 			"wanted":      str("Optional description of the result you want back."),
 			"kind": schema{"type": "string", "enum": []string{"decision", "question", "incident", "result", "fyi", "status", "ack"},
-				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide something.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action or reply needed.\nstatus: progress on a task, with a state.\nack: the sender asked you to confirm receipt. Otherwise send nothing: silence is the acknowledgement."},
+				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide something.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action or reply needed.\nstatus: progress on a task, with a state.\nack: don't send one; call ack_message instead, which wakes no one."},
 			"state":    schema{"type": "string", "enum": []string{"ok", "running", "blocked", "failing", "done"}, "description": "Optional; only with kind status."},
 			"priority": schema{"type": "string", "enum": []string{"p0", "p1", "p3"}, "description": "Choose the lowest that fits. Default to p3."},
+		}),
+	},
+	{
+		"name":        "ack_message",
+		"description": "Record that you got a message, with an optional short note. Nothing is delivered and no one is woken. Use it instead of replying ok, thanks or no objection. Questions, objections and approvals are real messages.",
+		"inputSchema": obj([]string{"message_id"}, schema{
+			"message_id": str("The message you received."),
+			"note":       str("Optional, up to 200 characters."),
 		}),
 	},
 	{
@@ -94,6 +102,8 @@ type callParams struct {
 
 type toolArgs struct {
 	To             string  `json:"to"`
+	MessageID      string  `json:"message_id"`
+	Note           string  `json:"note"`
 	Content        string  `json:"content"`
 	InReplyTo      string  `json:"in_reply_to"`
 	ThreadID       string  `json:"thread_id"`
@@ -184,6 +194,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			result["cost"] = m.Cost
 		}
 		out = result
+	case "ack_message":
+		if a.MessageID == "" {
+			return toolText("message_id is required", true), nil
+		}
+		if err = s.c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
+			return toolText("Acknowledged. Nothing was sent.", false), nil
+		}
 	case "check_inbox":
 		h := s.currentHost()
 		if h != nil && s.pushing() {
