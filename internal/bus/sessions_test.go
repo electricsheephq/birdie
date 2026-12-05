@@ -160,6 +160,161 @@ func TestAnswersGoBackToTheSessionThatAsked(t *testing.T) {
 	}
 }
 
+func TestAnswersPreferTheLiveAskerOverADifferentExplicitSession(t *testing.T) {
+	const overrideNote = "This answer goes to the session that asked (Claude Code · desk), not Claude Code · listener. To reach Claude Code · listener instead, send with thread_id and no in_reply_to."
+	for _, tc := range []struct {
+		name, to, wantSession                                string
+		followUp, unpinned, threadOnly, newMessage, wantNote bool
+	}{
+		{name: "different session", to: "claude/listener", wantSession: "asker", wantNote: true},
+		{name: "bare agent", to: "claude", wantSession: "asker"},
+		{name: "omitted recipient", wantSession: "asker"},
+		{name: "same session", to: "claude/desk", wantSession: "asker"},
+		{name: "follow-up to own message", to: "claude/listener-id", wantSession: "listener-id", followUp: true},
+		{name: "bare follow-up to own message", to: "claude", wantSession: "asker", followUp: true},
+		{name: "parent without a session", to: "claude/listener", wantSession: "listener-id", unpinned: true},
+		{name: "follow-up by thread ID", to: "claude/listener", wantSession: "listener-id", threadOnly: true},
+		{name: "new message", to: "claude/listener", wantSession: "listener-id", newMessage: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			b, st := newBus(t)
+			addAgent(t, st, "eva", nil)
+			addAgent(t, st, "claude", nil)
+			now := time.Now()
+			report(t, b, "claude", "asker", "desk", bus.TierPush, now)
+			report(t, b, "claude", "listener-id", "listener", bus.TierPush, now)
+
+			in := bus.SendInput{To: tc.to, Content: "answer"}
+			if !tc.newMessage {
+				from := "claude"
+				request := bus.SendInput{To: "eva", Content: "question", FromSession: "asker"}
+				if tc.unpinned {
+					request.FromSession = ""
+				}
+				if tc.followUp {
+					from = "eva"
+					request.To, request.FromSession = "claude/desk", ""
+				}
+				parent, err := b.Send(ctx, from, request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.followUp {
+					take(t, b, "claude", "asker")
+				}
+				if tc.threadOnly {
+					in.ThreadID = parent.ThreadID
+				} else {
+					in.InReplyTo = parent.ID
+				}
+			}
+
+			got, err := b.Send(ctx, "eva", in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ToSession != tc.wantSession {
+				t.Errorf("sent to %q, want %q", got.ToSession, tc.wantSession)
+			}
+			if tc.wantNote && !strings.HasSuffix(got.Note, overrideNote) {
+				t.Errorf("note %q does not end with %q", got.Note, overrideNote)
+			}
+			if !tc.wantNote && strings.Contains(got.Note, "This answer goes to") {
+				t.Errorf("unexpected override in note %q", got.Note)
+			}
+			if tc.wantNote {
+				if msgs := take(t, b, "claude", "listener-id"); len(msgs) != 0 {
+					t.Errorf("listener got %+v", msgs)
+				}
+				msgs := take(t, b, "claude", tc.wantSession)
+				if len(msgs) != 1 || msgs[0].ID != got.ID {
+					t.Errorf("pinned session got %+v, want %s", msgs, got.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestSameAgentRepliesGoToTheExplicitSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, parentFrom, parentTo, parentSession string
+	}{
+		{name: "hand-off after a bot message", parentFrom: "eva", parentTo: "claude/desk"},
+		{name: "follow-up to own question", parentFrom: "claude", parentTo: "eva", parentSession: "asker"},
+		{name: "self-addressed thread", parentFrom: "claude", parentTo: "claude/desk", parentSession: "asker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			b, st := newBus(t)
+			addAgent(t, st, "eva", nil)
+			addAgent(t, st, "claude", nil)
+			now := time.Now()
+			report(t, b, "claude", "asker", "desk", bus.TierPush, now)
+			report(t, b, "claude", "listener-id", "listener", bus.TierPush, now)
+
+			parent, err := b.Send(ctx, tc.parentFrom, bus.SendInput{
+				To: tc.parentTo, FromSession: tc.parentSession, Content: "parent message",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := b.Send(ctx, "claude", bus.SendInput{
+				To: "claude/listener", FromSession: "asker", InReplyTo: parent.ID, Content: "hand-off",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ToSession != "listener-id" || strings.Contains(got.Note, "This answer goes to") {
+				t.Errorf("sent to %q with note %q, want listener-id and no override note", got.ToSession, got.Note)
+			}
+			if msgs := take(t, b, "claude", "listener-id"); len(msgs) != 1 || msgs[0].ID != got.ID {
+				t.Errorf("listener got %+v, want %s", msgs, got.ID)
+			}
+		})
+	}
+}
+
+func TestAnswersToAnEndedAskerGoToTheExplicitRunningSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, to, wantSession string
+	}{
+		{name: "different session", to: "claude/listener", wantSession: "listener-id"},
+		{name: "asker restarted under the same name", to: "claude/desk", wantSession: "asker-restarted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			b, st := newBus(t)
+			addAgent(t, st, "eva", nil)
+			addAgent(t, st, "claude", nil)
+			report(t, b, "claude", "asker", "desk", bus.TierPush, time.Now())
+			parent, err := b.Send(ctx, "claude", bus.SendInput{
+				To: "eva", FromSession: "asker", Content: "question",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.EndSession(ctx, "claude", "asker"); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			report(t, b, "claude", "listener-id", "listener", bus.TierPush, now)
+			report(t, b, "claude", "asker-restarted", "desk", bus.TierPush, now)
+
+			got, err := b.Send(ctx, "eva", bus.SendInput{To: tc.to, InReplyTo: parent.ID, Content: "answer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ToSession != tc.wantSession || got.Held != "" || strings.Contains(got.Note, "This answer goes to") {
+				t.Errorf("sent to %q with hold %q and note %q, want %q without a hold or override", got.ToSession, got.Held, got.Note, tc.wantSession)
+			}
+			if msgs := take(t, b, "claude", tc.wantSession); len(msgs) != 1 || msgs[0].ID != got.ID {
+				t.Errorf("explicit session got %+v, want %s", msgs, got.ID)
+			}
+		})
+	}
+}
+
 // An answer sent after its session closed must not reach a session opened
 // since, however recent: issue #1.
 func TestAnswerToAClosedSessionWaitsForIt(t *testing.T) {
@@ -1271,5 +1426,29 @@ func TestASleepIsToldFromSlowDelivery(t *testing.T) {
 		if got := bus.Asleep(c.wall, c.mono, c.waiting); got != c.want {
 			t.Errorf("%s: asleep = %v", c.name, got)
 		}
+	}
+}
+
+func TestTheOverrideNoteTellsSameNamedSessionsApart(t *testing.T) {
+	ctx := context.Background()
+	b, st := newBus(t)
+	addAgent(t, st, "eva", nil)
+	addAgent(t, st, "claude", nil)
+	now := time.Now()
+	report(t, b, "claude", "asker", "desk", bus.TierPush, now.Add(-time.Minute))
+	report(t, b, "claude", "other", "desk", bus.TierPush, now)
+	parent, err := b.Send(ctx, "claude", bus.SendInput{To: "eva", Content: "question", FromSession: "asker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := b.Send(ctx, "eva", bus.SendInput{To: "claude/desk", InReplyTo: parent.ID, Content: "answer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ToSession != "asker" {
+		t.Fatalf("answer went to %q, want the asker", got.ToSession)
+	}
+	if !strings.Contains(got.Note, "(Claude Code · desk asker), not Claude Code · desk other.") {
+		t.Fatalf("note doesn't tell the two desks apart: %q", got.Note)
 	}
 }
