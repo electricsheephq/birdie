@@ -45,6 +45,7 @@ MAX_REPLY_SECONDS = 400
 RETRY_SECONDS = 5
 TURN_RETRY_SECONDS = 60 * 60
 QUIET_SECONDS = 5 * 60
+MAX_OWNER_TURN_SECONDS = 50 * 60  # matches the bus's MaxDigest
 TAG = "birdie-message"
 CLARIFY = "(question / not a steer)"  # starts a reply that asks before acting
 STATUS_SECONDS = 2  # how long wait_for_reply's extra read of the thread's status may take
@@ -167,7 +168,8 @@ class Bus:
             raise BusError(f"can't reach birdie at {self.url}; is `birdie serve` running?") from None
         return json.loads(raw) if raw else {}
 
-    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *, triage=False):
+    def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *,
+              triage=False, owner_at=None, owner_busy=False):
         query = {"wait": wait}
         if push:
             query["push"] = 1  # a pull-only session gets nothing pushed
@@ -177,6 +179,11 @@ class Bus:
                     query["triage"] = 1
             if at == "turn" and digest is not None:
                 query["digest"] = digest
+            if at == "turn" and triage:
+                if owner_at is not None:
+                    query["owner_at"] = owner_at
+                if owner_busy:
+                    query["owner_busy"] = 1
         if session:
             query.update(session=session, lease=LEASE_SECONDS)
         if thread:
@@ -385,6 +392,14 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def parse_hold_time(value):
+    # Python 3.9 expects three or six fractional digits; Go trims trailing zeros.
+    value = re.sub(r"\.([0-9]+)", lambda m: "." + m[1][:6].ljust(6, "0"), value)
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    return datetime.fromisoformat(value)
+
+
 def turn_text(user_message):
     """A turn's user message as text: a string, or the text of a list of content parts."""
     if isinstance(user_message, str):
@@ -449,6 +464,8 @@ class Conversation:
         self.lock = threading.Lock()
         self.quiet_until = 0.0
         self.quiet_owner = ("", "")  # Hermes session and turn that requested quiet
+        self.owner_turns = {}  # Hermes session id -> (turn id, monotonic start)
+        self.owner_at = None  # Unix ms of the last observed owner turn start or end
         self.waiting = {}  # thread id -> queue, for a wait_for_reply in progress
         self.shown = {}  # thread id -> messages already put in this conversation
         # Ids of the messages put in this conversation most recently, so one that
@@ -573,9 +590,12 @@ class Network:
 
     def stop(self, session_key="", **_):
         """Hermes says when the user stops a gateway, TUI or Desktop turn. The plain CLI has no such signal."""
-        if session_key:
-            with self.lock:
+        with self.lock:
+            if session_key:
                 self.stopped.add(session_key)
+            for conversation in self.conversations.values():
+                with conversation.lock:
+                    conversation.owner_turns.clear()
 
     def interrupted(self, conversation):
         if hermes_gave_up():
@@ -883,12 +903,20 @@ class Network:
                                              create=not keep_warm, text=text)
             if "user_message" in kwargs:
                 self.sees_turn_text = True
+            if conversation is not None:
+                with conversation.lock:
+                    conversation.owner_turns.pop(session_id, None)
+                    if not keep_warm:
+                        conversation.quiet_until = 0.0  # a real turn can follow a missing post_llm_call
+                        # Other plugins' injected turns also look like owner turns. A wrong guess
+                        # only delays a digest, and the bus stops applying this delay at 50 minutes.
+                        if self.sees_turn_text and text.strip() and not shown_ids(text):
+                            conversation.owner_turns[session_id] = (kwargs.get("turn_id", ""), time.monotonic())
+                            conversation.owner_at = int(time.time() * 1000)
             if keep_warm:
                 if conversation is not None:
                     self.quiet_turn(conversation, session_id, kwargs.get("turn_id", ""), text)
                 return None
-            with conversation.lock:
-                conversation.quiet_until = 0.0  # a real turn can follow a missing post_llm_call
             if "user_message" in kwargs:
                 self.confirm_shown(conversation, text)
             lines = []
@@ -937,6 +965,10 @@ class Network:
                 owner, turn = conversation.quiet_owner
                 if owner == session_id and (not turn_id or not turn or turn == turn_id):
                     conversation.quiet_until = 0.0
+                running = conversation.owner_turns.get(session_id)
+                if running is not None and (not turn_id or not running[0] or running[0] == turn_id):
+                    del conversation.owner_turns[session_id]
+                    conversation.owner_at = int(time.time() * 1000)
 
     def compacted(self, session_id="", old_session_id="", **_):
         with self.lock:
@@ -944,6 +976,10 @@ class Network:
             if ident and session_id:
                 self.sessions[session_id] = ident
                 conversation = self.conversations[ident]
+                with conversation.lock:
+                    running = conversation.owner_turns.pop(old_session_id, None)
+                    if running is not None:
+                        conversation.owner_turns[session_id] = running
                 if conversation.restart_record:
                     self.update_record(conversation, session_id=session_id)
 
@@ -1095,13 +1131,19 @@ class Network:
                         conversation.poller = None
                     return
                 quiet = conversation.quiet()
+                stamp = time.monotonic()
+                at = "turn" if stamp >= self.turn_retry_at else None
+                # An expired entry can still match a real end hook.
+                owner_busy = any(stamp - started < MAX_OWNER_TURN_SECONDS
+                                 for _, started in conversation.owner_turns.values())
+                owner_at = conversation.owner_at
             if quiet:
                 conversation.closed.wait(WAIT_STEP_SECONDS)
                 continue
-            at = "turn" if time.monotonic() >= self.turn_retry_at else None
             try:
                 messages = self.bus.inbox(conversation.id, wait=POLL_SECONDS, push=True, at=at,
-                                          digest=self.digest_seconds, triage=at == "turn")
+                                          digest=self.digest_seconds, triage=at == "turn",
+                                          owner_at=owner_at, owner_busy=owner_busy)
             except BusError as err:
                 if at and err.status == 400 and "at must be" in str(err):
                     with self.lock:
@@ -1122,6 +1164,8 @@ class Network:
             self.expire_pending(conversation)
 
     def deliver_digest(self, conversation, messages):
+        # Hermes queues a push behind a running owner turn. Even after the 50-minute hold limit,
+        # the digest is shown when that turn ends.
         # A claim with P3 shares a push with any ready mail carrying it. Bound the
         # rendered text as well, since frames and metadata add to the bus's body budget.
         end_size = len(END_ANSWER.encode()) + 2  # push_text's last line
@@ -1478,6 +1522,50 @@ class Network:
             messages = self.take(conversation, wait)
         return "\n\n".join(frame(m) for m in messages) if messages else "No new messages."
 
+    def hold_inbox(self, conversation, args):
+        session = self.session_of(conversation)
+        if not session or conversation.closed.is_set():
+            return json.dumps({"error": "Birdie has no session for this call. Use birdie_hold_inbox from a running session."})
+        options = set(args) & {"minutes", "until", "clear"}
+        if len(options) != 1 or ("clear" in options and args["clear"] is not True):
+            raise ValueError("Give exactly one of minutes, until or clear: true.")
+        if "clear" in options:
+            body = {"clear": True}
+        else:
+            now = time.time()
+            if "minutes" in options:
+                minutes = args["minutes"]
+                if type(minutes) not in (int, float) or not minutes > 0:
+                    raise ValueError("Hold minutes must be positive.")
+                if minutes > 720:
+                    raise ValueError("The longest inbox hold is 12 hours.")
+                end = datetime.fromtimestamp(now + minutes * 60, timezone.utc)
+            else:
+                value = args["until"]
+                if re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                    for at in range((int(now) // 60 + 1) * 60, int(now + 12 * 3600) + 1, 60):
+                        if datetime.fromtimestamp(at).strftime("%H:%M") == value:
+                            end = datetime.fromtimestamp(at, timezone.utc)
+                            break
+                    else:
+                        raise ValueError("The longest inbox hold is 12 hours.")
+                else:
+                    end = parse_hold_time(value)
+                    if end.tzinfo is None:
+                        raise ValueError("Give an RFC3339 end time or local HH:MM.")
+            body = {"until": end.isoformat()}
+        path = "/v1/sessions/" + urllib.parse.quote(session, safe="") + "/hold"
+        result = self.bus.call("PUT", path, body)
+        if "clear" in body:
+            text = "Hold cleared; held mail comes with your next delivery."
+            if result.get("tier") == "pull" or result.get("pull_only"):
+                text += " This session isn't pushed to: call check_inbox."
+            return text
+        clock = parse_hold_time(result["hold_until"]).astimezone()
+        return (f"Inbox held until {clock:%H:%M} (local). p0, the owner's messages and birdie notices still come through, "
+                "and so does a reply you wait for with birdie_wait_for_reply. Everything else waits for the end, "
+                "or for birdie_hold_inbox clear.")
+
     def wait_for_reply(self, conversation, args):
         thread = args["thread_id"]
         seconds = max(0, min(float(args.get("timeout_seconds") or 120), MAX_REPLY_SECONDS))
@@ -1560,6 +1648,12 @@ TOOLS = (
     ("birdie_check_inbox", "check_inbox",
      "Fetch new messages other agents sent you. Each message is returned once.",
      {"wait_seconds": {"type": "number", "description": "Wait if the inbox is empty and pushes are off. Default 0, max 120 seconds."}},
+     []),
+    ("birdie_hold_inbox", "hold_inbox",
+     "Hold ordinary pushes to your inbox for up to 12 hours. P0, owner messages, birdie notices and replies you actively wait for still come through.",
+     {"minutes": {"type": "number", "description": "Hold for this many minutes."},
+      "until": text("End at the next local HH:MM or at an RFC3339 timestamp."),
+      "clear": {"type": "boolean", "description": "Set true to release held mail now."}},
      []),
     ("birdie_wait_for_reply", "wait_for_reply",
      "Wait for the answer to a message you sent, when your user is waiting on it. Returns it, or says none came in time.",

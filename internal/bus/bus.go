@@ -61,6 +61,7 @@ const (
 	DigestEvery = 20 * time.Minute
 	MinDigest   = 10 * time.Minute
 	MaxDigest   = 50 * time.Minute
+	QuietGap    = 5 * time.Minute
 	Valve       = 40 * time.Minute
 	CacheIdle   = 50 * time.Minute
 	HoldCeiling = 12 * time.Hour
@@ -69,8 +70,11 @@ const (
 )
 
 type claimPosition struct {
-	at     string
-	digest time.Duration
+	at        string
+	digest    time.Duration
+	triage    bool
+	ownerAt   time.Time
+	ownerBusy bool
 }
 
 type Bus struct {
@@ -201,6 +205,9 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 			}
 			s.Warm = s.Running && s.cacheWarm(now)
 			s.DeliveryNote = sessionDeliveryNote(s, now)
+			if s.HoldUntil.After(now) {
+				s.DeliveryNote += ", hold until " + s.HoldUntil.Local().Format("15:04")
+			}
 			agents[i].Sessions = append(agents[i].Sessions, s)
 		}
 		if unpinned > 0 {
@@ -945,6 +952,7 @@ func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	f.RespectHold = in.Session != ""
 	return b.store.CountInbox(ctx, f, now)
 }
 
@@ -977,6 +985,9 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 			}
 		}
 		f.Triage = a.TriageSetting(name) == "on"
+		if f.Triage && in.At == Turn {
+			f.OwnerAt, f.OwnerBusy = in.OwnerAt, in.OwnerBusy
+		}
 	}
 	if in.Session == "" {
 		// Not a session: it takes only mail that isn't for a running one
@@ -1005,6 +1016,7 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 		return f, err
 	}
 	if in.Push {
+		f.RespectHold = true
 		for _, session := range live {
 			if session.ID == in.Session {
 				b.mu.Lock()
@@ -1012,7 +1024,8 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 				if in.At == "" {
 					delete(b.positions, key)
 				} else {
-					b.positions[key] = claimPosition{at: in.At, digest: f.Digest}
+					b.positions[key] = claimPosition{at: in.At, digest: f.Digest, triage: f.Triage,
+						ownerAt: f.OwnerAt, ownerBusy: f.OwnerBusy}
 				}
 				b.mu.Unlock()
 				break
@@ -1200,6 +1213,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 	}
 	switch target.Tier {
 	case TierPush:
+		if target.HoldUntil.After(now) && !PassesHold(m) {
+			return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held"
+		}
 		b.mu.Lock()
 		position := b.positions[[2]string{to.Name, target.ID}]
 		b.mu.Unlock()
@@ -1208,7 +1224,8 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			cost = "wakes_cold"
 		}
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
-			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, Digest: position.digest}
+			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true,
+				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
 			open, err := b.store.InboxAllowsHeld(ctx, f, now)
 			if err != nil {
 				return "queued", ""
@@ -1233,6 +1250,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost
 			case "p3":
 				if target.ActiveAt.UnixMilli() >= now.Add(-(CacheIdle - position.digest)).UnixMilli() {
+					if position.triage {
+						return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes, or up to 50 if its owner is mid-conversation", position.digest.Minutes()), "held"
+					}
 					return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes", position.digest.Minutes()), "held"
 				}
 				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise with its next turn (at most 12 hours)", position.digest.Minutes()), "held"

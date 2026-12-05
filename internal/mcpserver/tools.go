@@ -49,6 +49,15 @@ var tools = []schema{
 		}),
 	},
 	{
+		"name":        "hold_inbox",
+		"description": "Hold ordinary pushes to your inbox for up to 12 hours. P0, owner messages, birdie notices and replies you actively wait for still come through.",
+		"inputSchema": obj(nil, schema{
+			"minutes": schema{"type": "number", "description": "Hold for this many minutes."},
+			"until":   str("End at the next local HH:MM or at an RFC3339 timestamp."),
+			"clear":   schema{"type": "boolean", "description": "Set true to release held mail now."},
+		}),
+	},
+	{
 		"name":        "wait_for_reply",
 		"description": "Wait for the answer to a message you sent: blocks until a message arrives on the thread. Returns the new messages, or nothing on timeout.",
 		"inputSchema": obj([]string{"thread_id"}, schema{
@@ -86,6 +95,10 @@ type toolArgs struct {
 	State          string  `json:"state"`
 	WaitSeconds    float64 `json:"wait_seconds"`
 	TimeoutSeconds float64 `json:"timeout_seconds"`
+
+	Minutes *float64 `json:"minutes"`
+	Until   *string  `json:"until"`
+	Clear   *bool    `json:"clear"`
 }
 
 // callTool runs a tool call. What it takes goes in taken, and shownIn gets the
@@ -95,6 +108,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{-32602, "invalid params"}
 	}
+	var sessionID string
+	syncSession := s.syncSession
+	if p.Name == "hold_inbox" {
+		s.syncMu.Lock()
+		syncSession = s.syncSessionLocked
+	}
 	if h := s.currentHost(); h != nil {
 		tier := h.Tier()
 		if len(p.Meta) > 0 {
@@ -102,15 +121,19 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		// The call may be the first to name the conversation, or the first
 		// since it changed (/clear); act for the conversation making it.
-		if h.Tier() != tier || h.Session().ID != s.c.Session() {
+		sessionID = h.Session().ID
+		if h.Tier() != tier || sessionID != s.c.Session() {
 			// Not cut short if the call is cancelled: the old conversation
 			// must still be ended, or nothing will end it.
-			s.syncSession(context.WithoutCancel(ctx), h)
+			syncSession(context.WithoutCancel(ctx), h)
 		}
 	}
 	// Read once: /clear can switch the bridge to another conversation while
 	// the call runs, but its answer goes to this one.
 	*shownIn = s.convNow()
+	if p.Name == "hold_inbox" {
+		s.syncMu.Unlock()
+	}
 	var a toolArgs
 	if len(p.Arguments) > 0 {
 		if err := json.Unmarshal(p.Arguments, &a); err != nil {
@@ -121,6 +144,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	var out any
 	var err error
 	switch p.Name {
+	case "hold_inbox":
+		return s.holdInbox(ctx, a, sessionID, *shownIn), nil
 	case "send_message":
 		meta := map[string]string{}
 		if a.Context != "" {
@@ -224,6 +249,55 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		text += s.unreadNotice(ctx)
 	}
 	return toolText(text, false), nil
+}
+
+func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint64) any {
+	now := time.Now()
+	var until time.Time
+	switch {
+	case a.Minutes != nil && a.Until == nil && a.Clear == nil:
+		if *a.Minutes <= 0 {
+			return toolText("Hold minutes must be positive.", true)
+		}
+		if *a.Minutes > bus.HoldCeiling.Minutes() {
+			return toolText("The longest inbox hold is 12 hours.", true)
+		}
+		until = now.Add(time.Duration(*a.Minutes * float64(time.Minute)))
+	case a.Until != nil && a.Minutes == nil && a.Clear == nil:
+		var err error
+		until, err = time.Parse(time.RFC3339, *a.Until)
+		if err != nil {
+			until, err = bus.HoldClock(*a.Until, now)
+			if err != nil {
+				return toolText("Give an RFC3339 end time or local HH:MM within 12 hours.", true)
+			}
+		}
+		if until.IsZero() {
+			return toolText("The inbox hold must end in the future.", true)
+		}
+	case a.Clear != nil && *a.Clear && a.Minutes == nil && a.Until == nil:
+	default:
+		return toolText("Give exactly one of minutes, until or clear: true.", true)
+	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	if id == "" || s.check(id, conv) != nil {
+		return toolText("Birdie has no session for this call. Use hold_inbox from a running session.", true)
+	}
+	session, err := s.c.SetHold(ctx, id, until)
+	if err != nil {
+		return toolText(err.Error(), true)
+	}
+	session.ID = id
+	s.focusHold.Store(&session)
+	if until.IsZero() {
+		text := "Hold cleared; held mail comes with your next delivery."
+		if session.Tier == bus.TierPull || session.PullOnly {
+			text += " This session isn't pushed to: call check_inbox."
+		}
+		return toolText(text, false)
+	}
+	return toolText(fmt.Sprintf("Inbox held until %s (local). p0, the owner's messages and birdie notices still come through, and so does a reply you wait for with wait_for_reply. Everything else waits for the end, or for hold_inbox clear.", session.HoldUntil.Local().Format("15:04")), false)
 }
 
 func toolMessages(msgs []bus.Message) []bus.Message {
