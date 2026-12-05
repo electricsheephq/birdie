@@ -250,6 +250,7 @@ type Trace struct {
 	DeliveredAt      time.Time
 	AckedAt          time.Time
 	AckNote          string
+	LeaseUntil       time.Time
 	TakenBy          string
 	Released, Folded bool
 }

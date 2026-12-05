@@ -216,7 +216,13 @@ func TestAckMessageRecordsAndRefuses(t *testing.T) {
 	if len(inbox) != 1 || inbox[0].(map[string]any)["id"] != m.ID {
 		t.Fatalf("check_inbox did not show the message: %v", inbox)
 	}
+	// check_inbox confirms what it showed on its own goroutine, so the ack can
+	// briefly see the message as not yet shown; a model's next call comes later.
 	result := ack("seen")
+	for deadline := time.Now().Add(5 * time.Second); result["isError"] == true && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		result = ack("seen")
+	}
 	got := result["content"].([]any)[0].(map[string]any)["text"]
 	if result["isError"] != false || got != "Acknowledged. Nothing was sent." {
 		t.Fatalf("ack_message = %v", result)

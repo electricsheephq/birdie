@@ -267,4 +267,24 @@ func TestOpeningAnOlderDatabaseAddsTheSentIndex(t *testing.T) {
 			t.Fatalf("sent index count = %d, %v; want 1", count, err)
 		}
 	}
+	rows, err := raw.QueryContext(ctx, `PRAGMA index_info(messages_sent)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var seq, cid int
+		var name string
+		if err := rows.Scan(&seq, &cid, &name); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"sender", "from_session", "seq"}; !slices.Equal(columns, want) {
+		t.Fatalf("sent index columns = %v, want %v", columns, want)
+	}
 }
