@@ -102,33 +102,42 @@ mail AS MATERIALIZED (
   UNION ALL SELECT recipient, 'size', size, count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, size
 ), shadow AS (
   SELECT * FROM mail WHERE route IN ('now', 'turn', 'digest', 'stored') AND kind_source IN ('sender', 'prefix', 'none')
+), received AS MATERIALIZED (
+  -- Every delivered row to the recipient, with the session that took it (taken_by; to_session if the claim
+  -- left none). A session's mail to itself doesn't count as another party's.
+  SELECT DISTINCT m.recipient, m.sender, w.self,
+         CASE WHEN w.self THEN COALESCE(NULLIF(s.name, ''), m.from_session) ELSE '' END AS from_name,
+         COALESCE(NULLIF(m.taken_by, ''), m.to_session) AS at_session,
+         (m.delivered_at - ((m.delivered_at % 30000 + 30000) % 30000)) / 30000 AS bucket
+  FROM window w JOIN messages m USING (seq)
+  LEFT JOIN sessions s ON s.agent = m.sender AND s.id = m.from_session
+  WHERE NOT w.system AND m.delivered_at IS NOT NULL
+    AND NOT (w.self AND m.from_session <> '' AND m.from_session = COALESCE(NULLIF(m.taken_by, ''), m.to_session))
 ), wake_buckets AS MATERIALIZED (
   SELECT DISTINCT recipient, sender, (delivered - ((delivered % 30000 + 30000) % 30000)) / 30000 AS bucket
   FROM mail WHERE delivered IS NOT NULL
 ), sender_wakes AS (
-  SELECT w.recipient, w.sender, w.bucket, NOT EXISTS (SELECT 1 FROM wake_buckets o
+  -- Alone: no other sender's mail, the recipient's own sessions included, reached the recipient in the bucket.
+  SELECT w.recipient, w.sender, w.bucket, NOT EXISTS (SELECT 1 FROM received o
     WHERE o.recipient = w.recipient AND o.bucket = w.bucket AND o.sender <> w.sender) AS alone
   FROM wake_buckets w
 ), peers AS MATERIALIZED (
-  SELECT m.recipient, m.from_session, m.to_session,
-         COALESCE(NULLIF(s.name, ''), m.from_session) AS from_name, COALESCE(NULLIF(t.name, ''), m.to_session) AS to_name,
-         CASE m.priority WHEN 0 THEN 'p0' WHEN 1 THEN 'p1' WHEN 3 THEN 'p3' ELSE 'unranked' END AS priority,
-         (m.delivered_at - ((m.delivered_at % 30000 + 30000) % 30000)) / 30000 AS bucket
-  FROM window w JOIN messages m USING (seq)
-  LEFT JOIN sessions s ON s.agent = m.sender AND s.id = m.from_session
-  LEFT JOIN sessions t ON t.agent = m.recipient AND t.id = m.to_session
-  WHERE w.self AND NOT w.system AND m.from_session <> '' AND m.to_session <> '' AND m.from_session <> m.to_session
-), session_mail AS MATERIALIZED (
-  SELECT DISTINCT m.recipient, m.to_session, m.sender, m.from_session,
-         (m.delivered_at - ((m.delivered_at % 30000 + 30000) % 30000)) / 30000 AS bucket
-  FROM window w JOIN messages m USING (seq)
-  WHERE NOT w.system AND m.to_session <> '' AND m.delivered_at IS NOT NULL
-    AND NOT (w.self AND m.from_session = m.to_session)
+  SELECT recipient, from_name, at_session, COALESCE(NULLIF(t.name, ''), at_session) AS to_name, priority, bucket FROM (
+    SELECT m.recipient, COALESCE(NULLIF(s.name, ''), m.from_session) AS from_name, m.from_session,
+           COALESCE(NULLIF(m.taken_by, ''), m.to_session) AS at_session,
+           CASE m.priority WHEN 0 THEN 'p0' WHEN 1 THEN 'p1' WHEN 3 THEN 'p3' ELSE 'unranked' END AS priority,
+           (m.delivered_at - ((m.delivered_at % 30000 + 30000) % 30000)) / 30000 AS bucket
+    FROM window w JOIN messages m USING (seq)
+    LEFT JOIN sessions s ON s.agent = m.sender AND s.id = m.from_session
+    WHERE w.self AND NOT w.system) p
+  LEFT JOIN sessions t ON t.agent = p.recipient AND t.id = p.at_session
+  WHERE p.from_session <> '' AND p.at_session <> '' AND p.from_session <> p.at_session
 ), peer_wakes AS (
-  SELECT p.recipient, p.from_name, NOT EXISTS (SELECT 1 FROM session_mail o
-    WHERE o.recipient = p.recipient AND o.to_session = p.to_session AND o.bucket = p.bucket
-      AND NOT (o.sender = p.recipient AND o.from_session = p.from_session)) AS alone
-  FROM (SELECT DISTINCT recipient, from_session, to_session, from_name, bucket FROM peers WHERE bucket IS NOT NULL) p
+  -- Sessions sharing a name count as one sender; alone means no other party's mail reached that receiving session.
+  SELECT p.recipient, p.from_name, NOT EXISTS (SELECT 1 FROM received o
+    WHERE o.recipient = p.recipient AND o.at_session = p.at_session AND o.bucket = p.bucket
+      AND NOT (o.self AND o.from_name = p.from_name)) AS alone
+  FROM (SELECT DISTINCT recipient, from_name, at_session, bucket FROM peers WHERE bucket IS NOT NULL) p
 ), stats(recipient, section, name, detail, n, a, b, c, avg, max) AS (
   SELECT r.recipient, 'header', '', '', 0, coalesce(sum(w.self), 0), coalesce(sum(w.system), 0),
     (SELECT count(*) FROM peers p WHERE p.recipient = r.recipient), NULL, NULL

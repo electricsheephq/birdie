@@ -346,6 +346,15 @@ func TestReportCountsEachSendersPrioritiesAndSharedDeliveries(t *testing.T) {
 	send("a3", "alice", "p3", 61*time.Second)
 	send("c2", "carol", "p0", 149*time.Second)
 	send("c3", "carol", "", -1)
+	// Mail to another recipient in carol's bucket doesn't stop carol being alone in bob's.
+	other := bus.Message{ID: "msg_frank", ThreadID: "thr_frank", From: "dave", To: "frank", Status: bus.StatusQueued,
+		CreatedAt: since, Content: "x"}
+	if err := st.InsertMessage(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDelivered(ctx, other.ID, since.Add(140*time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	// 13 more senders push two of them into "others", whose priorities add up and whose deliveries are left out.
 	for i := range 13 {
 		priority := "p3"
@@ -382,14 +391,15 @@ func TestReportSummarizesMailBetweenSessionsOfOneAgent(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	since := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-	for id, name := range map[string]string{"A": "pm", "B": "maint", "C": "other"} {
+	// E is a second session named "pm", as after a restart that kept the name.
+	for id, name := range map[string]string{"A": "pm", "B": "maint", "C": "other", "D": "solo", "E": "pm"} {
 		if err := st.UpsertSession(ctx, bus.Session{Agent: "claude", ID: id, Name: name, ActiveAt: since, LastSeen: since}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	send := func(id, from, fromSession, toSession, priority string, delivered time.Duration) {
+	send := func(id, from, fromSession, to, toSession, priority string, delivered time.Duration) {
 		t.Helper()
-		m := bus.Message{ID: "msg_" + id, ThreadID: "thr_" + id, From: from, To: "claude", FromSession: fromSession,
+		m := bus.Message{ID: "msg_" + id, ThreadID: "thr_" + id, From: from, To: to, FromSession: fromSession,
 			ToSession: toSession, Priority: priority, Status: bus.StatusQueued, CreatedAt: since, Content: "x"}
 		if err := st.InsertMessage(ctx, m); err != nil {
 			t.Fatal(err)
@@ -400,31 +410,50 @@ func TestReportSummarizesMailBetweenSessionsOfOneAgent(t *testing.T) {
 			}
 		}
 	}
-	// B is woken once at 0-30 s by A (twice) and C, so neither is alone there.
-	send("ab1", "claude", "A", "B", "p1", 5*time.Second)
-	send("ab2", "claude", "A", "B", "p3", 20*time.Second)
-	send("cb", "claude", "C", "B", "p1", 25*time.Second)
-	// C is woken at 60-90 s by A and by another agent, so A isn't alone there either.
-	send("ac", "claude", "A", "C", "p3", 65*time.Second)
-	send("ec", "eva", "", "C", "p1", 70*time.Second)
-	// A session writing to itself stays plain self-addressed mail; B's message to A is never delivered.
-	send("aa", "claude", "A", "A", "p1", 90*time.Second)
-	send("ba", "claude", "B", "A", "", -1)
+	// 0-30 s: B gets mail from A (twice) and C, so neither is alone.
+	send("ab1", "claude", "A", "claude", "B", "p1", 5*time.Second)
+	send("ab2", "claude", "A", "claude", "B", "p3", 20*time.Second)
+	send("cb", "claude", "C", "claude", "B", "p1", 25*time.Second)
+	// 60-90 s: C gets mail from A and from another agent, so neither is alone.
+	send("ac", "claude", "A", "claude", "C", "p3", 65*time.Second)
+	send("ec", "eva", "", "claude", "C", "p1", 70*time.Second)
+	// 120-150 s: A writes to C, and an unrouted eva message (no to_session) is taken by C in the same bucket.
+	send("ac2", "claude", "A", "claude", "C", "p1", 125*time.Second)
+	send("eu", "eva", "", "claude", "", "p1", -1)
+	claimed, _, err := st.ClaimInbox(ctx, bus.ClaimFilter{Agent: "claude", Session: "C", Thread: "thr_eu",
+		At: bus.Turn, Limit: 1, Unpinned: true}, since.Add(130*time.Second))
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim of the unrouted message: %d rows, %v", len(claimed), err)
+	}
+	// 180-210 s: D gets mail only from the two "pm" sessions, so "pm" is alone there (one delivery), even with
+	// D writing to itself and with mail to another recipient and between another agent's sessions.
+	send("ad1", "claude", "A", "claude", "D", "p3", 185*time.Second)
+	send("ad2", "claude", "A", "claude", "D", "p3", 195*time.Second)
+	send("ed", "claude", "E", "claude", "D", "p3", 200*time.Second)
+	send("dd", "claude", "D", "claude", "D", "p1", 190*time.Second)
+	send("frank", "eva", "", "frank", "", "p1", 186*time.Second)
+	send("codex", "codex", "X", "codex", "Y", "p1", 187*time.Second)
+	// C alone wakes B in that bucket: a delivery to one session doesn't share with another session's.
+	send("cb2", "claude", "C", "claude", "B", "p3", 205*time.Second)
+	// B's message to A is never delivered.
+	send("ba", "claude", "B", "claude", "A", "", -1)
 	r, err := store.ReadInboxReport(ctx, path, "claude", since, since.Add(time.Hour), since.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := r.Recipients[0]
-	if got.Total != 1 || got.ExcludedSelf != 6 || got.BetweenSessions != 5 {
+	if got.Total != 2 || got.ExcludedSelf != 11 || got.BetweenSessions != 10 {
 		t.Fatalf("total %d, self %d, between sessions %d", got.Total, got.ExcludedSelf, got.BetweenSessions)
 	}
-	assertReportJSON(t, got.Sections["senders"], `[{"name":"eva","count":1,"sessions":[{"name":"(no session)","count":1}],
-	  "priorities":[{"name":"p1","count":1}],"deliveries":1,"alone":1}]`)
+	// eva shares 60-90 s and 120-150 s with mail between claude's own sessions, so it is never alone.
+	assertReportJSON(t, got.Sections["senders"], `[{"name":"eva","count":2,"sessions":[{"name":"(no session)","count":2}],
+	  "priorities":[{"name":"p1","count":2}],"deliveries":2,"alone":0}]`)
 	assertReportJSON(t, got.Sections["between_sessions"], `[
-	  {"name":"pm","count":3,"priorities":[{"name":"p1","count":1},{"name":"p3","count":2}],"deliveries":2,"alone":0},
-	  {"name":"maint","count":1,"priorities":[{"name":"unranked","count":1}],"deliveries":0,"alone":0},
-	  {"name":"other","count":1,"priorities":[{"name":"p1","count":1}],"deliveries":1,"alone":0}]`)
-	assertReportJSON(t, got.Sections["between_sessions_to"], `[{"name":"maint","count":3},{"name":"other","count":1},{"name":"pm","count":1}]`)
+	  {"name":"pm","count":7,"priorities":[{"name":"p1","count":2},{"name":"p3","count":5}],"deliveries":4,"alone":1},
+	  {"name":"other","count":2,"priorities":[{"name":"p1","count":1},{"name":"p3","count":1}],"deliveries":2,"alone":1},
+	  {"name":"maint","count":1,"priorities":[{"name":"unranked","count":1}],"deliveries":0,"alone":0}]`)
+	assertReportJSON(t, got.Sections["between_sessions_to"],
+		`[{"name":"maint","count":4},{"name":"solo","count":3},{"name":"other","count":2},{"name":"pm","count":1}]`)
 	if _, ok := got.Sections["peer_to"]; ok {
 		t.Fatal("internal peer_to section leaked into the report")
 	}

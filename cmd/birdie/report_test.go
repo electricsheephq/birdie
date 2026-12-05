@@ -263,3 +263,48 @@ func TestReportCLIIsDispatchedByMain(t *testing.T) {
 		t.Fatalf("report main dispatch failed: %v, %q", err, got)
 	}
 }
+
+func TestReportMarkdownShowsSenderPrioritiesAndMailBetweenSessions(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bus.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 30, 4, 5, 6, 0, time.UTC)
+	for id, name := range map[string]string{"a": "pm", "b": "maint"} {
+		if err := st.UpsertSession(ctx, bus.Session{Agent: "claude", ID: id, Name: name, ActiveAt: now, LastSeen: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []bus.Message{
+		{ID: "msg_peer", From: "claude", FromSession: "a", ToSession: "b", Priority: "p1"},
+		{ID: "msg_eva", From: "eva", ToSession: "b", Priority: "p3"},
+	} {
+		m.ThreadID, m.To, m.Status, m.CreatedAt, m.Content = "thr_"+m.ID, "claude", bus.StatusQueued, now.Add(-time.Hour), "x"
+		if err := st.InsertMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MarkDelivered(ctx, "msg_eva", now.Add(-50*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	if err := reportCmd(ctx, []string{"--db", path, "--to", "claude"}, &stdout, now); err != nil {
+		t.Fatal(err)
+	}
+	markdown := stdout.String()
+	for _, want := range []string{
+		"- Excluded self-addressed: 1 (1 between two of its sessions; see Between sessions)\n",
+		"  - eva: 1 (p3 1), in 1 deliveries (1 alone)\n",
+		"- Between sessions (",
+		"  - From:\n    - pm: 1 (p1 1), in 0 deliveries (0 alone)\n  - To: maint 1.\n- Shape:",
+	} {
+		if !strings.Contains(markdown, want) {
+			t.Errorf("Markdown missing %q in:\n%s", want, markdown)
+		}
+	}
+}
