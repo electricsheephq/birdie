@@ -147,6 +147,239 @@ func (f *triageInbox) releases() [][4]int64 {
 
 const positionedTriage = "&at=boundary&triage=1"
 
+const quietTurnClaim = "&at=turn&triage=1&digest=2400"
+
+func (f *triageInbox) reportActiveAt(active time.Time) {
+	f.t.Helper()
+	if err := f.b.ReportSession(context.Background(), "bob", "desk", bus.SessionInput{
+		Name: "work", Tier: bus.TierPush, ActiveAt: active,
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestATriageDigestWaitsForAPauseUntilTheOldestUpdateIsFiftyMinutesOld(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		age, ownerAge time.Duration
+		want          []string
+	}{
+		{"due during a conversation", 40 * time.Minute, time.Minute, nil},
+		{"due after a pause", 40 * time.Minute, 6 * time.Minute, []string{"update"}},
+		{"one millisecond before the limit", 50*time.Minute - time.Millisecond, time.Minute, nil},
+		{"at the limit during a conversation", 50 * time.Minute, time.Minute, []string{"update"}},
+		{"not due during a conversation", 39 * time.Minute, time.Minute, nil},
+		{"not due after a pause", 39 * time.Minute, 6 * time.Minute, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTriageInbox(t)
+			f.setting("triage", "on")
+			f.add("update", "t", "alice", "p3", "status", "running", "")
+			f.now = f.now.Add(tc.age)
+			f.reportActiveAt(f.now)
+			f.claim(quietTurnClaim+fmt.Sprintf("&owner_at=%d", f.now.Add(-tc.ownerAge).UnixMilli()), tc.want...)
+		})
+	}
+}
+
+func TestAStrandedOwnerTurnCannotWakeAColdTriageSession(t *testing.T) {
+	for _, signal := range []string{"", "&owner_busy=1"} {
+		f := newTriageInbox(t)
+		f.setting("triage", "on")
+		start := f.now
+		f.now = start.Add(30 * time.Minute)
+		f.add("update", "t", "alice", "p3", "status", "running", "")
+		f.now = start.Add(75 * time.Minute)
+		f.reportActiveAt(start)
+		// The legacy turn gate also keeps a due P3 behind the cold cache.
+		f.claim("&at=turn&digest=2400")
+		query := quietTurnClaim + fmt.Sprintf("&owner_at=%d", start.UnixMilli()) + signal
+		f.claim(query)
+		f.now = start.Add(80 * time.Minute)
+		f.reportActiveAt(start)
+		f.claim(query)
+		if got := f.row("update"); got.status != bus.StatusQueued || got.release != 0 {
+			t.Fatalf("cold update = %+v, want queued without a release", got)
+		}
+	}
+}
+
+func TestADueDigestReleasesBeforeAStrandedOwnerTurnGoesCold(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	start := f.now
+	f.now = start.Add(5 * time.Minute)
+	f.add("update", "t", "alice", "p3", "status", "running", "")
+	query := quietTurnClaim + fmt.Sprintf("&owner_at=%d", start.UnixMilli())
+	f.now = start.Add(45 * time.Minute)
+	f.claim(query+"&owner_busy=1", "update")
+	f.request("POST", "/v1/messages/update/ack", 204)
+	for _, minute := range []int{50, 55} {
+		f.now = start.Add(time.Duration(minute) * time.Minute)
+		f.claim(query)
+	}
+}
+
+func TestTheQuietHoldDoesNotReleaseEarlyOrCarryADueDigestIntoTheCold(t *testing.T) {
+	const step = 5 * time.Minute
+	for arrival := time.Duration(0); arrival <= time.Hour; arrival += step {
+		for end := time.Duration(0); end <= time.Hour; end += step {
+			for _, busy := range []bool{false, true} {
+				name := fmt.Sprintf("arrival=%s/end=%s/busy=%t", arrival, end, busy)
+				t.Run(name, func(t *testing.T) {
+					checkQuietDigestTimeline(t, arrival, end, busy, step)
+				})
+			}
+		}
+	}
+}
+
+func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy bool, step time.Duration) {
+	t.Helper()
+	const digest = 40 * time.Minute
+	legacy, triage := newTriageInbox(t), newTriageInbox(t)
+	triage.setting("triage", "on")
+	start := triage.now
+	activeAt, ownerAt := start, start
+	legacy.reportActiveAt(activeAt)
+	triage.reportActiveAt(activeAt)
+	dueAt := start.Add(arrival + digest)
+	ageLimit := start.Add(arrival + bus.MaxDigest)
+	legacyReleased, triageReleased := false, false
+	claim := func(f *triageInbox, enabled bool, ownerBusy bool) bool {
+		t.Helper()
+		messages, err := f.b.ReceiveFor(context.Background(), bus.ReceiveInput{
+			Agent: "bob", Session: "desk", At: bus.Turn, Digest: digest, Push: true, Lease: 5 * time.Second,
+			Triage: enabled, OwnerAt: ownerAt, OwnerBusy: ownerBusy,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(messages) != 0
+	}
+	for elapsed := time.Duration(0); elapsed <= 2*time.Hour; elapsed += step {
+		now := start.Add(elapsed)
+		legacy.now, triage.now = now, now
+		if end > 0 && elapsed == end {
+			ownerAt = now
+		}
+		if elapsed == arrival {
+			for _, f := range []*triageInbox{legacy, triage} {
+				f.add("update", "t", "alice", "p3", "status", "running", "")
+			}
+		}
+		ownerBusy := busy && (end == 0 || elapsed < end) && elapsed < bus.MaxDigest
+		// Both claims use the same due rule. There is no previous digest in this timeline.
+		due := !now.Before(dueAt)
+		if !legacyReleased {
+			legacyReleased = claim(legacy, false, ownerBusy)
+			if want := due && now.Sub(activeAt) <= bus.CacheIdle; legacyReleased != want {
+				t.Fatalf("untriaged release at S+%s = %t, want %t", elapsed, legacyReleased, want)
+			}
+		}
+		// Triage uses lastWarm = max(active_at, owner_at). The untriaged claim
+		// reads active_at only, which Hermes reports at turn starts only.
+		lastWarm := activeAt
+		if ownerAt.After(lastWarm) {
+			lastWarm = ownerAt
+		}
+		warm := now.Sub(lastWarm) <= bus.CacheIdle
+		if !triageReleased && claim(triage, true, ownerBusy) {
+			if !due {
+				t.Fatalf("triage released early at S+%s, due at S+%s", elapsed, dueAt.Sub(start))
+			}
+			if !warm {
+				t.Fatalf("triage released in a cold session at S+%s", elapsed)
+			}
+			triageReleased = true
+		}
+		if due && warm && !triageReleased {
+			pause := !ownerBusy && now.Sub(ownerAt) >= bus.QuietGap
+			warmMargin := lastWarm.Add(bus.CacheIdle - bus.QuietGap)
+			if pause || !now.Before(warmMargin) || !now.Before(ageLimit) {
+				t.Fatalf("triage still held a due digest at S+%s (pause=%t, warm margin S+%s, age limit S+%s)",
+					elapsed, pause, warmMargin.Sub(start), ageLimit.Sub(start))
+			}
+		}
+	}
+}
+
+func TestALongOwnerTurnHoldsADueTriageDigestUntilTheOldestUpdateIsFiftyMinutesOld(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	start := f.now
+	f.now = start.Add(5 * time.Minute)
+	f.add("update", "t", "alice", "p3", "status", "running", "")
+	// The warmth margin is at S+60m, after the update reaches age 50m at S+55m.
+	ownerAt := start.Add(15 * time.Minute)
+	query := quietTurnClaim + fmt.Sprintf("&owner_at=%d&owner_busy=1", ownerAt.UnixMilli())
+	f.now = start.Add(45 * time.Minute)
+	f.reportActiveAt(start)
+	f.claim(query)
+	m, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "another update", Priority: "p3"})
+	if err != nil || m.Cost != "held" {
+		t.Fatalf("send cost = %q, err = %v, want held with the saved busy position", m.Cost, err)
+	}
+	f.now = start.Add(55*time.Minute - time.Millisecond)
+	f.reportActiveAt(start)
+	f.claim(query)
+	f.now = start.Add(55 * time.Minute)
+	f.reportActiveAt(start)
+	f.claim(query, "update", m.ID)
+}
+
+func TestAPauseReleasesADueTriageDigest(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	f.add("update", "t", "alice", "p3", "status", "running", "")
+	start := f.now
+	f.now = f.now.Add(40 * time.Minute)
+	f.reportActiveAt(start)
+	query := quietTurnClaim + fmt.Sprintf("&owner_at=%d", f.now.Add(-6*time.Minute).UnixMilli())
+	f.claim(query + "&owner_busy=1")
+	f.claim(query, "update")
+}
+
+func TestReadyMailCarriesATriageDigestDuringAnOwnerTurn(t *testing.T) {
+	f := newTriageInbox(t)
+	f.setting("triage", "on")
+	f.add("update", "t", "alice", "p3", "status", "running", "")
+	f.now = f.now.Add(40 * time.Minute)
+	f.reportActiveAt(f.now)
+	query := quietTurnClaim + fmt.Sprintf("&owner_at=%d", f.now.UnixMilli())
+	f.claim(query)
+	f.add("answer", "t", "alice", "p1", "result", "", "")
+	f.now = f.now.Add(bus.Coalesce)
+	f.claim(query, "answer", "update")
+}
+
+func TestTheTriageTurnSenderNoteAccountsForOwnerActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		idle time.Duration
+		want string
+	}{
+		{"warm", 0, "held: goes in its next digest, within about 40 minutes, or up to 50 if its owner is mid-conversation"},
+		{"cold", bus.CacheIdle + time.Minute, "held: goes in its next digest (one every 40 minutes) while it is active, otherwise with its next turn (at most 12 hours)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTriageInbox(t)
+			f.setting("triage", "on")
+			active := f.now
+			f.now = f.now.Add(tc.idle)
+			f.reportActiveAt(active)
+			f.claim(quietTurnClaim)
+			m, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "an update", Priority: "p3"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Note != tc.want || m.Cost != "held" {
+				t.Fatalf("note = %q, cost = %q, want %q and held", m.Note, m.Cost, tc.want)
+			}
+		})
+	}
+}
+
 func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 	type observation struct {
 		claims, text []string
@@ -154,10 +387,17 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 		rows         []claimRow
 		releases     [][4]int64
 	}
-	run := func(t *testing.T, setting, query string, digest time.Duration) observation {
+	run := func(t *testing.T, setting, query string, digest time.Duration, ownerSignal bool) observation {
 		f := newTriageInbox(t)
 		f.setting("triage", setting)
-		_, initial := f.claim(query)
+		claim := func(want ...string) ([]bus.Message, string) {
+			q := query
+			if ownerSignal {
+				q += fmt.Sprintf("&owner_at=%d&owner_busy=1", f.now.UnixMilli())
+			}
+			return f.claim(q, want...)
+		}
+		_, initial := claim()
 		note, err := f.b.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p3"})
 		if err != nil {
 			t.Fatal(err)
@@ -182,11 +422,11 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 			want = append([]string{"ready"}, want...)
 		} else {
 			f.now = f.now.Add(bus.DigestEvery)
-			_, beforeDigest := f.claim(query)
+			_, beforeDigest := claim()
 			out.claims = append(out.claims, beforeDigest)
 			f.now = f.now.Add(digest - bus.DigestEvery)
 		}
-		msgs, raw := f.claim(query, want...)
+		msgs, raw := claim(want...)
 		out.claims = append(out.claims, raw)
 		out.releases = f.releases()
 		for _, m := range msgs {
@@ -202,7 +442,7 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 		{"boundary", "&at=boundary", 0}, {"turn", "&at=turn&digest=2400", 40 * time.Minute},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
-			want := run(t, "", leg.position, leg.digest)
+			want := run(t, "", leg.position, leg.digest, false)
 			for _, body := range want.claims {
 				for _, key := range []string{"trail", "folded", "more", "digest"} {
 					if strings.Contains(body, fmt.Sprintf("%q:", key)) {
@@ -219,8 +459,10 @@ func TestTriageOffAndOldClientsKeepTheIdenticalClaim(t *testing.T) {
 			}
 			capable := leg.position + "&triage=1"
 			for _, tc := range [][2]string{{"", capable}, {"off", capable}, {"on", leg.position}} {
-				if got := run(t, tc[0], tc[1], leg.digest); !reflect.DeepEqual(got, want) {
-					t.Errorf("setting %q, query %q changed the baseline: got %+v, want %+v", tc[0], tc[1], got, want)
+				for _, ownerSignal := range []bool{false, true} {
+					if got := run(t, tc[0], tc[1], leg.digest, ownerSignal); !reflect.DeepEqual(got, want) {
+						t.Errorf("setting %q, query %q, owner signal=%t changed the baseline: got %+v, want %+v", tc[0], tc[1], ownerSignal, got, want)
+					}
 				}
 			}
 		})

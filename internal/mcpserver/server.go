@@ -38,6 +38,8 @@ const (
 var supportedProtocols = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
 type Server struct {
+	focusHold atomic.Pointer[bus.Session]
+
 	// pullOnly: someone made this session pull-only (birdie session
 	// pull-only), as the bus said when it last reported.
 	pullOnly atomic.Bool
@@ -352,7 +354,7 @@ func (s *Server) instructions() string {
 	default:
 		text += "\n- Call check_inbox to see new messages. Tool results here mention when any are waiting."
 	}
-	return text
+	return text + "\n- Use hold_inbox to pause ordinary pushes to your session for up to 12 hours."
 }
 
 func (s *Server) currentHost() Host {
@@ -394,6 +396,10 @@ func (s *Server) pushing() bool { return s.tier() == bus.TierPush }
 func (s *Server) syncSession(ctx context.Context, h Host) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
+	s.syncSessionLocked(ctx, h)
+}
+
+func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	info := h.Session()
 	s.convMu.Lock()
 	old := s.c.Session()
@@ -427,12 +433,14 @@ func (s *Server) syncSession(ctx context.Context, h Host) {
 	if s.replaces == info.ID {
 		s.replaces = ""
 	}
-	pullOnly, err := s.c.ReportSession(ctx, info.ID, bus.SessionInput{
+	session, err := s.c.ReportSessionState(ctx, info.ID, bus.SessionInput{
 		Name: info.Name, Cwd: info.Cwd, Branch: gitBranch(info.Cwd), Tier: s.canTier(), State: info.State, ActiveAt: info.ActiveAt,
 		Replaces: s.replaces,
 	})
 	if err == nil {
-		s.pullOnly.Store(pullOnly)
+		s.pullOnly.Store(session.PullOnly)
+		session.ID = info.ID
+		s.focusHold.Store(&session)
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -513,8 +521,25 @@ func (s *Server) pump(ctx context.Context) {
 		// queue: the conversation changed (/clear), so they wait for the old
 		// one, or the bridge can't tell which conversation it serves.
 		var stop error
-		failed, relearn := false, false
+		failed, relearn, heldBack := false, false, false
 		b := s.newBatch(ctx)
+		checkedHold := false
+		focusHeld := func(m bus.Message) bool {
+			if !s.focusHeld(polled, m) {
+				return false
+			}
+			// A claim may race a newly set hold or an external clear.
+			// Refresh once before giving back a frame that may be its release.
+			if h := s.currentHost(); !checkedHold && h != nil {
+				checkedHold = true
+				s.syncSession(ctx, h)
+			}
+			if s.focusHeld(polled, m) {
+				heldBack = true
+				return true
+			}
+			return false
+		}
 		var ready, alreadyShown []bus.Message
 		for _, m := range msgs {
 			// The conversation can change between members or while a
@@ -537,6 +562,10 @@ func (s *Server) pump(ctx context.Context) {
 			}
 			if s.route(m) {
 				continue // the waiter confirms it, or gives it back
+			}
+			if focusHeld(m) {
+				b.nack(m)
+				continue
 			}
 			if s.pullOnly.Load() {
 				// Taken just before it was made pull-only: back to the queue
@@ -568,6 +597,13 @@ func (s *Server) pump(ctx context.Context) {
 			b.ack(m)
 		}
 		var shown, returned []bus.Message
+		ready = slices.DeleteFunc(ready, func(m bus.Message) bool {
+			if focusHeld(m) {
+				b.nack(m)
+				return true
+			}
+			return false
+		})
 		if len(ready) > 0 {
 			if stop == nil {
 				stop = s.check(polled, pollConv)
@@ -623,7 +659,8 @@ func (s *Server) pump(ctx context.Context) {
 			unsure = 0
 		}
 		switch {
-		case failed:
+		case failed, heldBack:
+			// A stale hold or a failed refresh can give us the same rows again.
 			pause(ctx, 5*time.Second)
 		case stop != nil:
 			// Can't tell which conversation: most often a registry read that
@@ -636,6 +673,11 @@ func (s *Server) pump(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (s *Server) focusHeld(session string, m bus.Message) bool {
+	hold := s.focusHold.Load()
+	return hold != nil && hold.ID == session && hold.HoldUntil.After(time.Now()) && !bus.PassesHold(m)
 }
 
 // unsureRetry is how soon the pump tries again when the host couldn't tell

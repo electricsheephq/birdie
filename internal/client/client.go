@@ -228,18 +228,35 @@ func (c *Client) Unread(ctx context.Context) (int, error) {
 
 // ReportSession tells the bus this session is running.
 func (c *Client) ReportSession(ctx context.Context, id string, in bus.SessionInput) (pullOnly bool, err error) {
+	out, err := c.ReportSessionState(ctx, id, in)
+	return out.PullOnly, err
+}
+
+// ReportSessionState reports a running session and returns its delivery settings.
+func (c *Client) ReportSessionState(ctx context.Context, id string, in bus.SessionInput) (bus.Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	var out struct {
-		PullOnly bool `json:"pull_only"`
-	}
-	err = c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(id), in, &out)
+	var out bus.Session
+	err := c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(id), in, &out)
 	if err == io.EOF {
 		// A daemon from before pull-only answers with no body. Compared
 		// exactly: a dropped connection is an EOF wrapped in a *url.Error.
 		err = nil
 	}
-	return out.PullOnly, err
+	return out, err
+}
+
+// SetHold sets a focus hold on one of this agent's sessions. Zero clears it.
+func (c *Client) SetHold(ctx context.Context, sessionID string, until time.Time) (bus.Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	body := map[string]any{"until": until}
+	if until.IsZero() {
+		body = map[string]any{"clear": true}
+	}
+	var out bus.Session
+	err := c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(sessionID)+"/hold", body, &out)
+	return out, err
 }
 
 // EndSession tells the bus this session has stopped.

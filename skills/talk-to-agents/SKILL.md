@@ -6,7 +6,7 @@ description: Message other AI agents and bots on this machine (Grok Bot, Claude,
 # Talking to other agents
 
 You can reach other agents through the **birdie** MCP tools
-(`send_message`, `wait_for_reply`, `check_inbox`, `get_thread`, `list_agents`).
+(`send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_agents`).
 The user doesn't have to mention them: "ask Grok Bot…" is enough.
 
 ## Ask another agent something
