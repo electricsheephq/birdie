@@ -92,6 +92,8 @@ var addedColumns = []struct{ table, column, def string }{
 	{"messages", "release_id", "INTEGER NOT NULL DEFAULT 0"},
 	{"messages", "folded_into", "TEXT NOT NULL DEFAULT ''"},
 	{"sessions", "hold_until", "INTEGER NOT NULL DEFAULT 0"},
+	{"messages", "acked_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"messages", "ack_note", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const (
@@ -100,7 +102,7 @@ const (
 	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
-	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != ''`
+	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.acked_at, m.ack_note`
 )
 
 type SQLite struct {
@@ -359,9 +361,10 @@ type traceScanner struct {
 }
 
 func (s *traceScanner) Scan(dest ...any) error {
-	var delivered int64
-	err := s.rows.Scan(append(dest, &delivered, &s.trace.TakenBy, &s.trace.Released, &s.trace.Folded)...)
+	var delivered, acked int64
+	err := s.rows.Scan(append(dest, &delivered, &s.trace.TakenBy, &s.trace.Released, &s.trace.Folded, &acked, &s.trace.AckNote)...)
 	s.trace.DeliveredAt = unixMilli(delivered)
+	s.trace.AckedAt = unixMilli(acked)
 	return err
 }
 
@@ -998,6 +1001,47 @@ func (s *SQLite) returnClaim(ctx context.Context, id, agent string, leaseUntil i
 		return nil, err
 	}
 	return ids, nil
+}
+
+func (s *SQLite) MarkAcked(ctx context.Context, id, agent, session, note string, at time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var sender, recipient, status, taker, toSession string
+	var ackedAt int64
+	err = tx.QueryRowContext(ctx, `SELECT sender, recipient, status, taken_by, to_session, acked_at
+		FROM messages WHERE id = ?`, id).Scan(&sender, &recipient, &status, &taker, &toSession, &ackedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return bus.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if recipient != agent {
+		return bus.ErrNotFound
+	}
+	if taker == "" {
+		taker = toSession
+	}
+	if taker != session || (sender == recipient && session == "") {
+		return fmt.Errorf("%w: only the session that received this message can acknowledge it", bus.ErrForbidden)
+	}
+	switch status {
+	case bus.StatusClaimed, bus.StatusDelivered, bus.StatusReplied:
+	default:
+		return fmt.Errorf("%w: this message hasn't been shown to you yet", bus.ErrForbidden)
+	}
+	if ackedAt != 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET acked_at = ?, ack_note = ? WHERE id = ? AND acked_at = 0`,
+		at.UnixMilli(), note, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLite) MarkReplied(ctx context.Context, id, agent, session string, sameAgent bool) (bool, error) {

@@ -2,12 +2,190 @@ package bus_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"birdie/internal/bus"
 )
+
+func TestAnAckIsRecordedAndShownToTheSender(t *testing.T) {
+	p := newPriorityInbox(t)
+	m := p.send(t, "alice", "p1", "update")
+	p.ack(t, p.claim(t, "", m.ID))
+	*p.now = p.now.Add(time.Second)
+	if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, "  noted  "); err != nil {
+		t.Fatal(err)
+	}
+	r := threadReceipt(t, p.Bus, m)
+	if r.State != "acked" || !r.AckedAt.Equal(*p.now) || r.AckNote != "noted" {
+		t.Fatalf("sender's thread receipt = %+v", r)
+	}
+	sent, err := p.Sent(t.Context(), "alice", "", p.now.Add(-time.Hour), false, 1)
+	if err != nil || len(sent) != 1 || sent[0].Receipt == nil || *sent[0].Receipt != r {
+		t.Fatalf("sender's sent receipt = %+v, %v", sent, err)
+	}
+}
+
+func TestAnAckSendsNothingAndWakesNoOne(t *testing.T) {
+	p := newPriorityInbox(t)
+	ctx := t.Context()
+	root := p.send(t, "alice", "p1", "run the check")
+	p.ack(t, p.claim(t, "", root.ID))
+	question := holdSend(t, p.Bus, "bob", bus.SendInput{
+		FromSession: "desk", InReplyTo: root.ID, Content: bus.ClarifyMarker + "\n1. Which check?",
+	})
+	holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "alice", Thread: root.ThreadID}, question.ID)
+	before, err := p.Thread(ctx, root.ThreadID, "bob")
+	if err != nil || len(before) != 2 || bus.ThreadStatus(before) != bus.ThreadAwaitingClarification {
+		t.Fatalf("before acknowledgement = %+v, %v", before, err)
+	}
+	senderWake, stopSender := p.WatchWakeups("bob")
+	defer stopSender()
+	recipientWake, stopRecipient := p.WatchWakeups("alice")
+	defer stopRecipient()
+	if err := p.Acknowledge(ctx, "alice", "", question.ID, "seen"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-senderWake:
+		t.Error("acknowledgement woke the sender")
+	case <-recipientWake:
+		t.Error("acknowledgement woke the recipient")
+	default:
+	}
+	after, err := p.Thread(ctx, root.ThreadID, "bob")
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("after acknowledgement = %+v, %v", after, err)
+	}
+	if after[1].Status != bus.StatusDelivered || bus.ThreadStatus(after) != bus.ThreadAwaitingClarification {
+		t.Fatalf("status = %s, thread status = %s", after[1].Status, bus.ThreadStatus(after))
+	}
+	if n, err := p.Unread(ctx, bus.ReceiveInput{Agent: "bob", Session: "desk"}); err != nil || n != 0 {
+		t.Fatalf("sender's unread = %d, %v", n, err)
+	}
+	if got, err := p.Receive(ctx, "bob", root.ThreadID, 10*time.Millisecond); err != nil || len(got) != 0 {
+		t.Fatalf("sender's receive = %+v, %v", got, err)
+	}
+}
+
+func TestOnlyTheSessionThatTookAMessageCanAckIt(t *testing.T) {
+	p := newPriorityInbox(t)
+	p.report(t, *p.now)
+	report(t, p.Bus, "bob", "sender", "sender", bus.TierPush, *p.now)
+	m := holdSend(t, p.Bus, "bob", bus.SendInput{FromSession: "sender", To: "bob/desk", Content: "update"})
+	p.ack(t, p.claim(t, "", m.ID))
+	for _, session := range []string{"sender", "other", ""} {
+		err := p.Acknowledge(t.Context(), "bob", session, m.ID, "")
+		if !errors.Is(err, bus.ErrForbidden) || !strings.Contains(err.Error(), "only the session that received this message can acknowledge it") {
+			t.Errorf("acknowledgement from session %q = %v, want a session refusal", session, err)
+		}
+	}
+	if r := threadReceipt(t, p.Bus, m); !r.AckedAt.IsZero() {
+		t.Fatalf("a refused acknowledgement was recorded: %+v", r)
+	}
+	if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAMessageNotShownYetCannotBeAcked(t *testing.T) {
+	p := newPriorityInbox(t)
+	m := p.send(t, "alice", "p1", "update")
+	err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, "")
+	if !errors.Is(err, bus.ErrForbidden) || !strings.Contains(err.Error(), "this message hasn't been shown to you yet") {
+		t.Fatalf("queued acknowledgement = %v", err)
+	}
+	p.claim(t, "", m.ID)
+	if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, "seen"); err != nil {
+		t.Fatal(err)
+	}
+	if r := threadReceipt(t, p.Bus, m); r.State != "showing" || !r.AckedAt.Equal(*p.now) || r.AckNote != "seen" {
+		t.Fatalf("claimed receipt = %+v", r)
+	}
+}
+
+func TestASecondAckChangesNothing(t *testing.T) {
+	p := newPriorityInbox(t)
+	m := p.send(t, "alice", "p1", "update")
+	p.ack(t, p.claim(t, "", m.ID))
+	start, done := make(chan struct{}), make(chan error, 2)
+	for _, note := range []string{"first candidate", "second candidate"} {
+		go func() {
+			<-start
+			done <- p.Acknowledge(t.Context(), "bob", "desk", m.ID, note)
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	first := threadReceipt(t, p.Bus, m)
+	if !first.AckedAt.Equal(*p.now) || (first.AckNote != "first candidate" && first.AckNote != "second candidate") {
+		t.Fatalf("receipt after concurrent acknowledgements = %+v", first)
+	}
+	*p.now = p.now.Add(time.Second)
+	if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, "later"); err != nil {
+		t.Fatal(err)
+	}
+	if r := threadReceipt(t, p.Bus, m); r != first {
+		t.Fatalf("repeat changed receipt from %+v to %+v", first, r)
+	}
+}
+
+func TestAnAckNoteIsShortAndNotAQuestion(t *testing.T) {
+	p := newPriorityInbox(t)
+	m := p.send(t, "alice", "p1", "update")
+	p.ack(t, p.claim(t, "", m.ID))
+	good := strings.Repeat("界", 200)
+	for _, tc := range []struct{ note, want string }{
+		{good + "界", "an ack note is at most 200 characters; send a message instead"},
+		{"  " + bus.ClarifyMarker + "\n1. Which check?", "an ack can't ask a question; send a message"},
+	} {
+		err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, tc.note)
+		if !errors.Is(err, bus.ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("want %q, got %v", tc.want, err)
+		}
+		if r := threadReceipt(t, p.Bus, m); r.State != bus.StatusDelivered || !r.AckedAt.IsZero() || r.AckNote != "" {
+			t.Errorf("refused note changed receipt: %+v", r)
+		}
+	}
+	if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, good); err != nil {
+		t.Fatal(err)
+	}
+	if r := threadReceipt(t, p.Bus, m); r.AckNote != good {
+		t.Fatalf("200-character note was not stored: %+v", r)
+	}
+}
+
+func TestAnAckForAnotherAgentsMessageIsNotFound(t *testing.T) {
+	p := newPriorityInbox(t)
+	m := p.send(t, "alice", "p1", "update")
+	p.ack(t, p.claim(t, "", m.ID))
+	for _, id := range []string{m.ID, "missing"} {
+		if err := p.Acknowledge(t.Context(), "carol", "desk", id, ""); !errors.Is(err, bus.ErrNotFound) {
+			t.Errorf("acknowledgement for another agent's message or a missing message = %v, want not found", err)
+		}
+	}
+}
+
+func TestARepliedMessageKeepsItsAckTime(t *testing.T) {
+	p := newPriorityInbox(t)
+	m := p.send(t, "alice", "p1", "update")
+	p.ack(t, p.claim(t, "", m.ID))
+	ackedAt := *p.now
+	if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, "seen"); err != nil {
+		t.Fatal(err)
+	}
+	*p.now = p.now.Add(time.Second)
+	holdSend(t, p.Bus, "bob", bus.SendInput{FromSession: "desk", InReplyTo: m.ID, Content: "done"})
+	if r := threadReceipt(t, p.Bus, m); r.State != bus.StatusReplied || !r.AckedAt.Equal(ackedAt) || r.AckNote != "seen" {
+		t.Fatalf("replied receipt = %+v", r)
+	}
+}
 
 func threadReceipt(t *testing.T, b *bus.Bus, sent bus.Message) bus.Receipt {
 	t.Helper()

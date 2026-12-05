@@ -2,15 +2,35 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+func (b *Bus) Acknowledge(ctx context.Context, agent, session, id, note string) error {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > MaxAckNote {
+		return fmt.Errorf("%w: an ack note is at most %d characters; send a message instead", ErrInvalid, MaxAckNote)
+	}
+	if AsksQuestions(Message{Content: note}) {
+		return fmt.Errorf("%w: an ack can't ask a question; send a message", ErrInvalid)
+	}
+	m, err := b.store.GetMessage(ctx, id)
+	if err != nil {
+		return err
+	}
+	if IsSystemSender(m.From) {
+		return fmt.Errorf("%w: birdie notices need no acknowledgement", ErrInvalid)
+	}
+	return b.store.MarkAcked(ctx, id, agent, session, note, b.now())
+}
 
 func (b *Bus) receipt(ctx context.Context, m Message, to Agent) *Receipt {
 	if m.Trace == nil || IsSystemSender(m.From) {
 		return nil
 	}
-	r := &Receipt{State: m.Status}
+	r := &Receipt{State: m.Status, AckedAt: m.Trace.AckedAt, AckNote: m.Trace.AckNote}
 	switch m.Status {
 	case StatusQueued:
 		note, cost := b.deliveryNote(ctx, to, m)
@@ -20,6 +40,10 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent) *Receipt {
 		}
 	case StatusClaimed:
 		r.State = "showing"
+	case StatusDelivered:
+		if !r.AckedAt.IsZero() {
+			r.State = "acked"
+		}
 	}
 	if m.Status == StatusClaimed || m.Status == StatusDelivered || m.Status == StatusReplied {
 		id := m.Trace.TakenBy

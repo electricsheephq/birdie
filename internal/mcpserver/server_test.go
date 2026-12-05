@@ -155,7 +155,7 @@ func TestToolsRoundTrip(t *testing.T) {
 	s, cursor := setup(t, false)
 
 	tools := s.call("tools/list", map[string]any{})["tools"].([]any)
-	if len(tools) != 7 {
+	if len(tools) != 8 {
 		t.Fatalf("got %d tools", len(tools))
 	}
 
@@ -174,6 +174,62 @@ func TestToolsRoundTrip(t *testing.T) {
 	msgs := got["messages"].([]any)
 	if len(msgs) != 1 || msgs[0].(map[string]any)["content"] != "all green" {
 		t.Fatalf("wait_for_reply = %v", got)
+	}
+}
+
+func TestAckMessageRecordsAndRefuses(t *testing.T) {
+	s, cursor := setup(t, false)
+	call := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		return s.call("tools/call", map[string]any{"name": name, "arguments": args})
+	}
+	list := s.call("tools/list", map[string]any{})["tools"].([]any)
+	found := false
+	for _, entry := range list {
+		tool := entry.(map[string]any)
+		if tool["name"] == "ack_message" {
+			schema := tool["inputSchema"].(map[string]any)
+			required := schema["required"].([]any)
+			if len(required) != 1 || required[0] != "message_id" {
+				t.Fatalf("ack_message required fields = %v", required)
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("ack_message is missing from tools/list")
+	}
+
+	ctx := t.Context()
+	m, err := cursor.Send(ctx, bus.SendInput{To: "claude", Content: "confirm receipt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack := func(note string) map[string]any {
+		return call("ack_message", map[string]any{"message_id": m.ID, "note": note})
+	}
+	if refused := ack("seen"); refused["isError"] != true {
+		t.Fatalf("ack_message for queued mail = %v", refused)
+	}
+	inbox := toolJSON(t, call("check_inbox", nil))["messages"].([]any)
+	if len(inbox) != 1 || inbox[0].(map[string]any)["id"] != m.ID {
+		t.Fatalf("check_inbox did not show the message: %v", inbox)
+	}
+	result := ack("seen")
+	got := result["content"].([]any)[0].(map[string]any)["text"]
+	if result["isError"] != false || got != "Acknowledged. Nothing was sent." {
+		t.Fatalf("ack_message = %v", result)
+	}
+	thread, err := cursor.Thread(ctx, m.ThreadID)
+	if err != nil || len(thread) != 1 || thread[0].Receipt == nil || thread[0].Receipt.AckedAt.IsZero() || thread[0].Receipt.AckNote != "seen" {
+		t.Fatalf("acknowledged thread = %+v, %v", thread, err)
+	}
+
+	legacy := toolJSON(t, call("send_message", map[string]any{"to": "cursor", "content": "received", "kind": "ack"}))
+	msgs, err := cursor.Inbox(ctx, "", 0)
+	if err != nil || len(msgs) != 1 || msgs[0].ID != legacy["message_id"] || msgs[0].Status != bus.StatusDelivered || msgs[0].Meta["kind"] != "ack" {
+		t.Fatalf("legacy kind ack delivery = %+v, %v", msgs, err)
 	}
 }
 

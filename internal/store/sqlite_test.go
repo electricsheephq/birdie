@@ -12,13 +12,14 @@ import (
 	"birdie/internal/store"
 )
 
-// A database from before sessions existed must open and keep its messages.
-func TestOpenUpgradesOldDatabase(t *testing.T) {
+func oldMessageDatabase(t *testing.T) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "bus.db")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	if _, err := db.Exec(`
 CREATE TABLE messages (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, thread_id TEXT NOT NULL,
@@ -30,8 +31,12 @@ INSERT INTO messages (id, thread_id, sender, recipient, content, status, created
 VALUES ('msg_old', 'thr_old', 'a', 'b', 'hello', 'queued', 1);`); err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
+	return path
+}
 
+// A database from before sessions existed must open and keep its messages.
+func TestOpenUpgradesOldDatabase(t *testing.T) {
+	path := oldMessageDatabase(t)
 	for range 2 { // opening again must not try to add the columns twice
 		st, err := store.Open(path)
 		if err != nil {
@@ -53,6 +58,53 @@ VALUES ('msg_old', 'thr_old', 'a', 'b', 'hello', 'queued', 1);`); err != nil {
 			t.Fatalf("old row priority = %d, %v, want -1", priority, err)
 		}
 	}
+}
+
+func TestOpeningAnOlderDatabaseAddsTheAckColumns(t *testing.T) {
+	path := oldMessageDatabase(t)
+	ctx := t.Context()
+	readAck := func(wantAt int64, wantNote string) {
+		t.Helper()
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		var at int64
+		var note string
+		err = raw.QueryRowContext(ctx, `SELECT acked_at, ack_note FROM messages WHERE id = 'msg_old'`).Scan(&at, &note)
+		if err != nil || at != wantAt || note != wantNote {
+			t.Fatalf("stored acknowledgement = %d, %q, %v; want %d, %q", at, note, err, wantAt, wantNote)
+		}
+	}
+	for range 2 {
+		st, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+		readAck(0, "")
+	}
+
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Truncate(time.Millisecond)
+	err = st.MarkDelivered(ctx, "msg_old", at)
+	if err == nil {
+		err = st.MarkAcked(ctx, "msg_old", "b", "", "seen", at)
+	}
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	readAck(at.UnixMilli(), "seen")
 }
 
 func TestSentListsOnlyTheCallingSessionsMail(t *testing.T) {
