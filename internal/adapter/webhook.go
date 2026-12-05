@@ -48,7 +48,7 @@ func (w *Webhook) Deliver(ctx context.Context, to bus.Agent, m bus.Message) erro
 	if w.PublicURL != "" {
 		envelope["reply_to"] = map[string]string{
 			"url":  strings.TrimRight(w.PublicURL, "/") + "/v1/messages",
-			"body": fmt.Sprintf(`{"to": %q, "in_reply_to": %q, "content": "<your reply>"}`, m.From, m.ID),
+			"body": fmt.Sprintf(`{"to": %q, "in_reply_to": %q, "content": "<your reply>", "kind": "result"}`, m.From, m.ID),
 			"auth": "Authorization: Bearer <your birdie token>",
 		}
 	}
