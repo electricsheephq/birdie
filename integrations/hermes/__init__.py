@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -110,6 +111,14 @@ def load_config():
 def digest_seconds(config):
     minutes = config.get("digest_minutes")
     return 60 * (max(10, min(50, minutes)) if type(minutes) is int else 20)
+
+
+def supports_muting(ctx):
+    try:
+        from hermes_cli.plugins_injection import QUIET_LEVELS
+        return "full" in QUIET_LEVELS and "quiet" in inspect.signature(ctx.inject_message).parameters
+    except Exception:
+        return False
 
 
 def hermes_gave_up():
@@ -324,6 +333,10 @@ def is_reply(message):
     return message.get("from") not in ("birdie", "agent-bus") and bool(message.get("in_reply_to"))
 
 
+def can_mute(message):
+    return message.get("priority") != "p0" and not is_reply(message)
+
+
 def pushed_tail(message):
     """The pushed wording after a message's frame or pointer, by the same cases as frame()."""
     if message.get("from") in ("birdie", "agent-bus"):
@@ -453,6 +466,7 @@ class Conversation:
         self.is_session = is_session
         self.parent_session_id = ""
         self.route = ""
+        self.surface = ""
         self.restart_record = None
         self.restored = False
         self.wake = False
@@ -541,6 +555,8 @@ class Network:
         self.agent = config["agent"]
         self.bus = Bus(config["url"])
         self.digest_seconds = digest_seconds(config)
+        self.mute_supported = supports_muting(ctx)
+        self.mute_pushes = config.get("quiet_pushes", True) is True
         self.lock = threading.RLock()
         self.session_locks = {}  # bus session id -> lock (session_lock)
         self.conversations = {}
@@ -610,6 +626,7 @@ class Network:
         try:
             config = load_config()
             self.digest_seconds = digest_seconds(config)
+            self.mute_pushes = config.get("quiet_pushes", True) is True
             return config.get("wake") is True
         except (OSError, ValueError):
             return False
@@ -802,6 +819,7 @@ class Network:
                     continue
                 conversation = Conversation(ident, record["name"], record["cwd"], True)
                 conversation.route = record["route"]
+                conversation.surface = surface
                 conversation.restart_record = record
                 conversation.restored = True
                 conversation.wake = self.can_wake(conversation, surface)
@@ -929,6 +947,7 @@ class Network:
                 route = self.route()
                 if not route and platform in MESSAGING_SURFACES:
                     surface = platform  # A messaging turn can't use the CLI's keyless wake.
+                conversation.surface = surface
                 if route or conversation.restart_record is None:
                     conversation.active_at = now()
                 conversation.wake = self.can_wake(conversation, surface)
@@ -1168,24 +1187,63 @@ class Network:
     def deliver_digest(self, conversation, messages):
         # Hermes queues a push behind a running owner turn. Even after the 50-minute hold limit,
         # the digest is shown when that turn ends.
+        # Where pushes can be muted, replies and urgent mail go in a push that stays visible,
+        # with the P3 updates that ride them: triage puts a ride right after its ready row,
+        # so a P3 row goes with the nearest ready row before it on its thread. The other
+        # updates go in a muted push. Elsewhere the claim stays one push, as without muting.
+        split = self.can_mute_pushes(conversation)
+        leads = {}  # thread id -> the last ready (non-P3) row seen on it
+        visible, mutable = [], []
+        for message in messages:
+            thread = message.get("thread_id")
+            if message.get("priority") != "p3":
+                leads[thread] = message
+            lead = leads.get(thread, message) if thread else message
+            group = mutable if split and can_mute(message) and can_mute(lead) else visible
+            group.append(message)
+
         # A claim with P3 shares a push with any ready mail carrying it. Bound the
         # rendered text as well, since frames and metadata add to the bus's body budget.
+        # The visible and the muted push are separate turns: each shows the digest heading
+        # once, on its first push that shows a digest row.
         end_size = len(END_ANSWER.encode()) + 2  # push_text's last line
         if any(m.get("digest") for m in messages):
             end_size += len(DIGEST_HEADING.format(len(messages)).encode()) + 1
-        show_digest = True
-        batch, size = [], end_size
-        for message in messages:
-            frame_size = len(push_frame(message).encode()) + 2
-            if batch and size + frame_size > MAX_DIGEST_PUSH_BYTES:
-                if self.deliver(conversation, *batch, show_digest=show_digest):
-                    show_digest = False
-                batch, size = [], end_size
-            batch.append(message)
-            size += frame_size
-        self.deliver(conversation, *batch, show_digest=show_digest)
+        for group, mute in ((visible, False), (mutable, None)):
+            show_digest = True
+            batch, size = [], end_size
+            for message in group:
+                frame_size = len(push_frame(message).encode()) + 2
+                if batch and size + frame_size > MAX_DIGEST_PUSH_BYTES:
+                    if self.deliver(conversation, *batch, show_digest=show_digest, mute=mute):
+                        show_digest = False
+                    batch, size = [], end_size
+                batch.append(message)
+                size += frame_size
+            if batch:
+                self.deliver(conversation, *batch, show_digest=show_digest, mute=mute)
 
-    def deliver(self, conversation, message, *more, show_digest=True):
+    def can_mute_pushes(self, conversation):
+        """Whether a push into this conversation can be fully muted: a keyed messaging chat
+        on a core with quiet="full", with quiet_pushes on."""
+        return (self.mute_supported and self.mute_pushes and bool(conversation.route)
+                and conversation.surface in MESSAGING_SURFACES)
+
+    def inject_push(self, text, conversation, messages, mute=None):
+        """mute=False keeps the push visible (a digest's visible group, even a batch of
+        rides only); otherwise it is muted where possible when every message can be."""
+        route = conversation.route
+        if mute is not False and self.can_mute_pushes(conversation) and all(can_mute(m) for m in messages):
+            try:
+                accepted = self.ctx.inject_message(text, session_key=route, quiet="full")
+            except TypeError:
+                accepted = False
+            if accepted is not False:
+                return bool(accepted)
+            log.debug("birdie: Hermes refused a muted push, retrying without quiet")
+        return bool(self.ctx.inject_message(text, session_key=route or None))
+
+    def deliver(self, conversation, message, *more, show_digest=True, mute=None):
         """Puts mail into the conversation. Hermes accepting it only means the
         turn is scheduled: the gateway can still drop it after that. So where Hermes
         shows the plugin its turns, the message is confirmed when a turn shows it
@@ -1239,7 +1297,7 @@ class Network:
                     self.return_unshown(conversation, ready, reserved)
                     return
                 try:
-                    accepted = bool(self.ctx.inject_message(text, session_key=conversation.route or None))
+                    accepted = self.inject_push(text, conversation, ready, mute)
                 except Exception:
                     log.warning("birdie: Hermes refused a message", exc_info=True)
             showed_digest = accepted and show_digest and any(m.get("digest") for m in ready)
