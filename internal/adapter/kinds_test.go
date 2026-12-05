@@ -51,3 +51,27 @@ func TestACPAndWebhookShowKindStateAndVia(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookReplyTemplateSetsKind(t *testing.T) {
+	payloads := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		payloads <- payload
+	}))
+	defer server.Close()
+	m := bus.Message{ID: "msg_1", ThreadID: "thr_1", From: "alice", To: "grok-bot", Content: "question"}
+	if err := (&Webhook{PublicURL: "http://birdie.example"}).Deliver(context.Background(), bus.Agent{Config: map[string]string{"url": server.URL}}, m); err != nil {
+		t.Fatal(err)
+	}
+	envelope, _ := (<-payloads)["birdie"].(map[string]any)
+	replyTo, _ := envelope["reply_to"].(map[string]any)
+	var body map[string]string
+	if err := json.Unmarshal([]byte(replyTo["body"].(string)), &body); err != nil || body["kind"] != "result" || body["in_reply_to"] != "msg_1" {
+		t.Fatalf("reply template = %v (err %v)", replyTo["body"], err)
+	}
+}
