@@ -676,6 +676,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		return Message{}, err
 	}
 	toSession := pinned
+	var overridden string
 	var others []SessionRef // running sessions with the name that were passed over
 	name := addr.Session
 	if addr.Session != "" {
@@ -683,7 +684,12 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		if err != nil {
 			return Message{}, err
 		}
-		toSession, others = s.ID, more
+		if in.InReplyTo != "" && from != to.Name && to.Name == parent.From &&
+			parent.FromSession != "" && parent.FromSession != s.ID && b.running(ctx, to.Name, parent.FromSession) {
+			toSession, overridden = parent.FromSession, s.ID
+		} else {
+			toSession, others = s.ID, more
+		}
 	} else if in.InReplyTo == "" && thread != "" {
 		// A follow-up in a thread goes where an answer would.
 		if toSession, err = b.store.ThreadSession(ctx, thread, from, to.Name); err != nil {
@@ -756,6 +762,15 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if len(others) > 0 {
 		m.OtherSessions = others
 		m.Note += "; " + othersNote(to, name, others)
+	}
+	if overridden != "" {
+		asker := b.sessionLabel(ctx, to, toSession)
+		named := b.sessionLabel(ctx, to, overridden)
+		if asker == named {
+			// Two sessions can share a name; the ids tell them apart.
+			asker, named = asker+" "+toSession, named+" "+overridden
+		}
+		m.Note += fmt.Sprintf(". This answer goes to the session that asked (%s), not %s. To reach %s instead, send with thread_id and no in_reply_to.", asker, named, named)
 	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
