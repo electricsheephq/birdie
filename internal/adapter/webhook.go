@@ -52,14 +52,23 @@ func (w *Webhook) Deliver(ctx context.Context, to bus.Agent, m bus.Message) erro
 			"auth": "Authorization: Bearer <your birdie token>",
 		}
 	}
-	body, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"source":    m.From,
 		"task":      m.Content,
 		"context":   m.Meta["context"],
 		"wanted":    m.Meta["wanted"],
 		"birdie":    envelope,
 		"agent_bus": envelope, // routines pasted before the rename read this
-	})
+	}
+	for _, key := range []string{"kind", "state"} {
+		if value := m.Meta[key]; value != "" {
+			payload[key] = value
+		}
+	}
+	if via := m.SentVia(); via != "" {
+		payload["via"] = via
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}

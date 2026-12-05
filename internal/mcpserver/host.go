@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -292,6 +293,7 @@ func (h *claudeHost) Push(ctx context.Context, session string, m bus.Message) er
 }
 
 const claudeFrameSeparator = "\n\n"
+const digestHeader = "Digest: %d updates. Triage them: act only on what needs you; most need no reply.\n"
 
 func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []bus.Message) (shown, returned []bus.Message, err error) {
 	text := make([]string, len(msgs))
@@ -344,7 +346,11 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	}
 	// Keep the claim in order. The first member always goes through,
 	// and PushText already replaces individually oversized bodies.
+	first := slices.IndexFunc(shown, func(m bus.Message) bool { return m.Digest })
 	size := len(text[0])
+	if first >= 0 {
+		size += len(fmt.Sprintf(digestHeader, digestCount(shown[first:])))
+	}
 	for i := 1; i < len(text); i++ {
 		size += len(claudeFrameSeparator) + len(text[i])
 		if size > bus.MaxPushFrameBytes {
@@ -352,6 +358,9 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 			shown, text = shown[:i], text[:i]
 			break
 		}
+	}
+	if first >= 0 && first < len(shown) {
+		text[first] = fmt.Sprintf(digestHeader, digestCount(shown[first:])) + text[first]
 	}
 	frame, err := encodeClaudeFrame(text)
 	if err != nil {
@@ -361,6 +370,15 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 		return nil, nil, err
 	}
 	return shown, returned, nil
+}
+
+func digestCount(msgs []bus.Message) (count int) {
+	for _, m := range msgs {
+		if m.Digest {
+			count++
+		}
+	}
+	return count
 }
 
 func (h *claudeHost) pushEntry(session string) (claudeEntry, error) {
@@ -417,7 +435,18 @@ const maxPushBytes = 100 << 10
 func PushText(m bus.Message) string {
 	text := MessageText(m)
 	if m.ContentBytes > 0 || len(text) > maxPushBytes {
-		return fmt.Sprintf("<birdie-message from=%q message_id=%q thread_id=%q>\nThis message is too long to show here (%d bytes). Read it with the birdie get_thread tool, and answer with send_message, in_reply_to %q.\n</birdie-message>", m.From, m.ID, m.ThreadID, max(m.ContentBytes, len(m.Content)), m.ID)
+		pointer := fmt.Sprintf("%s\nThis message is too long to show here (%d bytes). Read it with the birdie get_thread tool, and answer with send_message, in_reply_to %q.", messageHeader(m), max(m.ContentBytes, len(m.Content)), m.ID)
+		if via := m.SentVia(); via != "" {
+			pointer += "\n" + defangMessage.Replace(via)
+		}
+		pointer += "\n</birdie-message>"
+		if notes := triageNotes(m); notes != "" {
+			pointer += "\n" + strings.TrimSuffix(notes, "\n")
+		}
+		if triageInformation(m) {
+			pointer += "\n" + informationFooter
+		}
+		return pointer
 	}
 	return text
 }

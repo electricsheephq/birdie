@@ -112,6 +112,27 @@ func decode(t *testing.T, resp *http.Response, v any) {
 	}
 }
 
+func TestWebMessageOutputsOmitShadowMetadata(t *testing.T) {
+	r := newRig(t)
+	r.signIn()
+	m, err := r.b.Send(context.Background(), "bob", bus.SendInput{To: webui.Me, Kind: "result", Content: "update"})
+	if err != nil || m.Meta["route"] == "" || m.Meta["kind_source"] == "" || m.Meta["kind_warning"] == "" {
+		t.Fatalf("expected recorded shadow metadata: %+v, %v", m, err)
+	}
+	for _, path := range []string{"/ui/api/overview", "/ui/api/messages", "/ui/api/threads/" + m.ThreadID} {
+		var out json.RawMessage
+		decode(t, r.do(http.MethodGet, path, "", nil), &out)
+		if !strings.Contains(string(out), m.ID) {
+			t.Errorf("%s did not return message %s", path, m.ID)
+		}
+		for _, key := range []string{"route", "kind_source", "kind_warning"} {
+			if strings.Contains(string(out), `"`+key+`":`) {
+				t.Errorf("%s exposed %s: %s", path, key, out)
+			}
+		}
+	}
+}
+
 func TestSignInAndGuards(t *testing.T) {
 	r := newRig(t)
 	if resp := r.do("GET", "/ui/api/overview", "", nil); resp.StatusCode != http.StatusUnauthorized {

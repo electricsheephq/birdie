@@ -402,6 +402,7 @@ birdie agent prompt grok-bot [--save]
 birdie session list [--all] | default AGENT [NAME]
 birdie session unranked AGENT[/NAME] [immediate|p1|p3]
 birdie session reply-lift AGENT[/NAME] [on|off|inherit]
+birdie session triage AGENT[/NAME] [on|off|inherit]
 birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
@@ -424,8 +425,26 @@ to p1 when it is the first reply, or when it was sent without a priority and too
 raised too. Set it to `off` to keep all of them at p3. It defaults to `on`. Omit the
 value to read the effective setting, and use `inherit` for a named session to restore the agent-wide setting.
 
+Use `birdie session triage AGENT[/NAME] on` to group selected digest updates in
+Claude Code socket pushes and Hermes turns. Triage defaults to off. Named settings
+override agent settings. Pass a name or an address from `birdie session list`
+to select the session name. Omit the value to read the effective setting, or
+use `inherit` for a named session to restore the agent-wide setting.
+
 MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
 `list_agents`.
+
+The MCP and Hermes send tools ask for a kind: `decision`, `question`,
+`incident`, `result`, `fyi`, `status` or `ack`. A status can also have a
+state: `ok`, `running`, `blocked`, `failing` or `done`. Older clients can
+start a message with a kind followed by a colon or dash (for example, `FYI: ...`).
+`birdie thread` shows the recorded kind and state.
+
+Delivery still follows the current priority and recipient settings. In shadow
+mode, birdie records where kinds would route the message and adds any kind
+warning to the new send tools' delivery note. Use `birdie kinds show` to read
+the mode, `birdie kinds off` to stop recording, or `birdie kinds shadow` to
+turn recording back on. Shadow is the default.
 
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `POST /v1/messages/{id}/ack|nack`, `GET /v1/threads/{id}`,
@@ -433,6 +452,18 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`.
+
+### Weekly inbox report
+
+`birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]`
+
+The report reads message metadata for the past seven days by default. Use UTC
+dates (`YYYY-MM-DD`) or RFC3339 timestamps to set an inclusive start and exclusive
+end. It writes Markdown to stdout by default and can also export JSON.
+The would-route section counts recorded shadow routes, kind sources and warnings.
+No-action shares use all delivered or replied rows whose 24-hour window has ended (the "eligible" count). Rows still inside their 24 hours are shown as "within 24 h", and a group with none eligible shows no share.
+A reply can set `delivered_at` before any delivery. Holding times and wakes include these rows.
+A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm` files, which the daemon reuses.
 
 ## Troubleshooting
 
