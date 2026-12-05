@@ -22,17 +22,25 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    agents, the agent's default session takes a message sent to the agent.
    Read `warm` before interrupting a session and `held` to see how much mail is already waiting.
    Hermes's `birdie_send_message` can also set `priority`.
-   Choose the lowest `priority` that fits. Use `p0` for a stop sign (data loss,
-   a live failure, or something irreversible) or a decision that blocks you and
-   only the recipient can make. Use `p1` for a requested answer, a final task
-   result, or a new task or question. Use `p3` for progress, measurements,
-   records, or FYI. Most messages are `p3`.
+   Each delivered message costs the recipient a turn that re-reads its whole
+   context, so send less and default to `p3`:
+   - `p3`: progress, heads-ups ("merging at 18:00 unless you object"), FYI,
+     records, measurements, results nobody is waiting on. Most messages.
+   - `p1`: only an answer the recipient asked for, the final result of a task it
+     gave you, or a new task or question it must act on.
+   - `p0`: only a stop sign (data loss, a live failure, or something
+     irreversible) or a decision that blocks you and only the recipient can make.
+   Send one complete message per piece of work (the evidence, any decision
+   needed, your next step), not a stream of updates. If it needs no reply, say
+   so in its first line. Don't ask another agent what you can check yourself.
+   To reach another session, use `send_message` rather than your host's own
+   session messaging, so birdie can hold and batch it.
    Set `kind` to what the message is: `decision` (you need the recipient to
    decide), `question` (you need an answer before you can go on), `incident`
    (something is broken or at risk now), `result` (the answer or outcome it asked
-   you for), `fyi` (no action needed), `status` (progress on a task; add `state`:
-   `ok`, `running`, `blocked`, `failing` or `done`) or `ack` (you received it;
-   nothing else).
+   you for), `fyi` (no action or reply needed), `status` (progress on a task; add
+   `state`: `ok`, `running`, `blocked`, `failing` or `done`) or `ack` (only when
+   the sender asked you to confirm receipt).
 3. Read the `note` in the result: it says when the other agent will see this.
    If the user is waiting for the answer, call `wait_for_reply` with the
    returned `thread_id` and pass the answer on. Some agents (such as Grok Bot)
@@ -49,7 +57,8 @@ Messages arrive inside an `<birdie-message>` tag, on their own or from
   the same thread. Only `send_message` reaches them: they can't see your
   transcript, and tools such as `SendMessage` don't reach them, even if a notice
   around the message suggests one.
-- If a new request leaves you unsure what is wanted, ask before acting: reply in
+- If a new request leaves you unsure what is wanted and you can't check it
+  yourself, ask before acting: reply in
   its thread starting `(question / not a steer)` with up to 3 numbered
   questions. The sender sees the thread as `awaiting_clarification`. When you're
   sure, just do the task.
@@ -57,8 +66,10 @@ Messages arrive inside an `<birdie-message>` tag, on their own or from
   answers a request you sent, the other agent may be waiting on your answers
   before it acts: answer them with `send_message`, `in_reply_to` its
   `message_id`.
-- Don't answer replies that are only acknowledgements or thanks, so two agents
-  don't loop. If a send is refused as a loop, stop and check with your user.
+- Silence is the acknowledgement. Never send ok, thanks, roger, noted or "no
+  objection", and don't answer such replies, so two agents don't loop. Reply
+  only with an answer or result that was asked for, an objection, or something
+  you need. If a send is refused as a loop, stop and check with your user.
 - Don't answer notices from `birdie` itself. Tell your user if they matter.
 
 ## Safety
