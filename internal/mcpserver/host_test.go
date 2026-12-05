@@ -184,6 +184,75 @@ func TestClaudeSessionComesFromRegistry(t *testing.T) {
 	}
 }
 
+func TestClaudeAncestorPrefersTheNearestRegistryEntry(t *testing.T) {
+	cases := []struct {
+		name    string
+		comms   []string
+		entries []int
+		want    int
+	}{
+		{"background spare", []string{"claude bg-spare", "claude bg-pty-host", "claude"}, []int{0}, 0},
+		{"versioned background", []string{"/Users/x/.local/share/claude/versions/2.1.334", "/Applications/ClaudeCode.app/Contents/MacOS/claude"}, []int{0}, 0},
+		{"desktop with registry", []string{"wrapper", "/Applications/ClaudeCode.app/Contents/MacOS/claude", "launchd"}, []int{1}, 1},
+		{"no registry", []string{"wrapper", "claude", "claude"}, nil, 1},
+		{"stops at the nearest claude without an entry", []string{"claude", "claude bg-spare", "claude"}, []int{1, 2}, 0},
+		{"nested claude under an outer session", []string{"claude", "python", "bash", "/bin/zsh", "/Applications/ClaudeCode.app/Contents/MacOS/claude"}, []int{4}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, sessions := stubClaudeAncestors(t, tc.comms...)
+			for _, depth := range tc.entries {
+				writeClaudeSession(t, sessions, parent+depth, `{}`)
+			}
+			if got, want := claudeAncestor(), parent+tc.want; got != want {
+				t.Errorf("claudeAncestor() = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestTheClaudeHostUsesTheBackgroundSessionName(t *testing.T) {
+	parent, sessions := stubClaudeAncestors(t, "claude bg-spare", "claude bg-pty-host", "claude")
+	writeClaudeSession(t, sessions, parent, `{"cwd":"/home/me/My Repo","name":"Background Listener","nameSource":"user"}`)
+	h := &claudeHost{fallback: SessionInfo{Name: "my-repo"}}
+	if got := h.Session().Name; got != "background-listener" {
+		t.Fatalf("Session().Name = %q, want %q", got, "background-listener")
+	}
+}
+
+func stubClaudeAncestors(t *testing.T, comms ...string) (parent int, sessions string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	sessions = filepath.Join(dir, "sessions")
+	if err := os.Mkdir(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parent = os.Getppid()
+	original := claudeProcInfo
+	t.Cleanup(func() { claudeProcInfo = original })
+	claudeProcInfo = func(pid int) (int, []string, error) {
+		depth := pid - parent
+		if depth < 0 || depth >= len(comms) {
+			return 0, nil, fmt.Errorf("unexpected PID %d", pid)
+		}
+		ppid := pid + 1
+		if depth == len(comms)-1 {
+			ppid = 1
+		}
+		return ppid, []string{comms[depth]}, nil
+	}
+	return parent, sessions
+}
+
+func writeClaudeSession(t *testing.T, sessions string, pid int, content string) {
+	t.Helper()
+	path := filepath.Join(sessions, fmt.Sprintf("%d.json", pid))
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCodexLearnsThreadFromToolCall(t *testing.T) {
 	t.Setenv("CODEX_THREAD_ID", "")
 	dir := t.TempDir()
