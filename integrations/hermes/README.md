@@ -100,6 +100,31 @@ wording. Replies and P0 messages always use ordinary pushes. Full muting needs
 a Hermes core with `QUIET_LEVELS` containing `"full"`. Set `"quiet_pushes": false`
 in the plugin's `birdie.json` to turn it off.
 
+If a fully muted turn fails, is interrupted, or stops early, Birdie makes a
+best-effort attempt to send one P1 report per sender and original thread. It
+skips failure reports, system notices, and threads it already answered for
+that sender. A send to the sender on that thread after the turn began counts
+as an answer, even a short acknowledgement. Reports need a Hermes core that
+passes turn IDs to the hooks. Birdie infers a missing answer at the next turn,
+reset, delete, or finalize. At those boundaries an output hook counts as
+completion when the end hook is missing. At gateway shutdown, Birdie reports
+the unended turns of chats that are running a turn as interrupted, within
+about 3 seconds. A quiet turn that failed in an idle chat, with no later turn
+before a restart, is lost, because tracking is in memory only. Plugin reload
+sends no report. A push that goes back to the inbox before any turn shows it
+only adds a note for you.
+
+Birdie offers up to five notes, plus a count of any older ones, on the next turn
+without a Birdie frame. When Hermes supplies a turn ID, Birdie can offer the
+same notes again if that turn fails. Turns injected by other plugins, such as
+heartbeats, can have no Birdie frame, so they may get the notes too. Reset,
+finalize, delete, and restart discard queued notes. Birdie can still tell senders
+when it has a failure verdict. Tracking a muted push is in memory only, so a
+push accepted just before a restart or reload loses that tracking. The opt-in
+codex app-server runtime (`openai_runtime: codex_app_server`) fires no end hooks,
+so Birdie can't tell a failed quiet turn from an answered one there. Set
+`quiet_pushes: false` in `birdie.json` for such profiles.
+
 On ordinary pushes, Hermes can still post its own "Working" notice on a long
 turn. To stop that for Telegram, set
 `display.platforms.telegram.long_running_notifications: false` in Hermes's

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Hermes: a pushed turn nobody in the chat waits on can be fully muted (`quiet="full"`, only when the installed Hermes core supports it; `quiet_pushes: false` turns it off). When such a muted turn fails, is interrupted or is blocked, each sender gets one p1 on its thread saying so, and the owner gets a note at the start of a later turn of their own. At gateway shutdown, unended muted turns of running chats are reported as interrupted within about 3 seconds. Tracking is in memory only, so a muted turn that failed in an idle chat before a restart is lost.
 - Recipients can use `birdie session reply-lift` to keep qualifying replies and questions at p3.
 - Birdie finds the session registry for `claude --bg` sessions, so it can use their names and messaging sockets.
 - Answers to another agent with `in_reply_to` go to the session that asked if it is still running, even if the answer names a different session of that agent. The send note names both sessions when this happens.
