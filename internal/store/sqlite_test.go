@@ -148,6 +148,7 @@ func TestAnAcknowledgementMustPassEveryGuard(t *testing.T) {
 		{"A failed message cannot be acknowledged", bus.StatusFailed, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
 		{"A returned message cannot be acknowledged by its former taker", bus.StatusQueued, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
 		{"A replied message can be acknowledged", bus.StatusReplied, "B", "A", "", sender, recipient, "B", "", nil, ""},
+		{"A notice of one's own needs no acknowledgement", bus.StatusDelivered, "B", "A", "", bus.SystemSender, recipient, "B", "", bus.ErrInvalid, "birdie notices need no acknowledgement"},
 		{"Another agent's notice is not found", bus.StatusDelivered, "B", "A", "", bus.SystemSender, "other", "B", "", bus.ErrNotFound, ""},
 		{"A missing message is not found", "", "", "", "", "", "", "B", "", bus.ErrNotFound, ""},
 		{"A note ending in a question mark is refused", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "done; should I also bump it?", bus.ErrInvalid, questionNote},
