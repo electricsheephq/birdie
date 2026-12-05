@@ -40,6 +40,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("PUT /v1/sessions/{id}/hold", s.auth(s.setHold))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
 	mux.HandleFunc("GET /v1/threads/{id}", s.auth(s.thread))
+	mux.HandleFunc("GET /v1/sent", s.auth(s.sent))
 	return mux
 }
 
@@ -242,6 +243,25 @@ func (s *server) thread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		out["status"] = status
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) sent(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	q := r.URL.Query()
+	hours, _ := strconv.ParseFloat(q.Get("since_hours"), 64)
+	if !(hours > 0) {
+		hours = 24
+	}
+	since := time.Now().Add(-time.Duration(min(hours, 168) * float64(time.Hour)))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 {
+		limit = 20
+	}
+	msgs, err := s.b.Sent(r.Context(), a.Name, q.Get("session"), since, q.Get("open") == "1", min(limit, 50))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": publicMessages(msgs)})
 }
 
 // Shadow routing records belong to the local report. Bridges may display all the metadata we return.

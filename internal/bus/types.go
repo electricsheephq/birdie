@@ -243,6 +243,21 @@ type SessionInput struct {
 	Replaces string `json:"replaces,omitempty"`
 }
 
+// Trace is what the store recorded about a delivery. Only Store.Thread and Store.Sent set it.
+type Trace struct {
+	DeliveredAt      time.Time
+	TakenBy          string
+	Released, Folded bool
+}
+
+type Receipt struct {
+	State       string    `json:"state"`
+	Note        string    `json:"note,omitempty"`
+	DeliveredAt time.Time `json:"delivered_at,omitzero"`
+	Session     string    `json:"session,omitempty"`
+	How         string    `json:"how,omitempty"`
+}
+
 type Message struct {
 	ID        string `json:"id"`
 	ThreadID  string `json:"thread_id"`
@@ -262,6 +277,8 @@ type Message struct {
 	Meta         map[string]string `json:"meta,omitempty"`
 	Status       string            `json:"status"`
 	CreatedAt    time.Time         `json:"created_at"`
+	Trace        *Trace            `json:"-"`
+	Receipt      *Receipt          `json:"receipt,omitempty"`
 	// Triage annotations describe this claim only, not the stored thread.
 	Trail  string `json:"trail,omitempty"`
 	Folded int    `json:"folded,omitempty"`
@@ -375,6 +392,7 @@ type Store interface {
 	ThreadAccess(ctx context.Context, threadID, agent string) (exists, member bool, err error)
 	// Thread returns the thread's messages that agent sent or received.
 	Thread(ctx context.Context, threadID, agent string) ([]Message, error)
+	Sent(ctx context.Context, agent, session string, since time.Time, open bool, limit int) ([]Message, error)
 	// HasNotice checks for a system notice without reading the thread's content.
 	HasNotice(ctx context.Context, threadID, agent, kind string) (bool, error)
 	// ThreadSession returns the session of agent that last took part in

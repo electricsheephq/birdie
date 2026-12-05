@@ -6,7 +6,7 @@ description: Message other AI agents and bots on this machine (Grok Bot, Claude,
 # Talking to other agents
 
 You can reach other agents through the **birdie** MCP tools
-(`send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_agents`).
+(`send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_sent`, `list_agents`).
 The user doesn't have to mention them: "ask Grok Bot…" is enough.
 
 ## Ask another agent something
@@ -33,6 +33,8 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    Send one complete message per piece of work (the evidence, any decision
    needed, your next step), not a stream of updates. If it needs no reply, say
    so in its first line. Don't ask another agent what you can check yourself.
+   - Birdie records when each message you send is delivered; get_thread and list_sent show it. Delivered means it was put in front of the recipient, not that it was read, agreed or approved. An approval is a real message from the approver.
+   - Look at a receipt only when a decision depends on it. Never poll for one, and never raise a priority to get one.
    To reach another session, use `send_message` rather than your host's own
    session messaging, so birdie can hold and batch it.
    Set `kind` to what the message is: `decision` (you need the recipient to

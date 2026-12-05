@@ -196,6 +196,25 @@ func (c *Client) Thread(ctx context.Context, threadID string) ([]bus.Message, er
 	return out.Messages, c.do(ctx, http.MethodGet, "/v1/threads/"+url.PathEscape(threadID), nil, &out)
 }
 
+// Sent lists messages sent from this client's session.
+func (c *Client) Sent(ctx context.Context, sinceHours float64, open bool, limit int) ([]bus.Message, error) {
+	q := url.Values{}
+	if id := c.Session(); id != "" {
+		q.Set("session", id)
+	}
+	if sinceHours != 0 {
+		q.Set("since_hours", strconv.FormatFloat(sinceHours, 'f', -1, 64))
+	}
+	if open {
+		q.Set("open", "1")
+	}
+	if limit != 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	var out struct{ Messages []bus.Message }
+	return out.Messages, c.do(ctx, http.MethodGet, "/v1/sent?"+q.Encode(), nil, &out)
+}
+
 // Ack confirms the agent got a claimed message.
 func (c *Client) Ack(ctx context.Context, id string, lease ...int64) error {
 	return c.settle(ctx, id, "ack", lease)

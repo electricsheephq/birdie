@@ -1250,10 +1250,11 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost
 			case "p3":
 				if target.ActiveAt.UnixMilli() >= now.Add(-(CacheIdle - position.digest)).UnixMilli() {
+					at := now.Add(position.digest).Local().Format("15:04")
 					if position.triage {
-						return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes, or up to 50 if its owner is mid-conversation", position.digest.Minutes()), "held"
+						return fmt.Sprintf("held until digest, about %s, or up to 50 minutes from now if its owner is mid-conversation", at), "held"
 					}
-					return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes", position.digest.Minutes()), "held"
+					return fmt.Sprintf("held until digest, about %s", at), "held"
 				}
 				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise with its next turn (at most 12 hours)", position.digest.Minutes()), "held"
 			}
@@ -1264,7 +1265,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			case m.Priority == "p1" && at == Midturn:
 				return "held: sees this when its turn ends, or during a long turn after about 40 minutes", "held"
 			case m.Priority == "p3":
-				return "held: goes in its next digest, within about 20 minutes (up to 40 in a long turn)", "held"
+				return fmt.Sprintf("held until digest, about %s (up to 40 minutes from now in a long turn)", now.Add(DigestEvery).Local().Format("15:04")), "held"
 			}
 		}
 		return fmt.Sprintf("queued: %s gets this right away", name), cost
@@ -1296,6 +1297,7 @@ func (b *Bus) Thread(ctx context.Context, threadID, agent string) ([]Message, er
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("%w: thread %q", ErrNotFound, threadID)
 	}
+	b.setReceipts(ctx, msgs)
 	return msgs, nil
 }
 
