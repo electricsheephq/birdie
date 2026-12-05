@@ -16,10 +16,14 @@ import (
 	"birdie/internal/mcpserver"
 )
 
-// hook is run by an agent's hook system: it prints waiting messages in the form
-// that agent puts in front of the model. It never fails loudly, because a
-// broken bus must not break the agent.
+// hook is run by an agent's hook system. For grok it prints waiting messages
+// in the form grok puts in front of the model; for Claude Code it only decides
+// on peer sends and never contacts the bus. It never fails loudly, because a
+// broken hook must not break the agent.
 func hook(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "claude" {
+		return claudeHook(args[1:], os.Stdin, os.Stdout)
+	}
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c, _, pos, err := agentClient(fs, args)
@@ -28,7 +32,7 @@ func hook(ctx context.Context, args []string) error {
 		return nil
 	}
 	if len(pos) != 2 || pos[0] != "grok" {
-		fmt.Fprintln(os.Stderr, "birdie hook: usage: birdie hook grok post-tool-use|stop --as NAME")
+		fmt.Fprintln(os.Stderr, "birdie hook: usage: birdie hook grok post-tool-use|stop --as NAME | birdie hook claude pre-tool-use")
 		return nil
 	}
 	input, _ := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))

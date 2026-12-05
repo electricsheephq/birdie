@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- An optional Claude Code hook directs peer-socket messages through birdie and lets `p0:` stop signs through.
 - Recipients can use `birdie session reply-lift` to keep qualifying replies and questions at p3.
 - Birdie finds the session registry for `claude --bg` sessions, so it can use their names and messaging sockets.
 - Answers to another agent with `in_reply_to` go to the session that asked if it is still running, even if the answer names a different session of that agent. The send note names both sessions when this happens.

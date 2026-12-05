@@ -414,7 +414,10 @@ birdie inbox --as NAME [--wait 30s]
 birdie thread THREAD_ID|MSG_ID [--full]
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
+birdie hook  claude pre-tool-use
 ```
+
+To route Claude Code peer messages through birdie, see the [Claude Code peer-send hook](docs/claude-peer-send-hook.md).
 
 Use `birdie session unranked` to choose the priority of incoming agent
 messages sent without one. The default is `immediate`. A session-name setting
