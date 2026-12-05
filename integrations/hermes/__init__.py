@@ -1353,16 +1353,18 @@ class Network:
         # Hermes queues a push behind a running owner turn. Even after the 50-minute hold limit,
         # the digest is shown when that turn ends.
         # Where pushes can be muted, replies and urgent mail go in a push that stays visible,
-        # with the P3 updates that ride them on their thread (the claim puts them right after
-        # their lead). The other updates go in a muted push. Elsewhere the claim stays one push,
-        # as without muting.
+        # with the P3 updates that ride them: triage puts a ride right after its ready row,
+        # so a P3 row goes with the nearest ready row before it on its thread. The other
+        # updates go in a muted push. Elsewhere the claim stays one push, as without muting.
         split = self.can_mute_pushes(conversation)
-        led = {m.get("thread_id") for m in messages
-               if not can_mute(m) and m.get("priority") != "p3" and m.get("thread_id")}
+        leads = {}  # thread id -> the last ready (non-P3) row seen on it
         visible, mutable = [], []
         for message in messages:
-            rides = message.get("priority") == "p3" and message.get("thread_id") in led
-            group = mutable if split and can_mute(message) and not rides else visible
+            thread = message.get("thread_id")
+            if message.get("priority") != "p3":
+                leads[thread] = message
+            lead = leads.get(thread, message) if thread else message
+            group = mutable if split and can_mute(message) and can_mute(lead) else visible
             group.append(message)
 
         # A claim with P3 shares a push with any ready mail carrying it. Bound the
@@ -1372,19 +1374,19 @@ class Network:
         end_size = len(END_ANSWER.encode()) + 2  # push_text's last line
         if any(m.get("digest") for m in messages):
             end_size += len(DIGEST_HEADING.format(len(messages)).encode()) + 1
-        for group in (visible, mutable):
+        for group, mute in ((visible, False), (mutable, None)):
             show_digest = True
             batch, size = [], end_size
             for message in group:
                 frame_size = len(push_frame(message).encode()) + 2
                 if batch and size + frame_size > MAX_DIGEST_PUSH_BYTES:
-                    if self.deliver(conversation, *batch, show_digest=show_digest):
+                    if self.deliver(conversation, *batch, show_digest=show_digest, mute=mute):
                         show_digest = False
                     batch, size = [], end_size
                 batch.append(message)
                 size += frame_size
             if batch:
-                self.deliver(conversation, *batch, show_digest=show_digest)
+                self.deliver(conversation, *batch, show_digest=show_digest, mute=mute)
 
     def can_mute_pushes(self, conversation):
         """Whether a push into this conversation can be fully muted: a keyed messaging chat
@@ -1392,9 +1394,11 @@ class Network:
         return (self.mute_supported and self.mute_pushes and bool(conversation.route)
                 and conversation.surface in MESSAGING_SURFACES)
 
-    def inject_push(self, text, conversation, messages):
+    def inject_push(self, text, conversation, messages, mute=None):
+        """mute=False keeps the push visible (a digest's visible group, even a batch of
+        rides only); otherwise it is muted where possible when every message can be."""
         route = conversation.route
-        if self.can_mute_pushes(conversation) and all(can_mute(m) for m in messages):
+        if mute is not False and self.can_mute_pushes(conversation) and all(can_mute(m) for m in messages):
             # The turn can start before inject_message returns. Reserve the ids
             # first and let the hook read them while Hermes schedules the push.
             reservations = {m["id"]: (m.get("from", ""), m.get("thread_id", ""), m.get("content", "")[:80],
@@ -1425,7 +1429,7 @@ class Network:
                     conversation.muted.pop(message["id"], None)
         return bool(self.ctx.inject_message(text, session_key=route or None))
 
-    def deliver(self, conversation, message, *more, show_digest=True):
+    def deliver(self, conversation, message, *more, show_digest=True, mute=None):
         """Puts mail into the conversation. Hermes accepting it only means the
         turn is scheduled: the gateway can still drop it after that. So where Hermes
         shows the plugin its turns, the message is confirmed when a turn shows it
@@ -1479,7 +1483,7 @@ class Network:
                     self.return_unshown(conversation, ready, reserved)
                     return
                 try:
-                    accepted = self.inject_push(text, conversation, ready)
+                    accepted = self.inject_push(text, conversation, ready, mute)
                 except Exception:
                     log.warning("birdie: Hermes refused a message", exc_info=True)
             showed_digest = accepted and show_digest and any(m.get("digest") for m in ready)
