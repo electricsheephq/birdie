@@ -46,7 +46,6 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_inbox ON messages(recipient, status, seq);
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, seq);
-CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, seq);
 CREATE TABLE IF NOT EXISTS inbox_releases (
 	id          INTEGER PRIMARY KEY AUTOINCREMENT,
 	recipient   TEXT NOT NULL,
@@ -100,7 +99,7 @@ const (
 	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
-	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != ''`
+	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.lease_until`
 )
 
 type SQLite struct {
@@ -128,6 +127,11 @@ func Open(path string) (*SQLite, error) {
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
 	if err := addColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
+	// Older databases gain from_session in addColumns.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -359,9 +363,10 @@ type traceScanner struct {
 }
 
 func (s *traceScanner) Scan(dest ...any) error {
-	var delivered int64
-	err := s.rows.Scan(append(dest, &delivered, &s.trace.TakenBy, &s.trace.Released, &s.trace.Folded)...)
+	var delivered, leaseUntil int64
+	err := s.rows.Scan(append(dest, &delivered, &s.trace.TakenBy, &s.trace.Released, &s.trace.Folded, &leaseUntil)...)
 	s.trace.DeliveredAt = unixMilli(delivered)
+	s.trace.LeaseUntil = unixMilli(leaseUntil)
 	return err
 }
 

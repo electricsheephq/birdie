@@ -760,7 +760,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName)); err != nil {
 		return Message{}, err
 	}
-	m.Note, m.Cost = b.deliveryNote(ctx, to, m)
+	m.Note, m.Cost = b.deliveryNote(ctx, to, m, b.sessionLabel)
 	if m.Defaulted {
 		setting := unranked + " by the recipient's setting for unranked mail"
 		if m.Priority != unranked {
@@ -1176,7 +1176,7 @@ func (b *Bus) running(ctx context.Context, agent, id string) bool {
 }
 
 // deliveryNote tells the sender when the recipient will see m and what it costs.
-func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost string) {
+func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSession func(context.Context, Agent, string) string) (note, cost string) {
 	switch to.Delivery {
 	case DeliveryPull:
 	case "webhook":
@@ -1199,7 +1199,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 	if target == nil {
 		if m.ToSession != "" {
 			return fmt.Sprintf("queued: %s is no longer open, so this waits for that session to come back, for up to %s; other sessions don't get it unless one waits on this thread. To reach a %s session that is open now, send a new message to its address (list_agents shows them)",
-				b.sessionLabel(ctx, to, m.ToSession), days(b.holdFor()), to.DisplayName()), "waits"
+				labelSession(ctx, to, m.ToSession), days(b.holdFor()), to.DisplayName()), "waits"
 		}
 		return fmt.Sprintf("queued: %s has no open session; it gets this when it next checks or starts", to.DisplayName()), "waits"
 	}
@@ -1208,6 +1208,10 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 		name += " · " + target.Name
 	}
 	now := b.now()
+	anchor := m.CreatedAt
+	if anchor.IsZero() {
+		anchor = now
+	}
 	if m.Priority != "p3" && target.cacheWarm(now) {
 		cost = "warm"
 	}
@@ -1250,9 +1254,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost
 			case "p3":
 				if target.ActiveAt.UnixMilli() >= now.Add(-(CacheIdle - position.digest)).UnixMilli() {
-					at := now.Add(position.digest).Local().Format("15:04")
+					at := anchor.Add(position.digest).Local().Format("15:04")
 					if position.triage {
-						return fmt.Sprintf("held until digest, about %s, or up to 50 minutes from now if its owner is mid-conversation", at), "held"
+						return fmt.Sprintf("held until digest, about %s, or by %s if its owner is mid-conversation", at, anchor.Add(MaxDigest).Local().Format("15:04")), "held"
 					}
 					return fmt.Sprintf("held until digest, about %s", at), "held"
 				}
@@ -1265,7 +1269,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			case m.Priority == "p1" && at == Midturn:
 				return "held: sees this when its turn ends, or during a long turn after about 40 minutes", "held"
 			case m.Priority == "p3":
-				return fmt.Sprintf("held until digest, about %s (up to 40 minutes from now in a long turn)", now.Add(DigestEvery).Local().Format("15:04")), "held"
+				return fmt.Sprintf("held until digest, about %s (by %s in a long turn)", anchor.Add(DigestEvery).Local().Format("15:04"), anchor.Add(Valve).Local().Format("15:04")), "held"
 			}
 		}
 		return fmt.Sprintf("queued: %s gets this right away", name), cost
@@ -1278,12 +1282,22 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 // sessionLabel names one of to's sessions as people see it: by its name if
 // birdie still knows it, else by its id.
 func (b *Bus) sessionLabel(ctx context.Context, to Agent, id string) string {
+	return formatSessionLabel(to, id, b.recentLabelSessions(ctx, to))
+}
+
+func (b *Bus) recentLabelSessions(ctx context.Context, to Agent) []Session {
+	recent, err := b.store.RecentSessions(ctx, to.Name, time.Now().Add(-SessionRetention))
+	if err != nil {
+		return nil
+	}
+	return recent
+}
+
+func formatSessionLabel(to Agent, id string, recent []Session) string {
 	label := to.DisplayName() + " · " + id
-	if recent, err := b.store.RecentSessions(ctx, to.Name, time.Now().Add(-SessionRetention)); err == nil {
-		for _, s := range recent {
-			if s.ID == id && s.Name != "" {
-				label = to.DisplayName() + " · " + s.Name
-			}
+	for _, s := range recent {
+		if s.ID == id && s.Name != "" {
+			label = to.DisplayName() + " · " + s.Name
 		}
 	}
 	return label
@@ -1297,7 +1311,6 @@ func (b *Bus) Thread(ctx context.Context, threadID, agent string) ([]Message, er
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("%w: thread %q", ErrNotFound, threadID)
 	}
-	b.setReceipts(ctx, msgs)
 	return msgs, nil
 }
 

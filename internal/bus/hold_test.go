@@ -363,7 +363,7 @@ func TestHoldSendNoteDoesNotCountHeldMailAsReady(t *testing.T) {
 	holdSend(t, b, "alice", bus.SendInput{To: "bob/work", Priority: "p1", Content: "held answer"})
 	holdClaim(t, b, bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: bus.Boundary})
 	p3 := holdSend(t, b, "me", bus.SendInput{To: "bob/work", Priority: "p3", Content: "owner update"})
-	if want := "held until digest, about " + now.Add(bus.DigestEvery).Local().Format("15:04") + " (up to 40 minutes from now in a long turn)"; p3.Note != want || p3.Cost != "held" {
+	if want := "held until digest, about " + now.Add(bus.DigestEvery).Local().Format("15:04") + " (by " + now.Add(bus.Valve).Local().Format("15:04") + " in a long turn)"; p3.Note != want || p3.Cost != "held" {
 		t.Fatalf("owner update got %q (%s); want %q (held)", p3.Note, p3.Cost, want)
 	}
 }

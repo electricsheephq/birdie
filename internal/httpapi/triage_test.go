@@ -359,7 +359,7 @@ func TestTheTriageTurnSenderNoteAccountsForOwnerActivity(t *testing.T) {
 		idle time.Duration
 		want string
 	}{
-		{"warm", 0, "held until digest, about %s, or up to 50 minutes from now if its owner is mid-conversation"},
+		{"warm", 0, "held until digest, about %s, or by %s if its owner is mid-conversation"},
 		{"cold", bus.CacheIdle + time.Minute, "held: goes in its next digest (one every 40 minutes) while it is active, otherwise with its next turn (at most 12 hours)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -375,7 +375,7 @@ func TestTheTriageTurnSenderNoteAccountsForOwnerActivity(t *testing.T) {
 			}
 			want := tc.want
 			if tc.name == "warm" {
-				want = fmt.Sprintf(want, f.now.Add(40*time.Minute).Local().Format("15:04"))
+				want = fmt.Sprintf(want, f.now.Add(40*time.Minute).Local().Format("15:04"), f.now.Add(bus.MaxDigest).Local().Format("15:04"))
 			}
 			if m.Note != want || m.Cost != "held" {
 				t.Fatalf("note = %q, cost = %q, want %q and held", m.Note, m.Cost, want)

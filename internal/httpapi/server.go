@@ -233,7 +233,7 @@ func (s *server) endSession(w http.ResponseWriter, r *http.Request, a bus.Agent)
 }
 
 func (s *server) thread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
-	msgs, err := s.b.Thread(r.Context(), r.PathValue("id"), a.Name)
+	msgs, err := s.b.ThreadWithReceipts(r.Context(), r.PathValue("id"), a.Name)
 	if err != nil {
 		s.fail(w, err)
 		return

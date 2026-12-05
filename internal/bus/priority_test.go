@@ -197,7 +197,7 @@ func TestBoundaryP3WakesAColdSessionButWaitsForADigestWhenWarm(t *testing.T) {
 			m := p.sendToDesk(t, "alice", "p3", "update")
 			want := tc.note
 			if tc.cost == "held" {
-				want = "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (up to 40 minutes from now in a long turn)"
+				want = "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (by " + p.now.Add(bus.Valve).Local().Format("15:04") + " in a long turn)"
 			}
 			if m.Cost != tc.cost || m.Note != want {
 				t.Errorf("cost = %q, note = %q; want %q, %q", m.Cost, m.Note, tc.cost, want)
@@ -209,7 +209,7 @@ func TestBoundaryP3WakesAColdSessionButWaitsForADigestWhenWarm(t *testing.T) {
 			}
 			p.ack(t, p.claim(t, bus.Boundary, m.ID))
 			second := p.sendToDesk(t, "alice", "p3", "another update")
-			cooldown := "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (up to 40 minutes from now in a long turn)"
+			cooldown := "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (by " + p.now.Add(bus.Valve).Local().Format("15:04") + " in a long turn)"
 			if second.Cost != "held" || second.Note != cooldown {
 				t.Errorf("during cooldown: cost = %q, note = %q", second.Cost, second.Note)
 			}
@@ -430,7 +430,7 @@ func TestAP1SentMidturnWaitsForTheBoundaryAndRidesWithP3(t *testing.T) {
 	p.claim(t, "midturn")
 	fyi := p.send(t, "alice", "p3", "update")
 	answer := p.send(t, "carol", "p1", "answer")
-	digestNote := "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (up to 40 minutes from now in a long turn)"
+	digestNote := "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (by " + p.now.Add(bus.Valve).Local().Format("15:04") + " in a long turn)"
 	if answer.Note != "held: sees this when its turn ends, or during a long turn after about 40 minutes" || fyi.Note != digestNote {
 		t.Fatalf("notes = %q, %q", answer.Note, fyi.Note)
 	}

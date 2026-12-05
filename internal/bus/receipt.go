@@ -6,14 +6,18 @@ import (
 	"time"
 )
 
-func (b *Bus) receipt(ctx context.Context, m Message, to Agent) *Receipt {
+func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession func(context.Context, Agent, string) string) *Receipt {
 	if m.Trace == nil || IsSystemSender(m.From) {
 		return nil
 	}
-	r := &Receipt{State: m.Status}
-	switch m.Status {
+	state := m.Status
+	if state == StatusClaimed && !m.Trace.LeaseUntil.IsZero() && !m.Trace.LeaseUntil.After(b.now()) {
+		state = StatusQueued
+	}
+	r := &Receipt{State: state}
+	switch state {
 	case StatusQueued:
-		note, cost := b.deliveryNote(ctx, to, m)
+		note, cost := b.deliveryNote(ctx, to, m, labelSession)
 		r.Note = note
 		if cost == "held" || cost == "waits" {
 			r.State = "held"
@@ -21,16 +25,16 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent) *Receipt {
 	case StatusClaimed:
 		r.State = "showing"
 	}
-	if m.Status == StatusClaimed || m.Status == StatusDelivered || m.Status == StatusReplied {
+	if state == StatusClaimed || state == StatusDelivered || state == StatusReplied {
 		id := m.Trace.TakenBy
 		if id == "" {
 			id = m.ToSession
 		}
 		if id != "" {
-			r.Session = b.sessionLabel(ctx, to, id)
+			r.Session = labelSession(ctx, to, id)
 		}
 	}
-	if m.Status == StatusDelivered || m.Status == StatusReplied {
+	if state == StatusDelivered || state == StatusReplied {
 		r.DeliveredAt = m.Trace.DeliveredAt
 		switch {
 		case to.Delivery == "webhook" || to.Delivery == "acp":
@@ -48,6 +52,15 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent) *Receipt {
 
 func (b *Bus) setReceipts(ctx context.Context, msgs []Message) {
 	recipients := make(map[string]Agent)
+	recent := make(map[string][]Session)
+	labelSession := func(ctx context.Context, to Agent, id string) string {
+		sessions, ok := recent[to.Name]
+		if !ok {
+			sessions = b.recentLabelSessions(ctx, to)
+			recent[to.Name] = sessions
+		}
+		return formatSessionLabel(to, id, sessions)
+	}
 	for i, m := range msgs {
 		if m.Trace == nil || IsSystemSender(m.From) {
 			continue
@@ -61,8 +74,17 @@ func (b *Bus) setReceipts(ctx context.Context, msgs []Message) {
 			}
 			recipients[m.To] = to
 		}
-		msgs[i].Receipt = b.receipt(ctx, m, to)
+		msgs[i].Receipt = b.receipt(ctx, m, to, labelSession)
 	}
+}
+
+func (b *Bus) ThreadWithReceipts(ctx context.Context, threadID, agent string) ([]Message, error) {
+	msgs, err := b.Thread(ctx, threadID, agent)
+	if err != nil {
+		return nil, err
+	}
+	b.setReceipts(ctx, msgs)
+	return msgs, nil
 }
 
 func (b *Bus) Sent(ctx context.Context, agent, session string, since time.Time, open bool, limit int) ([]Message, error) {

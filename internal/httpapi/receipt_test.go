@@ -83,3 +83,55 @@ func TestSentAndThreadCarryReceiptsOverHTTP(t *testing.T) {
 		t.Fatalf("sessionless sent = %+v, want an empty array", sent)
 	}
 }
+
+func TestSentClampsItsBounds(t *testing.T) {
+	api, b := priorityAPI(t)
+	b.LoopLimit = -1
+	now := time.Now()
+	sentAt := now
+	b.Now = func() time.Time { return sentAt }
+	send := func(session string, age time.Duration) {
+		t.Helper()
+		sentAt = now.Add(-age)
+		if _, err := b.Send(t.Context(), "alice", bus.SendInput{To: "bob", FromSession: session, Content: "update"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("hours", 169*time.Hour)
+	send("hours", 25*time.Hour)
+	send("hours", time.Hour)
+	for range 51 {
+		send("limit", 0)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"session=hours&since_hours=0", 1},
+		{"session=hours&since_hours=-1", 1},
+		{"session=hours&since_hours=NaN", 1},
+		{"session=hours&since_hours=1000", 2},
+		{"session=hours&since_hours=words", 1},
+		{"session=limit&limit=0", 20},
+		{"session=limit&limit=-5", 20},
+		{"session=limit&limit=500", 50},
+		{"session=limit&limit=words", 20},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/v1/sent?"+tc.query, nil)
+			req.Header.Set("Authorization", "Bearer alice-tok")
+			res := httptest.NewRecorder()
+			api.ServeHTTP(res, req)
+			if res.Code != http.StatusOK {
+				t.Fatalf("GET /v1/sent = %d, want 200", res.Code)
+			}
+			var out struct{ Messages []bus.Message }
+			if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Messages) != tc.want {
+				t.Fatalf("sent rows = %d, want %d", len(out.Messages), tc.want)
+			}
+		})
+	}
+}

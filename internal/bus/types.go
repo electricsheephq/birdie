@@ -246,6 +246,7 @@ type SessionInput struct {
 // Trace is what the store recorded about a delivery. Only Store.Thread and Store.Sent set it.
 type Trace struct {
 	DeliveredAt      time.Time
+	LeaseUntil       time.Time
 	TakenBy          string
 	Released, Folded bool
 }
