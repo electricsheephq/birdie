@@ -468,6 +468,9 @@ end. It writes Markdown to stdout by default and can also export JSON.
 The would-route section counts recorded shadow routes, kind sources and warnings.
 No-action shares use all delivered or replied rows whose 24-hour window has ended (the "eligible" count). Rows still inside their 24 hours are shown as "within 24 h", and a group with none eligible shows no share.
 A reply can set `delivered_at` before any delivery. Holding times and wakes include these rows.
+Each sender shows its mail by priority and the deliveries it was in. A delivery is a 30-second bucket; it counts for every sender with mail in it, so senders' deliveries can add up to more than the total, and "alone" counts the ones with no other sender's mail.
+Mail from one session of an agent to another of its sessions stays out of the totals (it is self-addressed), but a Between sessions section lists it by sending session, with priorities and deliveries counted at the receiving session, and by receiving session. A session's mail to itself, or mail without both session ids, is only counted as self-addressed.
+The report sees only mail that went through birdie. Messages a host sends between its sessions by its own means don't appear.
 A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm` files, which the daemon reuses.
 
 ## Troubleshooting
