@@ -1010,10 +1010,10 @@ func (s *SQLite) MarkAcked(ctx context.Context, id, agent, session, note string,
 	}
 	defer tx.Rollback()
 
-	var sender, recipient, status, taker, toSession string
+	var sender, recipient, status, taker, toSession, fromSession string
 	var ackedAt int64
-	err = tx.QueryRowContext(ctx, `SELECT sender, recipient, status, taken_by, to_session, acked_at
-		FROM messages WHERE id = ?`, id).Scan(&sender, &recipient, &status, &taker, &toSession, &ackedAt)
+	err = tx.QueryRowContext(ctx, `SELECT sender, recipient, status, taken_by, to_session, from_session, acked_at
+		FROM messages WHERE id = ?`, id).Scan(&sender, &recipient, &status, &taker, &toSession, &fromSession, &ackedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return bus.ErrNotFound
 	}
@@ -1023,14 +1023,17 @@ func (s *SQLite) MarkAcked(ctx context.Context, id, agent, session, note string,
 	if recipient != agent {
 		return bus.ErrNotFound
 	}
+	received := session == taker
 	if taker == "" {
-		taker = toSession
+		// A sessionless reader leaves no taker on the message.
+		received = session == toSession || session == ""
 	}
-	if taker != session || (sender == recipient && session == "") {
+	if !received || (sender == recipient && (session == "" || session == fromSession)) {
 		return fmt.Errorf("%w: only the session that received this message can acknowledge it", bus.ErrForbidden)
 	}
+	// A claim can still be returned and delivered to a different session.
 	switch status {
-	case bus.StatusClaimed, bus.StatusDelivered, bus.StatusReplied:
+	case bus.StatusDelivered, bus.StatusReplied:
 	default:
 		return fmt.Errorf("%w: this message hasn't been shown to you yet", bus.ErrForbidden)
 	}

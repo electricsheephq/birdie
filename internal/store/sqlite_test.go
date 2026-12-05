@@ -3,8 +3,10 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,6 +107,74 @@ func TestOpeningAnOlderDatabaseAddsTheAckColumns(t *testing.T) {
 	}
 	defer st.Close()
 	readAck(at.UnixMilli(), "seen")
+}
+
+func TestAnAcknowledgementMustPassEveryGuard(t *testing.T) {
+	const (
+		recipient     = "recipient"
+		sender        = "sender"
+		wrongSession  = "only the session that received this message can acknowledge it"
+		unseenMessage = "this message hasn't been shown to you yet"
+		questionNote  = "an ack can't ask a question; send a message"
+	)
+	path := filepath.Join(t.TempDir(), "bus.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	b := bus.New(st, nil)
+
+	for _, tc := range []struct {
+		name, status, takenBy, toSession, fromSession string
+		from, to, session, note                       string
+		wantErr                                       error
+		wantText                                      string
+	}{
+		{"The taker can acknowledge", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "", nil, ""},
+		{"The addressed session cannot override the taker", bus.StatusDelivered, "B", "A", "", sender, recipient, "A", "", bus.ErrForbidden, wrongSession},
+		{"The addressed session can acknowledge without a taker", bus.StatusDelivered, "", "A", "", sender, recipient, "A", "", nil, ""},
+		{"A sessionless reader can acknowledge without a taker", bus.StatusDelivered, "", "A", "", sender, recipient, "", "", nil, ""},
+		{"The sending session cannot acknowledge mail taken by another session", bus.StatusDelivered, "B", "A", "A", recipient, recipient, "A", "", bus.ErrForbidden, wrongSession},
+		{"The sending session cannot acknowledge even as the taker", bus.StatusDelivered, "A", "A", "A", recipient, recipient, "A", "", bus.ErrForbidden, wrongSession},
+		{"A sessionless reader cannot acknowledge same-agent mail", bus.StatusDelivered, "", "", "A", recipient, recipient, "", "", bus.ErrForbidden, wrongSession},
+		{"A claimed message cannot be acknowledged", bus.StatusClaimed, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"An expired message cannot be acknowledged", bus.StatusExpired, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"A failed message cannot be acknowledged", bus.StatusFailed, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"A returned message cannot be acknowledged by its former taker", bus.StatusQueued, "B", "A", "", sender, recipient, "B", "", bus.ErrForbidden, unseenMessage},
+		{"A replied message can be acknowledged", bus.StatusReplied, "B", "A", "", sender, recipient, "B", "", nil, ""},
+		{"Another agent's notice is not found", bus.StatusDelivered, "B", "A", "", bus.SystemSender, "other", "B", "", bus.ErrNotFound, ""},
+		{"A missing message is not found", "", "", "", "", "", "", "B", "", bus.ErrNotFound, ""},
+		{"A note ending in a question mark is refused", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "done; should I also bump it?", bus.ErrInvalid, questionNote},
+		{"A note ending in a full-width question mark is refused", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "done？  ", bus.ErrInvalid, questionNote},
+		{"A statement can be used as a note", bus.StatusDelivered, "B", "A", "", sender, recipient, "B", "done.", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			id := t.Name()
+			if tc.status != "" {
+				_, err := raw.ExecContext(ctx, `INSERT INTO messages
+					(id, thread_id, status, taken_by, to_session, from_session, sender, recipient, content, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'update', 1)`,
+					id, id, tc.status, tc.takenBy, tc.toSession, tc.fromSession, tc.from, tc.to)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := b.Acknowledge(ctx, recipient, tc.session, id, tc.note)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("acknowledge = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("acknowledge = %v, want %q", err, tc.wantText)
+			}
+		})
+	}
 }
 
 func TestSentListsOnlyTheCallingSessionsMail(t *testing.T) {

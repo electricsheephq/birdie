@@ -97,12 +97,12 @@ func TestAMessageNotShownYetCannotBeAcked(t *testing.T) {
 	if !errors.Is(err, bus.ErrForbidden) || !strings.Contains(err.Error(), "this message hasn't been shown to you yet") {
 		t.Fatalf("queued acknowledgement = %v", err)
 	}
-	p.claim(t, "", m.ID)
+	p.ack(t, p.claim(t, "", m.ID))
 	if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, "seen"); err != nil {
 		t.Fatal(err)
 	}
-	if r := threadReceipt(t, p.Bus, m); r.State != "showing" || !r.AckedAt.Equal(*p.now) || r.AckNote != "seen" {
-		t.Fatalf("claimed receipt = %+v", r)
+	if r := threadReceipt(t, p.Bus, m); r.State != "acked" || !r.AckedAt.Equal(*p.now) || r.AckNote != "seen" {
+		t.Fatalf("confirmed receipt = %+v", r)
 	}
 }
 

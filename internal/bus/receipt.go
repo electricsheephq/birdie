@@ -13,12 +13,15 @@ func (b *Bus) Acknowledge(ctx context.Context, agent, session, id, note string) 
 	if utf8.RuneCountInString(note) > MaxAckNote {
 		return fmt.Errorf("%w: an ack note is at most %d characters; send a message instead", ErrInvalid, MaxAckNote)
 	}
-	if AsksQuestions(Message{Content: note}) {
+	if AsksQuestions(Message{Content: note}) || strings.HasSuffix(note, "?") || strings.HasSuffix(note, "？") {
 		return fmt.Errorf("%w: an ack can't ask a question; send a message", ErrInvalid)
 	}
 	m, err := b.store.GetMessage(ctx, id)
 	if err != nil {
 		return err
+	}
+	if m.To != agent {
+		return ErrNotFound
 	}
 	if IsSystemSender(m.From) {
 		return fmt.Errorf("%w: birdie notices need no acknowledgement", ErrInvalid)

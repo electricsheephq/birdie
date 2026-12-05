@@ -70,10 +70,13 @@ func TestAcknowledgeAndDeliveryConfirmAreDifferentRoutes(t *testing.T) {
 	}
 
 	m := claim()
+	if err := bob.Ack(ctx, m.ID, m.LeaseUntil); err != nil {
+		t.Fatal(err)
+	}
 	if err := bob.Acknowledge(ctx, m.ID, "seen"); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(m); got.Status != bus.StatusClaimed || got.Receipt.AckedAt.IsZero() || got.Receipt.AckNote != "seen" {
+	if got := read(m); got.Status != bus.StatusDelivered || got.Receipt.AckedAt.IsZero() || got.Receipt.AckNote != "seen" {
 		t.Fatalf("acknowledge route set status %q and receipt %+v", got.Status, got.Receipt)
 	}
 
