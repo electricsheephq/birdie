@@ -1,0 +1,138 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+const KindsModeKey = "kinds_mode"
+
+var kindRoutes = map[string]string{
+	"decision": "turn",
+	"question": "turn",
+	"incident": "turn",
+	"result":   "turn",
+	"fyi":      "digest",
+	"status":   "digest",
+	"ack":      "stored",
+}
+
+// Keep the delimiter on the same line as the kind, so a list on the next line does not count.
+var kindPrefix = regexp.MustCompile(`^(?:(?:#+|-)[\t\p{Zs}]+|\*\*|__)*([a-zA-Z]+)(?:\*\*|__)?[\t\p{Zs}]*(?:[:：]|\p{Pd}[[:space:]\p{Zs}])`)
+
+func (b *Bus) recordKind(ctx context.Context, m *Message, in SendInput, resultFits bool) string {
+	m.Meta = maps.Clone(m.Meta)
+	for _, key := range [...]string{"kind", "kind_source", "state", "route", "kind_warning"} {
+		delete(m.Meta, key)
+	}
+	if via := m.Meta["via"]; via != "delegate" && via != "background" {
+		delete(m.Meta, "via")
+	}
+	if m.From == "me" || IsSystemSender(m.From) {
+		return ""
+	}
+
+	kind, state := strings.ToLower(in.Kind), in.State
+	if kindRoutes[kind] == "" {
+		kind = ""
+	}
+	switch state {
+	case "ok", "running", "blocked", "failing", "done":
+		if kind != "status" {
+			state = ""
+		}
+	default:
+		state = ""
+	}
+	invalid := (in.Kind != "" && kind == "") || (in.State != "" && state == "")
+	if kind != "" {
+		if m.Meta == nil {
+			m.Meta = make(map[string]string)
+		}
+		m.Meta["kind"] = kind
+		if state != "" {
+			m.Meta["state"] = state
+		}
+	}
+
+	mode, err := b.store.GetState(ctx, KindsModeKey)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		// Shadow records must never stand between a sender and delivery.
+		b.log.Warn("could not read kinds mode", "err", err)
+		return ""
+	}
+	if mode == "off" {
+		return ""
+	}
+
+	source := "sender"
+	if kind == "" {
+		source = "none"
+	}
+	if in.Kind == "" {
+		if match := kindPrefix.FindStringSubmatch(strings.TrimLeftFunc(m.Content, unicode.IsSpace)); match != nil {
+			if candidate := strings.ToLower(match[1]); kindRoutes[candidate] != "" {
+				kind, source = candidate, "prefix"
+			}
+		}
+	}
+	route := kindRoutes[kind]
+	if m.Priority == "p0" {
+		route = "now"
+	} else if route == "" {
+		route = "digest"
+	}
+	if m.Meta == nil {
+		m.Meta = make(map[string]string)
+	}
+	if source == "prefix" {
+		m.Meta["kind"] = kind
+	}
+	m.Meta["kind_source"], m.Meta["route"] = source, route
+
+	var warning, note string
+	switch {
+	case invalid:
+		warning, note = "invalid", "choose a listed kind and use a listed state only with status."
+	case kind == "result" && !resultFits:
+		warning, note = "result_not_answer", "a result should answer the recipient or follow a thread they are part of."
+	case kind == "ack" && AsksQuestions(*m):
+		warning, note = "ack_asks", "use question if you need an answer."
+	case kind == "" && in.KindAware:
+		warning, note = "missing", "once kinds are enforced this goes to the recipient's digest."
+		if route == "now" {
+			note = "p0 would still go out right away."
+		}
+	}
+	if warning == "" {
+		return ""
+	}
+	m.Meta["kind_warning"] = warning
+	if in.KindAware {
+		return "kind: " + warning + "; " + note
+	}
+	return ""
+}
+
+// KindLabel is the message kind and its state, when present.
+func (m Message) KindLabel() string {
+	kind := m.Meta["kind"]
+	if state := m.Meta["state"]; kind != "" && state != "" {
+		return kind + " (" + state + ")"
+	}
+	return kind
+}
+
+// SentVia describes provenance supplied by the sender.
+func (m Message) SentVia() string {
+	// Checked again here: rows stored by an older daemon were never filtered.
+	if via := m.Meta["via"]; via == "delegate" || via == "background" {
+		return fmt.Sprintf("Sent via a %s of %s, not its main session", via, m.From)
+	}
+	return ""
+}

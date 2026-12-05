@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +37,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/messages/{id}/ack", s.auth(s.ack))
 	mux.HandleFunc("POST /v1/messages/{id}/nack", s.auth(s.nack))
 	mux.HandleFunc("PUT /v1/sessions/{id}", s.auth(s.reportSession))
+	mux.HandleFunc("PUT /v1/sessions/{id}/hold", s.auth(s.setHold))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
 	mux.HandleFunc("GET /v1/threads/{id}", s.auth(s.thread))
 	return mux
@@ -78,7 +81,7 @@ func (s *server) send(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, m)
+	writeJSON(w, http.StatusCreated, publicMessage(m))
 }
 
 func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -93,7 +96,14 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	}
 	in := bus.ReceiveInput{Agent: a.Name, Thread: r.URL.Query().Get("thread_id"), Session: r.URL.Query().Get("session"), Wait: wait,
 		Push: r.URL.Query().Get("push") == "1", At: r.URL.Query().Get("at")}
+	in.Triage = in.At != "" && r.URL.Query().Get("triage") == "1"
 	if in.At == bus.Turn {
+		if in.Triage {
+			if ms, err := strconv.ParseInt(r.URL.Query().Get("owner_at"), 10, 64); err == nil && ms > 0 {
+				in.OwnerAt = time.UnixMilli(ms)
+			}
+			in.OwnerBusy = r.URL.Query().Get("owner_busy") == "1"
+		}
 		if v := r.URL.Query().Get("digest"); strings.TrimLeft(v, "0123456789") == "" {
 			// ParseUint saturates at 16 bits on overflow. Cap seconds before converting to a duration.
 			seconds, _ := strconv.ParseUint(v, 10, 16)
@@ -118,7 +128,7 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	}
 	err = r.Context().Err()
 	if err == nil {
-		err = writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+		err = writeJSON(w, http.StatusOK, map[string]any{"messages": publicMessages(msgs)})
 	}
 	if err != nil && in.Lease > 0 && len(msgs) > 0 {
 		// The caller couldn't read the claim. Return it even if the request
@@ -178,13 +188,39 @@ func (s *server) reportSession(w http.ResponseWriter, r *http.Request, a bus.Age
 		s.fail(w, err)
 		return
 	}
-	// The session learns from the answer whether someone made it pull-only.
-	on, err := s.b.PullOnly(r.Context(), a.Name, r.PathValue("id"))
+	// The session learns the delivery settings that survive its reports.
+	session, err := s.b.Session(r.Context(), a.Name, r.PathValue("id"))
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"pull_only": on})
+	writeJSON(w, http.StatusOK, map[string]any{"pull_only": session.PullOnly, "hold_until": session.HoldUntil})
+}
+
+func (s *server) setHold(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	var in struct {
+		Until *time.Time `json:"until"`
+		Clear *bool      `json:"clear"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
+		s.fail(w, errors.Join(bus.ErrInvalid, err))
+		return
+	}
+	var until time.Time
+	switch {
+	case in.Clear == nil && in.Until != nil && !in.Until.IsZero():
+		until = *in.Until
+	case in.Clear != nil && *in.Clear && in.Until == nil:
+	default:
+		s.fail(w, errors.Join(bus.ErrInvalid, errors.New("give an RFC3339 until time or clear: true")))
+		return
+	}
+	session, err := s.b.SetHold(r.Context(), a.Name, r.PathValue("id"), until)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
 }
 
 func (s *server) endSession(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -201,11 +237,28 @@ func (s *server) thread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		s.fail(w, err)
 		return
 	}
-	out := map[string]any{"messages": msgs}
+	out := map[string]any{"messages": publicMessages(msgs)}
 	if status := bus.ThreadStatus(msgs); status != "" {
 		out["status"] = status
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// Shadow routing records belong to the local report. Bridges may display all the metadata we return.
+func publicMessage(m bus.Message) bus.Message {
+	m.Meta = maps.Clone(m.Meta)
+	delete(m.Meta, "route")
+	delete(m.Meta, "kind_source")
+	delete(m.Meta, "kind_warning")
+	return m
+}
+
+func publicMessages(msgs []bus.Message) []bus.Message {
+	out := slices.Clone(msgs)
+	for i := range out {
+		out[i] = publicMessage(out[i])
+	}
+	return out
 }
 
 func (s *server) fail(w http.ResponseWriter, err error) {

@@ -89,12 +89,14 @@ var addedColumns = []struct{ table, column, def string }{
 	{"sessions", "pull_only", "INTEGER NOT NULL DEFAULT 0"},
 	{"messages", "priority", "INTEGER NOT NULL DEFAULT -1"},
 	{"messages", "release_id", "INTEGER NOT NULL DEFAULT 0"},
+	{"messages", "folded_into", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "hold_until", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 const (
 	msgCols     = `m.id, m.thread_id, m.in_reply_to, m.sender, m.recipient, m.from_session, m.to_session, m.content, m.meta, m.status, m.attempts, m.created_at, m.priority`
 	agentCols   = `a.name, a.token_hash, a.delivery, a.config, a.created_at`
-	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only`
+	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
 )
@@ -373,6 +375,11 @@ func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, agent string
 func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 	q := ` m.recipient = ? AND (m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?))`
 	args := []any{f.Agent, now.UnixMilli()}
+	if f.RespectHold {
+		q += ` AND (m.priority = 0 OR m.sender IN (?, ?, ?) OR NOT EXISTS
+			(SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND hold_until > ?))`
+		args = append(args, "me", bus.SystemSender, bus.LegacySystemSender, f.Agent, f.Session, now.UnixMilli())
+	}
 	if f.Thread != "" {
 		q += ` AND m.thread_id = ?`
 		args = append(args, f.Thread)
@@ -454,13 +461,29 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		if oldestP3.Int64 > cutoff || lastDigest > cutoff {
 			return holdP3, false, nil
 		}
-		var warm bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions
-			WHERE agent = ? AND id = ? AND active_at >= ?)`, f.Agent, f.Session, now.Add(-bus.CacheIdle).UnixMilli()).Scan(&warm)
-		if err != nil || warm {
+		var activeAt sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT MAX(active_at) FROM sessions
+			WHERE agent = ? AND id = ?`, f.Agent, f.Session).Scan(&activeAt)
+		if err != nil {
 			return "", false, err
 		}
-		return holdP3, false, nil
+		warm := activeAt.Valid && activeAt.Int64 >= now.Add(-bus.CacheIdle).UnixMilli()
+		ownerAge := now.Sub(f.OwnerAt)
+		ownerWarm := f.Triage && !f.OwnerAt.IsZero() && ownerAge >= 0 && ownerAge <= bus.CacheIdle
+		if !warm && !ownerWarm {
+			return holdP3, false, nil
+		}
+		lastWarm := activeAt.Int64
+		if ownerWarm && (!activeAt.Valid || f.OwnerAt.UnixMilli() > lastWarm) {
+			lastWarm = f.OwnerAt.UnixMilli()
+		}
+		// The quiet hold never moves a digest across the cache-idle line.
+		if f.Triage && (f.OwnerBusy || (ownerWarm && ownerAge < bus.QuietGap)) &&
+			lastWarm > now.Add(-(bus.CacheIdle-bus.QuietGap)).UnixMilli() &&
+			oldestP3.Int64 > now.Add(-bus.MaxDigest).UnixMilli() {
+			return holdP3, false, nil
+		}
+		return "", false, nil
 	}
 	// Cache age can release fresh mail, but overflow still waits for the
 	// next digest window or an immediate message it can ride with.
@@ -534,19 +557,40 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 	}
 	defer tx.Rollback()
 
+	var holdUntil int64
+	if f.RespectHold {
+		err := tx.QueryRowContext(ctx, `SELECT hold_until FROM sessions WHERE agent = ? AND id = ?`, f.Agent, f.Session).Scan(&holdUntil)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, err
+		}
+	}
+	wake := max(0, time.UnixMilli(holdUntil).Sub(now))
+	release := holdUntil > 0 && wake == 0
+	if release {
+		// Consume the release with the claim, even when the inbox is empty.
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET hold_until = 0 WHERE agent = ? AND id = ?`, f.Agent, f.Session); err != nil {
+			return nil, 0, err
+		}
+	}
 	where, args := inboxWhere(f, now)
 	order, cols := "m.seq", msgCols
 	positioned := f.At != ""
 	limit := f.Limit
 	if positioned {
-		gate, carry, err := positionGate(ctx, tx, f, where, args, now)
-		if err != nil {
-			return nil, 0, err
+		gate, carry := "", release
+		if !release {
+			gate, carry, err = positionGate(ctx, tx, f, where, args, now)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 		where += gate
-		if f.Thread == "" {
+		if !release && f.Thread == "" {
 			delay, err := s.settleDelay(ctx, tx, f, where, args, now)
 			if err != nil || delay > 0 {
+				if wake > 0 && delay > 0 {
+					delay = min(wake, delay)
+				}
 				return nil, delay, err
 			}
 		}
@@ -556,20 +600,29 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			limit = 300
 		}
 		order = "CASE m.priority WHEN 0 THEN 0 WHEN 3 THEN 2 ELSE 1 END, m.seq"
+		if f.Triage {
+			order = `CASE WHEN m.priority = 0 THEN 0 WHEN m.priority != 3 THEN 1
+				WHEN json_extract(m.meta, '$.kind') = 'status'
+				 AND json_extract(m.meta, '$.state') IN ('blocked', 'failing') THEN 2
+				ELSE 3 END, m.seq`
+		}
 		cols = strings.Replace(msgCols, "m.content", digestContent, 1)
 	}
 	// Sizes first, so only what fits in one batch is read.
-	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+` FROM messages m WHERE`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.priority, `+contentSize+`, (m.status != 'queued' OR m.taken_by != '')
+		FROM messages m WHERE`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, 0, err
 	}
 	var ids []any
 	pointers := make(map[string]int)
+	reclaimed := make(map[string]bool)
 	total, digest := 0, 0
 	for rows.Next() {
 		var id string
 		var priority, size int
-		if err := rows.Scan(&id, &priority, &size); err != nil {
+		var wasClaimed bool
+		if err := rows.Scan(&id, &priority, &size, &wasClaimed); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -588,29 +641,45 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			break
 		}
 		ids, total = append(ids, id), total+size
+		if positioned && f.Triage && wasClaimed {
+			reclaimed[id] = true
+		}
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil || len(ids) == 0 {
-		return []bus.Message{}, 0, err
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) == 0 {
+		return []bus.Message{}, wake, tx.Commit()
+	}
+	if positioned && f.Triage {
+		order = "m.seq" // Triage needs the original sequence for trails and newest leads.
 	}
 	msgs, err := collectMessages(tx.QueryContext(ctx,
 		`SELECT `+cols+` FROM messages m WHERE m.id IN (?`+strings.Repeat(", ?", len(ids)-1)+`) ORDER BY `+order, ids...))
 	if err != nil {
 		return nil, 0, err
 	}
-	reserved := false
+	var delivered any
 	for i := range msgs {
 		m := &msgs[i]
 		m.ContentBytes = pointers[m.ID]
 		m.Status = bus.StatusClaimed
-		var delivered any
 		if f.LeaseUntil.IsZero() {
 			m.Status, delivered = bus.StatusDelivered, now.UnixMilli()
 		} else {
 			m.LeaseUntil = f.LeaseUntil.UnixMilli()
 		}
+	}
+	out := msgs
+	var folded map[string]string
+	if positioned && f.Triage {
+		out, folded = bus.TriageClaim(msgs, reclaimed)
+	}
+	reserved := false
+	for _, m := range msgs {
 		var releaseID int64
-		if positioned && (m.Priority == "p3" || (f.At == bus.Midturn && m.Priority == "p1")) {
+		if ((positioned || release) && m.Priority == "p3") || (f.At == bus.Midturn && m.Priority == "p1") {
 			// Keep earlier reservations even when an expired member rides
 			// with another claim. Returning that claim cancels only its own.
 			result, err := tx.ExecContext(ctx, `INSERT INTO inbox_releases (recipient, session, digest, released_at)
@@ -625,7 +694,7 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			reserved = true
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE messages SET status = ?, delivered_at = ?, lease_until = ?, taken_by = ?,
-			release_id = ? WHERE id = ?`, m.Status, delivered, m.LeaseUntil, f.Session, releaseID, m.ID)
+			release_id = ?, folded_into = ? WHERE id = ?`, m.Status, delivered, m.LeaseUntil, f.Session, releaseID, folded[m.ID], m.ID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -635,13 +704,20 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 			return nil, 0, err
 		}
 	}
-	return msgs, 0, tx.Commit()
+	return out, 0, tx.Commit()
 }
 
 const contentSize = `length(CAST(m.content AS BLOB))`
 
+// spaceChars is SQL for every character unicode.IsSpace accepts, as strings.TrimSpace trims them.
+const spaceChars = `char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)`
+
+// digestContent replaces an oversized p3 body with a pointer. A question keeps its marker in front, so triage
+// and the renderers still treat it as a question (bus.AsksQuestions).
 var digestContent = fmt.Sprintf(`CASE WHEN m.priority = 3 AND %[1]s > %[2]d
-	THEN printf('(%%d bytes; read it in the thread)', %[1]s) ELSE m.content END`, contentSize, bus.MaxDigestBytes)
+	THEN CASE WHEN substr(lower(ltrim(substr(m.content, 1, 65536), %[5]s)), 1, %[3]d) = '%[4]s'
+		THEN '%[4]s ' ELSE '' END || printf('(%%d bytes; read it in the thread)', %[1]s)
+	ELSE m.content END`, contentSize, bus.MaxDigestBytes, len(bus.ClarifyMarker), bus.ClarifyMarker, spaceChars)
 
 // waiting is the condition for a message still waiting to be taken: queued,
 // or claimed with the lease run out.
@@ -831,55 +907,75 @@ func (s *SQLite) MarkClaimed(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) (bool, error) {
+// Capture the lead's lease before the update changes it. Only members of that
+// claim can follow it, including when a legacy caller does not supply a lease.
+const settleLead = `WITH claim AS MATERIALIZED (SELECT lease_until FROM messages
+	WHERE id = ?1 AND recipient = ?2 AND status = 'claimed' AND (?3 = 0 OR lease_until = ?3)) `
+
+const settleMembers = ` WHERE recipient = ?2 AND status = 'claimed'
+	AND (id = ?1 OR folded_into = ?1) AND lease_until = (SELECT lease_until FROM claim)`
+
+func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error) {
 	if !ok {
 		return s.returnClaim(ctx, id, agent, leaseUntil)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE messages SET status = 'delivered', delivered_at = ?, lease_until = 0
-		WHERE id = ? AND recipient = ? AND status = 'claimed' AND (?4 = 0 OR lease_until = ?4)`, at.UnixMilli(), id, agent, leaseUntil)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return settledIDs(s.db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
-func (s *SQLite) returnClaim(ctx context.Context, id, agent string, leaseUntil int64) (bool, error) {
+func settledIDs(rows *sql.Rows, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *SQLite) returnClaim(ctx context.Context, id, agent string, leaseUntil int64) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer tx.Rollback()
-	var releaseID int64
-	err = tx.QueryRowContext(ctx, `UPDATE messages SET status = 'queued', lease_until = 0
-		WHERE id = ? AND recipient = ? AND status = 'claimed' AND (?3 = 0 OR lease_until = ?3) RETURNING release_id`, id, agent, leaseUntil).Scan(&releaseID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+	if _, err := tx.ExecContext(ctx, settleLead+`DELETE FROM inbox_releases WHERE id IN (SELECT release_id FROM messages`+
+		settleMembers+`)`, id, agent, leaseUntil); err != nil {
+		return nil, err
 	}
+	ids, err := settledIDs(tx.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'queued', lease_until = 0, folded_into = ''`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil))
 	if err != nil {
-		return false, err
-	}
-	if releaseID != 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_releases WHERE id = ?`, releaseID); err != nil {
-			return false, err
-		}
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, err
+		return nil, err
 	}
-	return true, nil
+	return ids, nil
 }
 
 func (s *SQLite) MarkReplied(ctx context.Context, id, agent, session string, sameAgent bool) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE messages SET status = 'replied', lease_until = 0,
-		delivered_at = COALESCE(delivered_at, ?1)
+	// A reply can beat the lead's ack. Deliver the rest of that claim before
+	// losing the lead's lease, but mark only the message answered as replied.
+	res, err := s.db.ExecContext(ctx, `WITH parent AS MATERIALIZED (SELECT id, status, lease_until FROM messages
 		WHERE id = ?2 AND recipient = ?3 AND status != 'failed'
 		  AND (status != 'replied' OR lease_until != 0 OR delivered_at IS NULL)
 		  AND (status IN ('delivered', 'replied', 'expired')
 		       OR (?5 = '' AND NOT ?4)
 		       OR (?5 != '' AND (
 		           (status = 'claimed' AND taken_by = ?5)
-		           OR (status = 'queued' AND (to_session = ?5 OR (to_session = '' AND NOT ?4))))))`,
+		           OR (status = 'queued' AND (to_session = ?5 OR (to_session = '' AND NOT ?4)))))))
+		UPDATE messages SET status = CASE id WHEN ?2 THEN 'replied' ELSE 'delivered' END,
+			lease_until = 0, delivered_at = COALESCE(delivered_at, ?1)
+		WHERE id IN (SELECT id FROM parent UNION ALL SELECT id FROM messages
+			WHERE recipient = ?3 AND folded_into = ?2 AND status = 'claimed'
+				AND lease_until = (SELECT lease_until FROM parent WHERE status = 'claimed'))`,
 		time.Now().UnixMilli(), id, agent, sameAgent, session)
 	if err != nil {
 		return false, err
@@ -910,6 +1006,16 @@ func (s *SQLite) EndSession(ctx context.Context, agent, id string, at time.Time)
 	return err
 }
 
+func (s *SQLite) GetSession(ctx context.Context, agent, id string) (bus.Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE agent = ? AND id = ?`, agent, id))
+}
+
+func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until time.Time, clear bool) (bus.Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, `UPDATE sessions
+		SET hold_until = CASE WHEN ? AND hold_until <= 0 THEN hold_until ELSE ? END
+		WHERE agent = ? AND id = ? RETURNING `+sessionCols, clear, until.UnixMilli(), agent, id))
+}
+
 func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -926,9 +1032,14 @@ func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error 
 			return err
 		}
 	}
-	// The same conversation: it stays pull-only if its stand-in was.
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pull_only = 1 WHERE agent = ? AND id = ?
-		AND EXISTS (SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND pull_only = 1)`, agent, to, agent, from); err != nil {
+	// The stand-in and the real session are the same conversation.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions AS dst
+		SET pull_only = MAX(dst.pull_only, src.pull_only), hold_until = MAX(dst.hold_until, src.hold_until)
+		FROM sessions AS src WHERE dst.agent = ? AND dst.id = ? AND src.agent = dst.agent AND src.id = ?`, agent, to, from); err != nil {
+		return err
+	}
+	// The hold moved with it; left on the stand-in, a later move could bring back a hold already cleared.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET hold_until = 0 WHERE agent = ? AND id = ?`, agent, from); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1003,19 +1114,28 @@ func collectSessions(rows *sql.Rows, err error) ([]bus.Session, error) {
 	defer rows.Close()
 	var out []bus.Session
 	for rows.Next() {
-		var ses bus.Session
-		var active, seen, ended int64
-		if err := rows.Scan(&ses.Agent, &ses.ID, &ses.Name, &ses.Cwd, &ses.Branch, &ses.Tier, &ses.State, &active, &seen, &ended, &ses.PullOnly); err != nil {
+		ses, err := scanSession(rows)
+		if err != nil {
 			return nil, err
 		}
-		if ses.PullOnly {
-			ses.Tier = bus.TierPull
-		}
-		ses.ActiveAt, ses.LastSeen = time.UnixMilli(active).UTC(), time.UnixMilli(seen).UTC()
-		ses.EndedAt = unixMilli(ended)
 		out = append(out, ses)
 	}
 	return out, rows.Err()
+}
+
+func scanSession(r scanner) (bus.Session, error) {
+	var ses bus.Session
+	var active, seen, ended, hold int64
+	err := r.Scan(&ses.Agent, &ses.ID, &ses.Name, &ses.Cwd, &ses.Branch, &ses.Tier, &ses.State, &active, &seen, &ended, &ses.PullOnly, &hold)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ses, bus.ErrNotFound
+	}
+	if ses.PullOnly {
+		ses.Tier = bus.TierPull
+	}
+	ses.ActiveAt, ses.LastSeen = time.UnixMilli(active).UTC(), time.UnixMilli(seen).UTC()
+	ses.EndedAt, ses.HoldUntil = unixMilli(ended), unixMilli(hold)
+	return ses, err
 }
 
 // unixMilli reads a time stored as milliseconds, where 0 means none.

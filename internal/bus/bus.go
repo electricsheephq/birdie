@@ -61,6 +61,7 @@ const (
 	DigestEvery = 20 * time.Minute
 	MinDigest   = 10 * time.Minute
 	MaxDigest   = 50 * time.Minute
+	QuietGap    = 5 * time.Minute
 	Valve       = 40 * time.Minute
 	CacheIdle   = 50 * time.Minute
 	HoldCeiling = 12 * time.Hour
@@ -69,8 +70,11 @@ const (
 )
 
 type claimPosition struct {
-	at     string
-	digest time.Duration
+	at        string
+	digest    time.Duration
+	triage    bool
+	ownerAt   time.Time
+	ownerBusy bool
 }
 
 type Bus struct {
@@ -201,6 +205,9 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 			}
 			s.Warm = s.Running && s.cacheWarm(now)
 			s.DeliveryNote = sessionDeliveryNote(s, now)
+			if s.HoldUntil.After(now) {
+				s.DeliveryNote += ", hold until " + s.HoldUntil.Local().Format("15:04")
+			}
 			agents[i].Sessions = append(agents[i].Sessions, s)
 		}
 		if unpinned > 0 {
@@ -676,6 +683,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		return Message{}, err
 	}
 	toSession := pinned
+	var overridden string
 	var others []SessionRef // running sessions with the name that were passed over
 	name := addr.Session
 	if addr.Session != "" {
@@ -683,7 +691,12 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		if err != nil {
 			return Message{}, err
 		}
-		toSession, others = s.ID, more
+		if in.InReplyTo != "" && from != to.Name && to.Name == parent.From &&
+			parent.FromSession != "" && parent.FromSession != s.ID && b.running(ctx, to.Name, parent.FromSession) {
+			toSession, overridden = parent.FromSession, s.ID
+		} else {
+			toSession, others = s.ID, more
+		}
 	} else if in.InReplyTo == "" && thread != "" {
 		// A follow-up in a thread goes where an answer would.
 		if toSession, err = b.store.ThreadSession(ctx, thread, from, to.Name); err != nil {
@@ -732,8 +745,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		CreatedAt:   b.now().UTC(),
 	}
 	var targetName string
-	if m.ToSession != "" && (to.Delivery == DeliveryPull || m.Priority == "") {
-		// The setting of the session the mail lands on: pinned, in a thread, or routed to a chosen default.
+	if m.ToSession != "" && (to.Delivery == DeliveryPull || m.Priority == "" || m.Priority == "p3") {
+		// The settings of the session the mail lands on (pinned, in a thread, or routed to a chosen default):
+		// unranked mail, and the reply lift for an explicit p3.
 		session, stopped := b.sessionAtSend(ctx, to.Name, m.ToSession)
 		targetName = session.Name
 		// Stored with the message, so a notice can't also tell the sender.
@@ -742,7 +756,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 	}
 	unranked := to.UnrankedAs(targetName)
-	if err := b.saveSend(ctx, &m, parent, unranked); err != nil {
+	kindNote := b.recordKind(ctx, &m, in, parent.From == m.To || joins)
+	if err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName)); err != nil {
 		return Message{}, err
 	}
 	m.Note, m.Cost = b.deliveryNote(ctx, to, m)
@@ -756,6 +771,18 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if len(others) > 0 {
 		m.OtherSessions = others
 		m.Note += "; " + othersNote(to, name, others)
+	}
+	if overridden != "" {
+		asker := b.sessionLabel(ctx, to, toSession)
+		named := b.sessionLabel(ctx, to, overridden)
+		if asker == named {
+			// Two sessions can share a name; the ids tell them apart.
+			asker, named = asker+" "+toSession, named+" "+overridden
+		}
+		m.Note += fmt.Sprintf(". This answer goes to the session that asked (%s), not %s. To reach %s instead, send with thread_id and no in_reply_to.", asker, named, named)
+	}
+	if kindNote != "" {
+		m.Note += "\n" + kindNote
 	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
@@ -772,7 +799,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string) error {
+func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift bool) error {
 	if parent.ID != "" {
 		b.replyMu.Lock()
 		defer b.replyMu.Unlock()
@@ -781,7 +808,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	if m.Priority == "" && m.From != "me" && !IsSystemSender(m.From) && (unranked == "p1" || unranked == "p3") {
 		m.Priority, m.Defaulted = unranked, true
 	}
-	if m.Priority == "p3" {
+	if replyLift && m.Priority == "p3" {
 		liftReply := false
 		if parent.ID != "" && parent.From == m.To && m.ToSession != "" && parent.FromSession == m.ToSession {
 			liftReply = m.Defaulted
@@ -925,6 +952,7 @@ func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	f.RespectHold = in.Session != ""
 	return b.store.CountInbox(ctx, f, now)
 }
 
@@ -938,6 +966,28 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 	}
 	if in.Lease > 0 {
 		f.LeaseUntil = now.Add(max(in.Lease, time.Millisecond))
+	}
+	var a Agent
+	var err error
+	if in.Triage && in.At != "" {
+		a, err = b.store.GetAgent(ctx, in.Agent)
+		if err != nil {
+			return f, err
+		}
+		name := ""
+		if in.Session != "" {
+			sessions, err := b.store.RecentSessions(ctx, in.Agent, now.Add(-SessionKeep))
+			if err != nil {
+				return f, err
+			}
+			if i := slices.IndexFunc(sessions, func(s Session) bool { return s.ID == in.Session }); i >= 0 {
+				name = sessions[i].Name
+			}
+		}
+		f.Triage = a.TriageSetting(name) == "on"
+		if f.Triage && in.At == Turn {
+			f.OwnerAt, f.OwnerBusy = in.OwnerAt, in.OwnerBusy
+		}
 	}
 	if in.Session == "" {
 		// Not a session: it takes only mail that isn't for a running one
@@ -955,15 +1005,18 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 	// Otherwise only the default takes new conversations. It doesn't take
 	// answers meant for a session that has gone: what they answer was said in
 	// that session, so they wait for it to come back.
-	a, err := b.store.GetAgent(ctx, in.Agent)
-	if err != nil {
-		return f, err
+	if a.Name == "" {
+		a, err = b.store.GetAgent(ctx, in.Agent)
+		if err != nil {
+			return f, err
+		}
 	}
 	live, err := b.store.LiveSessions(ctx, in.Agent, f.LiveSince)
 	if err != nil {
 		return f, err
 	}
 	if in.Push {
+		f.RespectHold = true
 		for _, session := range live {
 			if session.ID == in.Session {
 				b.mu.Lock()
@@ -971,7 +1024,8 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 				if in.At == "" {
 					delete(b.positions, key)
 				} else {
-					b.positions[key] = claimPosition{at: in.At, digest: f.Digest}
+					b.positions[key] = claimPosition{at: in.At, digest: f.Digest, triage: f.Triage,
+						ownerAt: f.OwnerAt, ownerBusy: f.OwnerBusy}
 				}
 				b.mu.Unlock()
 				break
@@ -998,22 +1052,25 @@ func (b *Bus) settle(ctx context.Context, agent, id string, ok bool, lease []int
 	if len(lease) > 0 {
 		until = lease[0]
 	}
-	changed, err := b.store.Settle(ctx, id, agent, ok, b.now(), until)
-	if !changed {
+	settled, err := b.store.Settle(ctx, id, agent, ok, b.now(), until)
+	if err != nil || len(settled) == 0 {
 		return err
 	}
 	if !ok {
 		b.notify(agent)
+		settled = []string{id}
 	}
-	if m, err := b.store.GetMessage(ctx, id); err == nil {
-		if ok {
-			b.emitMessage(StatusDelivered, m, "", "")
-		} else if m.ToSession != "" && !b.running(ctx, agent, m.ToSession) {
-			// A /clear can end the conversation while it holds the claim.
-			b.noticeHeld(ctx, false)
+	for _, id := range settled {
+		if m, err := b.store.GetMessage(ctx, id); err == nil {
+			if ok {
+				b.emitMessage(StatusDelivered, m, "", "")
+			} else if m.ToSession != "" && !b.running(ctx, agent, m.ToSession) {
+				// A /clear can end the conversation while it holds the claim.
+				b.noticeHeld(ctx, false)
+			}
 		}
 	}
-	return err
+	return nil
 }
 
 // Complete finishes a message a Deliverer accepted with ErrAccepted.
@@ -1156,6 +1213,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 	}
 	switch target.Tier {
 	case TierPush:
+		if target.HoldUntil.After(now) && !PassesHold(m) {
+			return fmt.Sprintf("held: %s holds its inbox until %s; p0 goes through", name, target.HoldUntil.Local().Format("15:04")), "held"
+		}
 		b.mu.Lock()
 		position := b.positions[[2]string{to.Name, target.ID}]
 		b.mu.Unlock()
@@ -1164,7 +1224,8 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 			cost = "wakes_cold"
 		}
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
-			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, Digest: position.digest}
+			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true,
+				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
 			open, err := b.store.InboxAllowsHeld(ctx, f, now)
 			if err != nil {
 				return "queued", ""
@@ -1189,6 +1250,9 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message) (note, cost
 				return "goes now; it sees this when its current turn ends, or at once if it is idle", cost
 			case "p3":
 				if target.ActiveAt.UnixMilli() >= now.Add(-(CacheIdle - position.digest)).UnixMilli() {
+					if position.triage {
+						return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes, or up to 50 if its owner is mid-conversation", position.digest.Minutes()), "held"
+					}
 					return fmt.Sprintf("held: goes in its next digest, within about %.4g minutes", position.digest.Minutes()), "held"
 				}
 				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise with its next turn (at most 12 hours)", position.digest.Minutes()), "held"

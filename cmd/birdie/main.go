@@ -36,6 +36,8 @@ Usage:
   birdie serve [--addr 127.0.0.1:7777] [--db PATH] [--public-url URL] [--loop-limit 12]
   birdie onboard [--db PATH] [--url URL]
   birdie status [--db PATH] [--url URL]
+  birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]
+  birdie kinds [show|shadow|off] [--db PATH]
   birdie ui [--no-open] [--db PATH] [--url URL]
   birdie doctor [--db PATH] [--url URL]
   birdie setup claude|codex|grok|hermes|--all [--as NAME] [--remove] [--dry-run] [--wake]
@@ -52,7 +54,10 @@ Usage:
   birdie session default AGENT [NAME]
   birdie session fallback AGENT [on|off]
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
+  birdie session reply-lift AGENT[/NAME] [on|off|inherit]
+  birdie session triage AGENT[/NAME] [on|off|inherit]
   birdie session pull-only ADDRESS on|off
+  birdie session hold ADDRESS [45m|15:30|clear]
   birdie send --as NAME --to AGENT[/SESSION] [--thread ID] [--context TEXT] [--wanted TEXT] MESSAGE
   birdie reply --as NAME MSG_ID MESSAGE
   birdie inbox --as NAME [--wait 30s] [--thread ID]
@@ -85,6 +90,10 @@ func main() {
 		err = onboard(ctx, args)
 	case "status":
 		err = statusCmd(ctx, args)
+	case "report":
+		err = reportCmd(ctx, args, os.Stdout, time.Now())
+	case "kinds":
+		err = kindsCmd(ctx, args, os.Stdout)
 	case "ui":
 		err = uiCmd(ctx, args)
 	case "thread":
@@ -283,12 +292,21 @@ func runMCP(ctx context.Context, args []string) error {
 }
 
 func session(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | reply-lift AGENT[/NAME] [on|off|inherit] | triage AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off | hold ADDRESS [45m|15:30|clear]")
+	}
 	st, err := store.Open(defaultDB())
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	b := bus.New(st, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if len(args) > 0 && args[0] == "reply-lift" {
+		return sessionReplyLift(ctx, b, st, args[1:])
+	}
+	if len(args) > 0 && args[0] == "triage" {
+		return sessionTriage(ctx, b, st, args[1:])
+	}
 	return sessionCmd(ctx, b, func(agent, name string) error {
 		if err := st.SetAgentConfig(ctx, agent, "default_session", name); err != nil {
 			return fmt.Errorf("set default for %q: %w", agent, err)
@@ -342,25 +360,128 @@ func session(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Printf("%s: unranked mail is handled as %s\n", addr, a.UnrankedAs(addr.Session))
-		if len(covers) > 0 {
-			var labels []string
-			for _, s := range covers {
-				state := "stopped"
-				if s.Running {
-					state = "running"
-				}
-				labels = append(labels, s.Address+" ("+state+")")
-			}
-			fmt.Printf("covers: %s\n", strings.Join(labels, ", "))
-		} else if addr.Session != "" {
-			fmt.Println("no session has this name yet")
-		}
+		printSessionSettingCoverage(addr.Session, covers)
 		if addr.Session != "" && bus.PicksSession(a) {
 			// Mail to an agent that picks its own session is left unpinned when sent, so only the agent-wide value covers it.
 			fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, a.UnrankedAs(""))
 		}
 		return nil
 	}, args)
+}
+
+func sessionReplyLift(ctx context.Context, b *bus.Bus, st *store.SQLite, args []string) error {
+	usage := errors.New("usage: birdie session reply-lift AGENT[/NAME] [on|off|inherit] (also accepts a session address from birdie session list; omit the value to read; inherit requires a session name or address)")
+	if len(args) < 1 || len(args) > 2 {
+		return usage
+	}
+	addr, err := bus.ParseAddress(args[0])
+	if err != nil || !bus.ValidName(addr.Agent) || addr.Node != "" {
+		return usage
+	}
+	var covers []bus.Session
+	if addr.Session != "" {
+		a, err := st.GetAgent(ctx, addr.Agent)
+		if err != nil {
+			return err
+		}
+		name, sessions, err := b.UnrankedTarget(ctx, a, addr)
+		if err != nil {
+			if prefix, ok := strings.CutSuffix(err.Error(), "set unranked mail for "+addr.Agent+" instead"); ok {
+				return fmt.Errorf("%sset reply lift for %s instead", prefix, addr.Agent)
+			}
+			return err
+		}
+		addr.Session, addr.ID, covers = name, "", sessions
+	}
+	if len(args) == 2 {
+		value := args[1]
+		if value == "inherit" && addr.Session != "" {
+			value = "" // clears the session's value, so the agent-wide one applies
+		} else if value != "on" && value != "off" {
+			return usage
+		}
+		if err := st.SetAgentConfig(ctx, addr.Agent, bus.ReplyLiftKey(addr.Session), value); err != nil {
+			return fmt.Errorf("set reply lift for %q: %w", addr, err)
+		}
+	}
+	a, err := st.GetAgent(ctx, addr.Agent)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: reply lift is %s\n", addr, onOff(a.ReplyLift(addr.Session)))
+	printSessionSettingCoverage(addr.Session, covers)
+	if addr.Session != "" && bus.PicksSession(a) {
+		// Mail to an agent that picks its own session is left unpinned when sent, so only the agent-wide value covers it.
+		fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, onOff(a.ReplyLift("")))
+	}
+	return nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+func sessionTriage(ctx context.Context, b *bus.Bus, st *store.SQLite, args []string) error {
+	usage := errors.New("usage: birdie session triage AGENT[/NAME] [on|off|inherit] (inherit requires a session name or address)")
+	if len(args) < 1 || len(args) > 2 {
+		return usage
+	}
+	addr, err := bus.ParseAddress(args[0])
+	if err != nil || !bus.ValidName(addr.Agent) || addr.Node != "" {
+		return usage
+	}
+	var covers []bus.Session
+	if addr.Session != "" {
+		a, err := st.GetAgent(ctx, addr.Agent)
+		if err != nil {
+			return err
+		}
+		name, sessions, err := b.UnrankedTarget(ctx, a, addr)
+		if err != nil {
+			if prefix, ok := strings.CutSuffix(err.Error(), "set unranked mail for "+addr.Agent+" instead"); ok {
+				return fmt.Errorf("%sset triage for %s instead", prefix, addr.Agent)
+			}
+			return err
+		}
+		addr.Session, addr.ID, covers = name, "", sessions
+	}
+	if len(args) == 2 {
+		value := args[1]
+		if value == "inherit" && addr.Session != "" {
+			value = ""
+		} else if value != "on" && value != "off" {
+			return usage
+		}
+		if err := st.SetAgentConfig(ctx, addr.Agent, bus.TriageKey(addr.Session), value); err != nil {
+			return fmt.Errorf("set triage for %q: %w", addr, err)
+		}
+	}
+	a, err := st.GetAgent(ctx, addr.Agent)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s: triage is %s\n", addr, a.TriageSetting(addr.Session))
+	printSessionSettingCoverage(addr.Session, covers)
+	return nil
+}
+
+func printSessionSettingCoverage(name string, covers []bus.Session) {
+	if len(covers) > 0 {
+		var labels []string
+		for _, s := range covers {
+			state := "stopped"
+			if s.Running {
+				state = "running"
+			}
+			labels = append(labels, s.Address+" ("+state+")")
+		}
+		fmt.Printf("covers: %s\n", strings.Join(labels, ", "))
+	} else if name != "" {
+		fmt.Println("no session has this name yet")
+	}
 }
 
 func send(ctx context.Context, args []string) error {

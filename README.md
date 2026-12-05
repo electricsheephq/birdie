@@ -126,7 +126,12 @@ birdie session default claude        # no default again
 birdie session fallback claude on    # let claude pick its most recently active session too
 birdie session pull-only claude/api on   # nothing is pushed into that session; it reads with check_inbox
 birdie session pull-only claude/api off  # back to its usual delivery
+birdie session hold claude/api 45m       # hold ordinary pushes for 45 minutes
 ```
+
+Use `birdie session hold ADDRESS` to see the current hold, or pass `clear` to end it.
+A hold can last up to 12 hours. P0, owner messages, birdie notices, and replies
+you actively wait for still come through. Setting or clearing uses the running daemon.
 
 A pull-only session gets messages only when it checks (`check_inbox`,
 `wait_for_reply`). Nothing starts a turn in it, and nothing is put into its
@@ -401,6 +406,8 @@ birdie agent list | rm NAME
 birdie agent prompt grok-bot [--save]
 birdie session list [--all] | default AGENT [NAME]
 birdie session unranked AGENT[/NAME] [immediate|p1|p3]
+birdie session reply-lift AGENT[/NAME] [on|off|inherit]
+birdie session triage AGENT[/NAME] [on|off|inherit]
 birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
@@ -418,8 +425,31 @@ setting, whichever session takes it later. Pass an address from `birdie session 
 name and see every recent session it covers. Omit the value to clear the setting,
 or use `immediate` to keep a session's mail unranked even if its agent uses p1 or p3.
 
-MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `get_thread`,
+`birdie session reply-lift` uses the same addressing. A p3 reply sent back to the session that asked is normally raised
+to p1 when it is the first reply, or when it was sent without a priority and took p3 from `unranked`. A p3 question is
+raised too. Set it to `off` to keep all of them at p3. It defaults to `on`. Omit the
+value to read the effective setting, and use `inherit` for a named session to restore the agent-wide setting.
+
+Use `birdie session triage AGENT[/NAME] on` to group selected digest updates in
+Claude Code socket pushes and Hermes turns. Triage defaults to off. Named settings
+override agent settings. Pass a name or an address from `birdie session list`
+to select the session name. Omit the value to read the effective setting, or
+use `inherit` for a named session to restore the agent-wide setting.
+
+MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
 `list_agents`.
+
+The MCP and Hermes send tools ask for a kind: `decision`, `question`,
+`incident`, `result`, `fyi`, `status` or `ack`. A status can also have a
+state: `ok`, `running`, `blocked`, `failing` or `done`. Older clients can
+start a message with a kind followed by a colon or dash (for example, `FYI: ...`).
+`birdie thread` shows the recorded kind and state.
+
+Delivery still follows the current priority and recipient settings. In shadow
+mode, birdie records where kinds would route the message and adds any kind
+warning to the new send tools' delivery note. Use `birdie kinds show` to read
+the mode, `birdie kinds off` to stop recording, or `birdie kinds shadow` to
+turn recording back on. Shadow is the default.
 
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `POST /v1/messages/{id}/ack|nack`, `GET /v1/threads/{id}`,
@@ -427,6 +457,18 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`.
+
+### Weekly inbox report
+
+`birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]`
+
+The report reads message metadata for the past seven days by default. Use UTC
+dates (`YYYY-MM-DD`) or RFC3339 timestamps to set an inclusive start and exclusive
+end. It writes Markdown to stdout by default and can also export JSON.
+The would-route section counts recorded shadow routes, kind sources and warnings.
+No-action shares use all delivered or replied rows whose 24-hour window has ended (the "eligible" count). Rows still inside their 24 hours are shown as "within 24 h", and a group with none eligible shows no share.
+A reply can set `delivered_at` before any delivery. Holding times and wakes include these rows.
+A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm` files, which the daemon reuses.
 
 ## Troubleshooting
 
