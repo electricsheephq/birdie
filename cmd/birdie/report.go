@@ -128,8 +128,8 @@ Window {{.Since.Format "2006-01-02T15:04:05.999999999Z07:00"}} to {{.Until.Forma
   - By route:{{range .Sections.route}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
   - By kind source:{{range .Sections.kind_source}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
   - By kind warning:{{range .Sections.kind_warning}} {{label .Name}}: {{.Count}}.{{else}} none recorded.{{end}}
-- Senders:{{range .Sections.senders}}
-  - {{label .Name}}: {{.Count}}{{range .Sessions}}
+- Senders (a delivery is a 30-second bucket; it counts for every sender with mail in it, and "alone" for one with no other sender's mail):{{range .Sections.senders}}
+  - {{label .Name}}: {{.Count}}{{with .Priorities}} ({{range $i, $p := .}}{{if $i}}, {{end}}{{$p.Name}} {{$p.Count}}{{end}}){{end}}{{if .Deliveries}}, in {{.Deliveries}} deliveries ({{.Alone}} alone){{end}}{{range .Sessions}}
     - {{label .Name}}: {{.Count}}{{end}}{{else}} none counted{{end}}
 - Shape:{{range .Sections.shape}} {{.Name}}: {{.Count}} ({{.Replied}} replied).{{end}}
 - Answered: {{.Answered.Count}} ({{pct .Answered.Share}}). Not answered: {{.NotAnswered}}.

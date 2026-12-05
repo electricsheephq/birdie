@@ -41,6 +41,11 @@ type ReportCount struct {
 	Replied  *int            `json:"replied,omitempty"`
 	Holding  *ReportHold     `json:"holding,omitempty"`
 	Sessions []ReportCount   `json:"sessions,omitempty"`
+	// For a sender: its mail by priority, and the deliveries (30-second buckets) it had mail in.
+	// A bucket counts for every sender with mail in it; Alone counts those with no other sender's mail.
+	Priorities []ReportCount `json:"priorities,omitempty"`
+	Deliveries *int          `json:"deliveries,omitempty"`
+	Alone      *int          `json:"alone,omitempty"`
 }
 
 type ReportHold struct {
@@ -94,6 +99,13 @@ mail AS MATERIALIZED (
   UNION ALL SELECT recipient, 'size', size, count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, size
 ), shadow AS (
   SELECT * FROM mail WHERE route IN ('now', 'turn', 'digest', 'stored') AND kind_source IN ('sender', 'prefix', 'none')
+), wake_buckets AS (
+  SELECT DISTINCT recipient, sender, (delivered - ((delivered % 30000 + 30000) % 30000)) / 30000 AS bucket
+  FROM mail WHERE delivered IS NOT NULL
+), sender_wakes AS (
+  SELECT w.recipient, w.sender, w.bucket, NOT EXISTS (SELECT 1 FROM wake_buckets o
+    WHERE o.recipient = w.recipient AND o.bucket = w.bucket AND o.sender <> w.sender) AS alone
+  FROM wake_buckets w
 ), stats(recipient, section, name, detail, n, a, b, c, avg, max) AS (
   SELECT r.recipient, 'header', '', '', 0, coalesce(sum(w.self), 0), coalesce(sum(w.system), 0), 0, NULL, NULL
     FROM recipients r LEFT JOIN window w ON w.recipient = r.recipient GROUP BY r.recipient
@@ -111,6 +123,10 @@ mail AS MATERIALIZED (
   UNION ALL SELECT recipient, 'kind_warning', kind_warning, '', count(*), 0, 0, 0, NULL, NULL
     FROM shadow WHERE kind_warning IN ('result_not_answer', 'ack_asks', 'missing', 'invalid') GROUP BY recipient, kind_warning
   UNION ALL SELECT recipient, 'sender', sender, session, count(*), 0, 0, 0, NULL, NULL FROM mail GROUP BY recipient, sender, session
+  UNION ALL SELECT recipient, 'sender_priority', sender, priority, count(*), 0, 0, 0, NULL, NULL
+    FROM mail GROUP BY recipient, sender, priority
+  UNION ALL SELECT recipient, 'sender_wakes', sender, '', count(*), coalesce(sum(alone), 0), 0, 0, NULL, NULL
+    FROM sender_wakes GROUP BY recipient, sender
   UNION ALL SELECT recipient, 'no_action_by_sender', sender, '', count(*) FILTER (WHERE window_closed AND no_action),
     count(*) FILTER (WHERE window_closed), count(*) FILTER (WHERE NOT window_closed), 0, NULL, NULL FROM mail GROUP BY recipient, sender
   UNION ALL SELECT recipient, 'no_action_by_kind', kind, '', count(*) FILTER (WHERE window_closed AND no_action),
@@ -168,12 +184,21 @@ func ReadInboxReport(ctx context.Context, path, recipient string, since, until, 
 			continue
 		case "priority":
 			count.Share, count.Holding = reportShare(n, r.Total), &ReportHold{a, b, c, avg, maxMinutes}
-		case "sender":
+		case "sender", "sender_priority", "sender_wakes":
 			if senders[name] == nil {
 				senders[name] = &ReportCount{Name: name}
 			}
-			senders[name].Count += n
-			senders[name].Sessions = append(senders[name].Sessions, ReportCount{Name: detail, Count: n})
+			sender := senders[name]
+			switch section {
+			case "sender":
+				sender.Count += n
+				sender.Sessions = append(sender.Sessions, ReportCount{Name: detail, Count: n})
+			case "sender_priority":
+				sender.Priorities = append(sender.Priorities, ReportCount{Name: detail, Count: n})
+			default:
+				deliveries, alone := n, a
+				sender.Deliveries, sender.Alone = &deliveries, &alone
+			}
 			continue
 		case "shape":
 			count.Replied = &a
@@ -197,6 +222,10 @@ func finishReportRecipient(r RecipientReport, senders map[string]*ReportCount) R
 	ranked := make([]ReportCount, 0, len(senders))
 	for _, sender := range senders {
 		sender.Sessions = topReportCounts(sender.Sessions)
+		slices.SortFunc(sender.Priorities, comparePriorities)
+		if sender.Deliveries == nil {
+			sender.Deliveries, sender.Alone = new(int), new(int)
+		}
 		ranked = append(ranked, *sender)
 	}
 	r.Sections["senders"] = topReportCounts(ranked)
@@ -226,8 +255,23 @@ func topReportCounts(counts []ReportCount) []ReportCount {
 	others := ReportCount{Name: "others"}
 	for _, count := range counts[12:] {
 		others.Count += count.Count
+		// Deliveries can't be summed: senders share them.
+		for _, p := range count.Priorities {
+			if i := slices.IndexFunc(others.Priorities, func(o ReportCount) bool { return o.Name == p.Name }); i >= 0 {
+				others.Priorities[i].Count += p.Count
+			} else {
+				others.Priorities = append(others.Priorities, ReportCount{Name: p.Name, Count: p.Count})
+			}
+		}
 	}
+	slices.SortFunc(others.Priorities, comparePriorities)
 	counts = append(counts[:12], others)
 	slices.SortStableFunc(counts, order)
 	return counts
+}
+
+var priorityOrder = []string{"p0", "p1", "p3", "unranked"}
+
+func comparePriorities(a, b ReportCount) int {
+	return cmp.Compare(slices.Index(priorityOrder, a.Name), slices.Index(priorityOrder, b.Name))
 }

@@ -108,8 +108,10 @@ func TestReportCountsEveryInboxMetric(t *testing.T) {
 	      {"name":"unranked","count":1,"share":0.2000,"holding":{"released":0,"held":0,"delivered":0,"avg_minutes":null,"max_minutes":null}}],
 	    "kind":[{"name":"none","count":2},{"name":"task","count":2},{"name":"notice","count":1}],
 	    "senders":[
-	      {"name":"alice","count":3,"sessions":[{"name":"main","count":2},{"name":"(no session)","count":1}]},
-	      {"name":"carol","count":2,"sessions":[{"name":"(no session)","count":1},{"name":"research","count":1}]}],
+	      {"name":"alice","count":3,"sessions":[{"name":"main","count":2},{"name":"(no session)","count":1}],
+	        "priorities":[{"name":"p0","count":1},{"name":"p1","count":1},{"name":"unranked","count":1}],"deliveries":1,"alone":1},
+	      {"name":"carol","count":2,"sessions":[{"name":"(no session)","count":1},{"name":"research","count":1}],
+	        "priorities":[{"name":"p1","count":1},{"name":"p3","count":1}],"deliveries":2,"alone":2}],
 	    "shape":[{"name":"new_thread","count":2,"replied":1},{"name":"reply_other","count":1,"replied":0},
 	      {"name":"reply_to_recipient","count":1,"replied":0},{"name":"thread_followup","count":1,"replied":0}],
 	    "size":[{"name":"under 200 B","count":1},{"name":"under 1 KB","count":2},{"name":"under 4 KB","count":1},{"name":"4 KB or more","count":1}],
@@ -126,7 +128,8 @@ func TestReportCountsEveryInboxMetric(t *testing.T) {
 	      {"name":"p1","count":0,"share":0.0000,"holding":{"released":0,"held":0,"delivered":0,"avg_minutes":null,"max_minutes":null}},
 	      {"name":"p3","count":0,"share":0.0000,"holding":{"released":0,"held":0,"delivered":0,"avg_minutes":null,"max_minutes":null}}],
 	    "kind":[{"name":"none","count":1}],
-	    "senders":[{"name":"dave","count":1,"sessions":[{"name":"(no session)","count":1}]}],
+	    "senders":[{"name":"dave","count":1,"sessions":[{"name":"(no session)","count":1}],
+	      "priorities":[{"name":"unranked","count":1}],"deliveries":0,"alone":0}],
 	    "shape":[{"name":"new_thread","count":1,"replied":0},{"name":"reply_other","count":0,"replied":0},
 	      {"name":"reply_to_recipient","count":0,"replied":0},{"name":"thread_followup","count":0,"replied":0}],
 	    "size":[{"name":"under 200 B","count":1},{"name":"under 1 KB","count":0},{"name":"under 4 KB","count":0},{"name":"4 KB or more","count":0}],
@@ -311,4 +314,61 @@ func TestReportRanksTopSendersAndSessionsWithOthers(t *testing.T) {
 			t.Fatalf("sender rank %d: %+v", i+2, got[i+2])
 		}
 	}
+}
+
+func TestReportCountsEachSendersPrioritiesAndSharedDeliveries(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bus.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	since := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	send := func(id, from, priority string, delivered time.Duration) {
+		t.Helper()
+		m := bus.Message{ID: "msg_" + id, ThreadID: "thr_" + id, From: from, To: "bob", Priority: priority,
+			Status: bus.StatusQueued, CreatedAt: since, Content: "x"}
+		if err := st.InsertMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		if delivered >= 0 {
+			if err := st.MarkDelivered(ctx, m.ID, since.Add(delivered)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// alice and carol share the delivery at 0-30 s; alice has two messages in it (one delivery).
+	send("a1", "alice", "p1", 5*time.Second)
+	send("a2", "alice", "p1", 20*time.Second)
+	send("c1", "carol", "p3", 25*time.Second)
+	// alice alone at 60-90 s; carol alone at 120-150 s; one of carol's is never delivered.
+	send("a3", "alice", "p3", 61*time.Second)
+	send("c2", "carol", "p0", 149*time.Second)
+	send("c3", "carol", "", -1)
+	// 13 more senders push two of them into "others", whose priorities add up and whose deliveries are left out.
+	for i := range 13 {
+		priority := "p3"
+		if i%2 == 0 {
+			priority = "p1"
+		}
+		send(fmt.Sprintf("s%02d", i), fmt.Sprintf("sender-%02d", i), priority, time.Duration(300+30*i)*time.Second)
+	}
+	r, err := store.ReadInboxReport(ctx, path, "bob", since, since.Add(time.Hour), since.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Recipients[0].DeliveryWakes; got != 3+13 {
+		t.Fatalf("delivery_wakes = %d", got)
+	}
+	senders := r.Recipients[0].Sections["senders"]
+	assertReportJSON(t, senders[0], `{"name":"alice","count":3,"sessions":[{"name":"(no session)","count":3}],
+	  "priorities":[{"name":"p1","count":2},{"name":"p3","count":1}],"deliveries":2,"alone":1}`)
+	assertReportJSON(t, senders[1], `{"name":"carol","count":3,"sessions":[{"name":"(no session)","count":3}],
+	  "priorities":[{"name":"p0","count":1},{"name":"p3","count":1},{"name":"unranked","count":1}],"deliveries":2,"alone":1}`)
+	if len(senders) != 13 {
+		t.Fatalf("senders = %d, want 12 and others", len(senders))
+	}
+	// others (3) ties with alice and carol on count and ranks after them by name.
+	assertReportJSON(t, senders[2], `{"name":"others","count":3,"priorities":[{"name":"p1","count":2},{"name":"p3","count":1}]}`)
 }
