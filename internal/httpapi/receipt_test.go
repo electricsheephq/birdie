@@ -84,6 +84,42 @@ func TestSentAndThreadCarryReceiptsOverHTTP(t *testing.T) {
 	}
 }
 
+func TestOnlyDeadlinesEqualToOneMarkAnInboxClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name, query string
+		want        bool
+	}{
+		{name: "one", query: "&deadlines=1", want: true},
+		{name: "absent"},
+		{name: "zero", query: "&deadlines=0"},
+		{name: "true", query: "&deadlines=true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, b := priorityAPI(t)
+			ctx := t.Context()
+			m, err := b.Send(ctx, "alice", bus.SendInput{To: "bob/desk", Content: "update",
+				ProceedAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/v1/inbox?session=desk&lease=60"+tc.query, nil)
+			req.Header.Set("Authorization", "Bearer bob-tok")
+			res := httptest.NewRecorder()
+			api.ServeHTTP(res, req)
+			if res.Code != http.StatusOK {
+				t.Fatalf("inbox = %d, want 200", res.Code)
+			}
+			rows, err := b.Thread(ctx, m.ThreadID, "alice")
+			if err != nil || len(rows) != 1 || rows[0].Status != bus.StatusClaimed || rows[0].Trace == nil {
+				t.Fatalf("thread = %+v, %v, want a claimed message with a trace", rows, err)
+			}
+			if got := rows[0].Trace.DeadlineShown; got != tc.want {
+				t.Fatalf("deadline shown = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSentClampsItsBounds(t *testing.T) {
 	api, b := priorityAPI(t)
 	b.LoopLimit = -1

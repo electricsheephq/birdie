@@ -56,6 +56,33 @@ func TestInboxDeadlinesLeaveTimeForTheWholeLongPoll(t *testing.T) {
 	}
 }
 
+func TestEveryInboxMethodAdvertisesDeadlineRendering(t *testing.T) {
+	c := New("http://daemon", "test-token")
+	for _, tc := range []struct {
+		name string
+		call func() ([]bus.Message, error)
+	}{
+		{"Inbox", func() ([]bus.Message, error) { return c.Inbox(t.Context(), "", 0) }},
+		{"PushInbox", func() ([]bus.Message, error) { return c.PushInbox(t.Context(), 0) }},
+		{"PushInboxAt", func() ([]bus.Message, error) { return c.PushInboxAt(t.Context(), 0, bus.Midturn) }},
+		{"PushTurnInbox", func() ([]bus.Message, error) { return c.PushTurnInbox(t.Context(), 0, time.Minute) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			c.HTTP.Transport = deadlineTransport(func(r *http.Request) (*http.Response, error) {
+				called = true
+				if got := r.URL.Query().Get("deadlines"); got != "1" {
+					t.Errorf("deadlines = %q, want 1", got)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"messages":[]}`))}, nil
+			})
+			if _, err := tc.call(); err != nil || !called {
+				t.Fatalf("request sent = %t, error = %v", called, err)
+			}
+		})
+	}
+}
+
 func TestBoundedCallsKeepAShorterCallerDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

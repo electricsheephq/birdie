@@ -186,7 +186,7 @@ class Bus:
 
     def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *,
               triage=False, owner_at=None, owner_busy=False):
-        query = {"wait": wait}
+        query = {"wait": wait, "deadlines": 1}
         if push:
             query["push"] = 1  # a pull-only session gets nothing pushed
             if at:
@@ -1765,8 +1765,9 @@ PRIORITY_GUIDANCE = (
 )
 
 PROCEED_AT_CONSENT = (
-    "Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside "
-    "the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts "
+    "Delivered at least 10 minutes before T to a client that shows deadlines, with no reply by T, counts as consent "
+    "only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in "
+    "its own repo). It never counts "
     "for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs "
     "the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits. "
     "Delivered means handed to the recipient's host, which may hold it for its user; it does not mean seen."

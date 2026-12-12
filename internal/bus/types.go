@@ -253,6 +253,7 @@ type Trace struct {
 	LeaseUntil       time.Time
 	TakenBy          string
 	Released, Folded bool
+	DeadlineShown    bool
 }
 
 type Receipt struct {
@@ -346,6 +347,8 @@ type ReceiveInput struct {
 	// Lease, when set, keeps claimed messages for the receiver only this long
 	// unless it confirms them with Ack. Without it they count as delivered at once.
 	Lease time.Duration
+	// DeadlineShown is the taker's claim that it shows deadlines.
+	DeadlineShown bool
 	// Push marks a claim by a delivery that puts messages into the session's
 	// conversation on its own. A pull-only session gets nothing from one.
 	Push bool
@@ -369,6 +372,7 @@ type ClaimFilter struct {
 	Triage                 bool
 	OwnerAt                time.Time
 	OwnerBusy              bool
+	DeadlineShown          bool
 	// RespectHold applies the session's focus hold.
 	RespectHold bool
 	// Unpinned also takes messages not pinned to any session.

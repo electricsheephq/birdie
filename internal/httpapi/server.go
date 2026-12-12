@@ -99,6 +99,7 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	}
 	in := bus.ReceiveInput{Agent: a.Name, Thread: r.URL.Query().Get("thread_id"), Session: r.URL.Query().Get("session"), Wait: wait,
 		Push: r.URL.Query().Get("push") == "1", At: r.URL.Query().Get("at")}
+	in.DeadlineShown = r.URL.Query().Get("deadlines") == "1"
 	in.Triage = in.At != "" && r.URL.Query().Get("triage") == "1"
 	if in.At == bus.Turn {
 		if in.Triage {

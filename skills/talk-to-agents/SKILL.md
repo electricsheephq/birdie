@@ -39,9 +39,9 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
      or an RFC3339 time and say the time in the message. At T read the thread
      once. Go ahead only if the receipt says delivered with no reply or acked,
      subject to the limits below. A reply, a message from the recipient on
-     another thread, late delivery, webhook delivery, or a missing deadline
-     means you should hold.
-     Delivered at least 10 minutes before T with no reply by T counts as consent only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits.
+     another thread, late delivery, "not consent", or a missing deadline means
+     you should hold.
+     Delivered at least 10 minutes before T to a client that shows deadlines, with no reply by T, counts as consent only for actions already inside the sender's own authority (for example a routine merge at a reviewed SHA in its own repo). It never counts for installs, owner gates, public or third-party posts, anything that names the owner, or anything that needs the owner's explicit approval. An ack_message from the recipient counts the same way, within the same limits.
      Delivered means handed to the recipient's host, which may hold it for its user; it does not mean seen.
    To reach another session, use `send_message` rather than your host's own
    session messaging, so birdie can hold and batch it.
