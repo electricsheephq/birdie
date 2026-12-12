@@ -948,7 +948,7 @@ func TestAnACPDeliveryWithoutAReplyIsNotConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = at
-	// An ACP turn always posts an answer. Without one, the agent may never have been prompted (its reply limit).
+	// Without an answer, the agent may never have been prompted (its reply limit).
 	if got, want := threadReceipt(t, b, m).Deadline, "passed, nothing shows the recipient saw the deadline: not consent"; got != want {
 		t.Fatalf("deadline = %q, want %q", got, want)
 	}
