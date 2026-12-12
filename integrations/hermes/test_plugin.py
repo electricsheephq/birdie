@@ -290,7 +290,7 @@ class TriageTest(unittest.TestCase):
                 frame = plugin.frame(self.deadline_message(day))
                 self.assertIn(f"</birdie-message>\nThe sender proceeds at {clock} unless you object. "
                               "To object, reply before then with birdie_send_message, starting HOLD. "
-                              "To clear it sooner, call birdie_ack_message.\n", frame)
+                              "To let the sender go ahead sooner, call birdie_ack_message without a note.\n", frame)
         message = self.deadline_message()
         message["meta"]["proceed_at"] = "15:04"
         self.assertNotIn("The sender proceeds at", plugin.frame(message))
@@ -312,7 +312,7 @@ class TriageTest(unittest.TestCase):
         text = plugin.push_frame(message)
         self.assertIn("too long to show here (70000 bytes)", text)
         self.assertIn("</birdie-message>\nThe sender proceeds at 15:04 unless you object.", text)
-        self.assertIn("call birdie_ack_message.\nAfter you read it", text)
+        self.assertIn("call birdie_ack_message without a note.\nAfter you read it", text)
         self.assertNotIn("For information:", text)
 
     def test_a_question_tagged_fyi_keeps_the_question_instruction(self):
@@ -626,6 +626,18 @@ class ReceiptsTest(PluginCase):
         self.assertIn("A change", self.call(ctx, "birdie_check_inbox"))
         result = json.loads(self.call(ctx, "birdie_ack_message", {"message_id": message["id"], "note": "When?"}))
         self.assertIn("an ack can't ask a question; send a message", result["error"])
+
+    def test_an_acknowledgement_with_a_note_on_a_deadline_message_returns_the_bus_error(self):
+        ctx, _ = self.load()
+        self.turn(ctx)
+        deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        message = peer("POST", "/v1/messages", {"to": "hermes", "content": "I merge later", "proceed_at": deadline})
+        self.assertIn("I merge later", self.call(ctx, "birdie_check_inbox"))
+        result = json.loads(self.call(ctx, "birdie_ack_message",
+                                      {"message_id": message["id"], "note": "HOLD, CI is red"}))
+        self.assertIn("reply starting HOLD to object", result["error"])
+        self.assertEqual(self.call(ctx, "birdie_ack_message", {"message_id": message["id"]}),
+                         "Recorded. Nothing was delivered and no one was woken.")
 
     def test_the_sent_tool_lists_only_this_conversations_messages_with_their_receipts(self):
         ctx, network = self.load()

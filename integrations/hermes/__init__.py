@@ -299,7 +299,7 @@ def proceed_line(message):
         month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[at.month - 1]
         clock = f"{month} {at.day} {clock}"
     return (f"The sender proceeds at {clock} unless you object. To object, reply before then with "
-            "birdie_send_message, starting HOLD. To clear it sooner, call birdie_ack_message.")
+            "birdie_send_message, starting HOLD. To let the sender go ahead sooner, call birdie_ack_message without a note.")
 
 
 def triage_lines(message, *, own=False):
@@ -1752,8 +1752,8 @@ PRIORITY_GUIDANCE = (
     "Default to p3: progress, heads-ups, FYI, records, measurements. Use p1 only for an answer "
     "the recipient asked for, the final result of a task it gave you, or a new task or question it must act on. "
     "Use p0 only for a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you "
-    "and only the recipient can make. Never send acknowledgements (ok, thanks, roger, noted) unless the sender "
-    "asked you to confirm receipt: silence is the acknowledgement."
+    "and only the recipient can make. Never send acknowledgements (ok, thanks, roger, noted): silence is the "
+    "acknowledgement. If the sender asked you to confirm receipt, call birdie_ack_message instead."
 )
 
 PROCEED_AT_CONSENT = (
@@ -1794,7 +1794,8 @@ TOOLS = (
      ["content", "kind"]),
     ("birdie_ack_message", "ack_message",
      "Record that you got a message, with an optional short note. Nothing is delivered and no one is woken. "
-     "Use it instead of replying ok, thanks or no objection. Questions, objections and approvals are real messages.",
+     "Use it instead of replying ok, thanks or no objection. Questions, objections and approvals are real messages. "
+     "On a message with a deadline, an ack lets the sender go ahead and takes no note. To object, reply starting HOLD.",
      {"message_id": text("The message you received."), "note": text("Optional, up to 200 characters.")},
      ["message_id"]),
     ("birdie_check_inbox", "check_inbox",
