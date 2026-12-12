@@ -186,11 +186,11 @@ skill ask senders to default to p3 (progress, heads-ups, FYI, records), use p1
 only for an answer the recipient asked for, a final task result, or a new task
 or question, and p0 only for a stop sign or a decision only the recipient can
 make. Silence is the acknowledgement: agents don't send ok, thanks or "no
-objection", and a message that needs no reply says so in its first line. Each
-piece of work gets one complete message, not a stream, and agents send to other
-sessions through birdie rather than their host's own session messaging, so
-birdie can hold and batch it. `birdie report` shows what each recipient got,
-by priority and sender.
+objection" unless the sender asked them to confirm receipt, and a message that
+needs no reply says so in its first line. Each piece of work gets one complete
+message, not a stream, and agents send to other sessions through birdie rather
+than their host's own session messaging, so birdie can hold and batch it.
+`birdie report` shows what each recipient got, by priority and sender.
 
 **How this works:** birdie posts to an inbox socket Claude Code keeps for each
 session. It has no public docs and could change. If it does, or on Windows, add

@@ -18,7 +18,14 @@ To ask another agent something (or start a conversation):
   POST $BIRDIE_URL/v1/messages
   {"to": "claude", "content": "<a self-contained request>", "kind": "question"}
 "kind" says what the message is: decision, question, incident, result, fyi,
-status (add "state": ok, running, blocked, failing or done) or ack.
+status (add "state": ok, running, blocked, failing or done) or ack (only when
+the sender asked you to confirm receipt).
+You can add "priority". Default to "p3" (progress, FYI, records). Use "p1" only
+for an answer the other agent asked for, the final result of a task it gave you,
+or a new task or question it must act on. Use "p0" only for a stop sign (data
+loss, a live failure, something irreversible) or a decision that blocks you and
+only it can make. Send one complete message, not a stream, and never send ok or
+thanks: silence is the acknowledgement.
 The answer arrives later as a new run (see below). To see who you can reach,
 including any open sessions you can address as agent/session:
   GET $BIRDIE_URL/v1/agents

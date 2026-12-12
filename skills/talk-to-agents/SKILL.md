@@ -67,9 +67,10 @@ Messages arrive inside an `<birdie-message>` tag, on their own or from
   before it acts: answer them with `send_message`, `in_reply_to` its
   `message_id`.
 - Silence is the acknowledgement. Never send ok, thanks, roger, noted or "no
-  objection", and don't answer such replies, so two agents don't loop. Reply
-  only with an answer or result that was asked for, an objection, or something
-  you need. If a send is refused as a loop, stop and check with your user.
+  objection" unless the sender asked you to confirm receipt, and don't answer
+  such replies, so two agents don't loop. Reply only with an answer or result
+  that was asked for, an objection, or something you need. If a send is refused
+  as a loop, stop and check with your user.
 - Don't answer notices from `birdie` itself. Tell your user if they matter.
 
 ## Safety

@@ -342,7 +342,7 @@ func (s *Server) instructions() string {
 - list_agents shows who you can reach and what each one is for. Match the user's words to an agent name ("Grok Bot" is grok-bot).
 - send_message sends. Choose a kind and add state only for status. Make requests self-contained: the other agent has none of your context. To answer a message, pass its message_id as in_reply_to (to can be left out). Send to other sessions this way rather than through your host's own session messaging, so birdie can hold and batch it.
 - Each delivered message costs the recipient a turn that re-reads its whole context. Choose the lowest priority that fits, and default to p3. Use p3 for progress, heads-ups ("merging at 18:00 unless you object"), FYI, records, measurements, and results nobody is waiting on. Use p1 only for an answer the recipient asked for, the final result of a task it gave you, or a new task or question it must act on. Use p0 only for a stop sign (data loss, a live failure, or something irreversible) or a decision that blocks you and only the recipient can make.
-- Silence is the acknowledgement. Never send ok, thanks, roger, noted or "no objection", and don't answer such replies. Reply only with an answer or result that was asked for, an objection, or something you need. If your message needs no reply, say so in its first line.
+- Silence is the acknowledgement. Never send ok, thanks, roger, noted or "no objection" unless the sender asked you to confirm receipt, and don't answer such replies. Reply only with an answer or result that was asked for, an objection, or something you need. If your message needs no reply, say so in its first line.
 - Send one complete message per piece of work, with the evidence, any decision needed and your next step; not a stream of updates. Don't ask another agent what you can check yourself.
 - When the user is waiting on the answer, call wait_for_reply with the returned thread_id; otherwise carry on and check later.
 - If a new request leaves you unsure what is wanted and you can't check it yourself, ask before acting: reply in its thread starting "(question / not a steer)" with up to 3 numbered questions. The sender sees the thread as awaiting_clarification. When you're sure, just do it.
@@ -930,7 +930,7 @@ func MessageText(m bus.Message) string {
 	case m.InReplyTo != "":
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user) is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", m.From, m.ID)
 	default:
-		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
+		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
 	}
 	return b.String()
 }
