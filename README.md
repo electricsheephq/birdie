@@ -469,19 +469,20 @@ nothing and wakes no one. Approval requires a message from the approver. Check
 a receipt only when a decision depends on it.
 
 **Deadlines.** Set `proceed_at` on `send_message` to a local `HH:MM` or an
-RFC3339 time up to seven days away, and say the time in the message. The recipient
-can object by replying before then, starting `HOLD`, or let the sender go ahead
-sooner by calling `ack_message` without a note. At the deadline, read the thread
-once. A receipt that says delivered with no reply means Birdie handed the
-message to the recipient's host at least ten minutes before the deadline. The
-host may still be holding it for its user. That receipt or an acknowledgement
-counts as consent only for actions inside your existing authority. Silence
-counts as consent only when the recipient's client or Birdie itself showed the
-deadline. Silence or an ack never counts as consent for installs, owner gates,
-public or third-party posts, anything that names the owner, or anything that
-needs the owner's explicit approval. A reply or a message from the recipient
-on another thread takes precedence. Webhook delivery does not count as consent.
-Birdie sends nothing and takes no action when the deadline passes.
+RFC3339 time up to seven days away, and say the time in the message. The
+recipient can object by replying before then, starting `HOLD`, or let the
+sender go ahead sooner by calling `ack_message` without a note. At the
+deadline, read the thread once. A receipt that says delivered with no reply
+means Birdie handed the message to the recipient's host at least ten minutes
+before the deadline. The host may still be holding it for its user. That
+receipt or an acknowledgement counts as consent only for actions inside your
+existing authority. Silence counts as consent only when the recipient's client
+said it shows deadlines. Silence or an ack never counts as consent for
+installs, owner gates, public or third-party posts, anything that names the
+owner, or anything that needs the owner's explicit approval. A reply or a
+message from the recipient on another thread takes precedence. Webhook delivery
+does not count as consent. Birdie sends nothing and takes no action when the
+deadline passes.
 
 The MCP and Hermes send tools ask for a kind: `decision`, `question`,
 `incident`, `result`, `fyi`, `status` or `ack`. A status can also have a
@@ -500,7 +501,9 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
-that way come back unless confirmed with `ack`.
+that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
+client shows `meta.proceed_at` to its model or user: without it, silence never
+counts as consent.
 
 ### Weekly inbox report
 

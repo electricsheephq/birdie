@@ -668,7 +668,7 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			return "passed, delivered " + clock(at.Add(-15*time.Minute)) + ", no reply"
 		}},
 		{name: "delivered fifteen minutes early without showing the deadline", notice: 15 * time.Minute, readAt: time.Minute,
-			want: func(time.Time) string { return "passed, recipient's session doesn't show deadlines: not consent" }},
+			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
 		// Red check: use Before instead of !After at the notice boundary.
 		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, deadlineShown: true, want: func(at time.Time) string {
 			return "passed, delivered " + clock(at.Add(-bus.MinNotice)) + ", no reply"
@@ -759,7 +759,7 @@ func TestAReclaimedMessageUsesTheNewTakersDeadlineCapability(t *testing.T) {
 			*p.now = at.Add(-15 * time.Minute)
 			p.report(t, *p.now)
 			holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "bob", Session: "desk", Thread: m.ThreadID, DeadlineShown: tc.next}, wantIDs...)
-			want := "passed, recipient's session doesn't show deadlines: not consent"
+			want := "passed, nothing shows the recipient saw the deadline: not consent"
 			if tc.next {
 				want = "passed, delivered " + p.now.Local().Format("15:04") + ", no reply"
 			}
@@ -936,7 +936,7 @@ func TestAWebhookDeliveryCannotSupplyDeadlineConsent(t *testing.T) {
 	}
 }
 
-func TestAnACPDeliveryCanSupplyDeadlineConsentWithoutAnInboxClaim(t *testing.T) {
+func TestAnACPDeliveryWithoutAReplyIsNotConsent(t *testing.T) {
 	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
 	b, st := holdInbox(t, func() time.Time { return now })
 	if err := st.SetAgentDelivery(t.Context(), "bob", "acp"); err != nil {
@@ -944,12 +944,12 @@ func TestAnACPDeliveryCanSupplyDeadlineConsentWithoutAnInboxClaim(t *testing.T) 
 	}
 	at := now.Add(time.Hour)
 	m := holdSend(t, b, "alice", bus.SendInput{To: "bob", Content: "update", ProceedAt: at.Format(time.RFC3339)})
-	delivered := at.Add(-bus.MinNotice)
-	if err := st.MarkDelivered(t.Context(), m.ID, delivered); err != nil {
+	if err := st.MarkDelivered(t.Context(), m.ID, at.Add(-bus.MinNotice)); err != nil {
 		t.Fatal(err)
 	}
 	now = at
-	if got, want := threadReceipt(t, b, m).Deadline, "passed, delivered "+delivered.Local().Format("15:04")+", no reply"; got != want {
+	// An ACP turn always posts an answer. Without one, the agent may never have been prompted (its reply limit).
+	if got, want := threadReceipt(t, b, m).Deadline, "passed, nothing shows the recipient saw the deadline: not consent"; got != want {
 		t.Fatalf("deadline = %q, want %q", got, want)
 	}
 }

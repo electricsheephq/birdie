@@ -139,7 +139,7 @@ func TestAnOldDeliveryDoesNotSupplyDeadlineConsentAfterMigration(t *testing.T) {
 	b := bus.New(st, nil)
 	b.Now = func() time.Time { return at.Add(time.Minute) }
 	rows, err := b.ThreadWithReceipts(ctx, "thr_old", "a")
-	const want = "passed, recipient's session doesn't show deadlines: not consent"
+	const want = "passed, nothing shows the recipient saw the deadline: not consent"
 	if err != nil || len(rows) != 1 || rows[0].Receipt == nil || rows[0].Receipt.Deadline != want {
 		t.Fatalf("migrated thread = %+v, %v, want deadline %q", rows, err, want)
 	}

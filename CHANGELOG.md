@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- The Hermes plugin gains `birdie_ack_message` and `birdie_list_sent`, sends with `proceed_at`, and shows deadlines and delivery receipts. Silence counts as consent only when the recipient's plugin or `birdie mcp` process showed the deadline, so plugins, open sessions, and the daemon can be upgraded in any order.
+- The Hermes plugin gains `birdie_ack_message` and `birdie_list_sent`, sends with `proceed_at`, and shows deadlines and delivery receipts. Silence counts as consent only when the recipient's plugin or `birdie mcp` process said it shows deadlines, so one that has not been upgraded cannot agree by staying silent.
 - MCP sends can set `proceed_at` for a heads-up with a deadline. Recipients see how to object, and thread and sent-message receipts show whether it arrived in time, was acknowledged, or got a reply. Birdie takes no action at the deadline.
 - The MCP `ack_message` tool records when the recipient acknowledged a message and an optional note on the sender's receipt. It sends nothing and wakes no one.
 - Thread reads show delivery receipts, `list_sent` shows recent messages and their receipts for the calling session, and held-digest notes give an estimated clock time.

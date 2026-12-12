@@ -114,8 +114,8 @@ func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agen
 	}
 	delivered := m.Trace.DeliveredAt
 	if (m.Status == StatusDelivered || m.Status == StatusReplied) && !delivered.IsZero() && !delivered.After(at.Add(-MinNotice)) {
-		if !m.Trace.DeadlineShown && to.Delivery != "acp" {
-			return "passed, recipient's session doesn't show deadlines: not consent", nil
+		if !m.Trace.DeadlineShown {
+			return "passed, nothing shows the recipient saw the deadline: not consent", nil
 		}
 		return "passed, delivered " + clock(delivered) + ", no reply", nil
 	}
