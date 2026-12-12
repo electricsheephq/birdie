@@ -360,7 +360,7 @@ func (s *Server) instructions() string {
 - When the user is waiting on the answer, call wait_for_reply with the returned thread_id; otherwise carry on and check later.
 - A message whose meta has proceed_at: the sender acts at that time unless you reply before it, starting HOLD. ack_message without a note lets the sender go ahead sooner.
 - Birdie records when each message you send is delivered, not that it was read, agreed or approved; get_thread and list_sent show it. An approval is a real message from the approver. Look at a receipt only when a decision depends on it: never poll for one, and never raise a priority to get one.
-- For "I do X at T unless you object", set proceed_at and also say the time in the message. At T read the thread once. Go ahead only if the receipt's deadline says delivered with no reply, or acked. Otherwise hold, also when the receipt has no deadline line. ` + proceedAtConsent
+- For "I do X at T unless you object", set proceed_at and also say the time in the message. At T read the thread once. Go ahead only if the receipt's deadline says delivered with no reply, or acked. Any other deadline text, or none, means hold, even if the state is acked. ` + proceedAtConsent
 }
 
 func (s *Server) currentHost() Host {
