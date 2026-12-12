@@ -1714,10 +1714,13 @@ class Network:
         messages = reply.get("messages") or []
         if not messages:
             return "No messages on this thread."
+        session = self.session_of(conversation)
         frames = []
         for message in messages:
             own = message.get("from") == self.agent
-            rendered = frame(message, own=own)
+            # Mail between two conversations of this agent: only the one that sent it skips the deadline line.
+            sent_here = own and (message.get("to") != self.agent or session and message.get("from_session") == session)
+            rendered = frame(message, own=sent_here)
             if own and (receipt := message.get("receipt")):
                 rendered += "\n" + receipt_line(receipt)
             frames.append(rendered)
