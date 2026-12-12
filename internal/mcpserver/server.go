@@ -886,11 +886,14 @@ var defangMessage = strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+me
 
 const informationFooter = "For information: reply only if it needs something from you."
 
-func triageInformation(m bus.Message) bool {
+// forInformation reports whether the sender marked m as needing no answer.
+func forInformation(m bus.Message) bool {
 	kind := m.Meta["kind"]
 	// Questions and deadlines keep their own instructions, whatever kind the sender gave them.
-	return m.Digest && !bus.IsSystemSender(m.From) && !bus.AsksQuestions(m) && m.Meta["proceed_at"] == "" && (kind == "fyi" || kind == "status")
+	return !bus.IsSystemSender(m.From) && !bus.AsksQuestions(m) && m.Meta["proceed_at"] == "" && (kind == "fyi" || kind == "status")
 }
+
+func triageInformation(m bus.Message) bool { return m.Digest && forInformation(m) }
 
 func triageNotes(m bus.Message) string {
 	var b strings.Builder
@@ -937,6 +940,8 @@ func MessageText(m bus.Message) string {
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user), which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
 	case m.InReplyTo != "":
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user) is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", m.From, m.ID)
+	case forInformation(m):
+		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. "+informationFooter+" If it does, use the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
 	default:
 		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
 	}
