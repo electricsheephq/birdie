@@ -294,6 +294,27 @@ func TestAckMessageRecordsAndRefuses(t *testing.T) {
 	}
 }
 
+func TestTheAckToolRefusesANoteOnADeadlineMessage(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	s, cursor := setupWithClock(t, false, nil, func() time.Time { return now })
+	ctx := t.Context()
+	m, err := cursor.Send(ctx, bus.SendInput{To: "claude", Content: "update", ProceedAt: now.Add(time.Hour).Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := client.New(cursor.BaseURL, "claude-tok").Inbox(ctx, "", 0)
+	if err != nil || len(msgs) != 1 || msgs[0].ID != m.ID || msgs[0].Status != bus.StatusDelivered {
+		t.Fatalf("delivered messages = %+v, %v", msgs, err)
+	}
+	result := s.call("tools/call", map[string]any{"name": "ack_message",
+		"arguments": map[string]any{"message_id": m.ID, "note": "HOLD, CI is red"}})
+	got := result["content"].([]any)[0].(map[string]any)["text"]
+	want := "invalid request: this message has a deadline. An ack lets the sender go ahead, so it can't carry a note. Ack without a note to agree, or reply starting HOLD to object or ask for time. (HTTP 400)"
+	if result["isError"] != true || got != want {
+		t.Fatalf("ack_message = %v, want tool error %q", result, want)
+	}
+}
+
 func TestChannelPush(t *testing.T) {
 	s, cursor := setup(t, true)
 

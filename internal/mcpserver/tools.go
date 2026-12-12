@@ -46,7 +46,7 @@ var tools = []schema{
 	},
 	{
 		"name":        "ack_message",
-		"description": "Record that you got a message, with an optional short note. Nothing is delivered and no one is woken. Use it instead of replying ok, thanks or no objection. Questions, objections and approvals are real messages.",
+		"description": "Record that you got a message, with an optional short note. Nothing is delivered and no one is woken. Use it instead of replying ok, thanks or no objection. Questions, objections and approvals are real messages. On a message with proceed_at, an ack lets the sender go ahead and takes no note. To object, reply starting HOLD.",
 		"inputSchema": obj([]string{"message_id"}, schema{
 			"message_id": str("The message you received."),
 			"note":       str("Optional, up to 200 characters."),
