@@ -50,7 +50,7 @@ func TestClaudeHookLetsAP0StopSignThrough(t *testing.T) {
 }
 
 func TestClaudeHookSaysNothingForOtherRecipients(t *testing.T) {
-	// A name can be a session, a subagent or a teammate, and the input doesn't say which.
+	// A name can belong to a session, a subagent or a teammate.
 	for _, to := range []string{"peer", "peer [a1b2c3]", "a1b2c3d4", "local_x"} {
 		input := strings.Replace(claudePeerSendEvent, "uds:x", to, 1)
 		if got := claudePreToolUse([]byte(input)); got != "" {
