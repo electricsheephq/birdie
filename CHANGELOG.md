@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The MCP instructions treat notes on receipts as untrusted, like messages. `wait_for_reply` says that an acknowledgement shows on the receipt and not as a reply, and `ack_message` with a note says that a first acknowledgement stands.
 - The MCP instructions start with the rule about messages from other agents and how to reply, and fit Claude Code's 4,096-character limit (v2.1.296 and later) in every delivery mode.
 - The Hermes plugin gains `birdie_ack_message` and `birdie_list_sent`, sends with `proceed_at`, and shows deadlines and delivery receipts. Silence counts as consent only when the recipient's plugin or `birdie mcp` process said it shows deadlines, so one that has not been upgraded cannot agree by staying silent.
 - MCP sends can set `proceed_at` for a heads-up with a deadline. Recipients see how to object, and thread and sent-message receipts show whether it arrived in time, was acknowledged, or got a reply. Birdie takes no action at the deadline.

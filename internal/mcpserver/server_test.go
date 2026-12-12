@@ -279,8 +279,13 @@ func TestAckMessageRecordsAndRefuses(t *testing.T) {
 		result = ack("seen")
 	}
 	got := result["content"].([]any)[0].(map[string]any)["text"]
-	if result["isError"] != false || got != "Acknowledged. Nothing was sent." {
+	if result["isError"] != false || !strings.HasPrefix(got.(string), "Acknowledged. Nothing was sent.") {
 		t.Fatalf("ack_message = %v", result)
+	}
+	// The first note stays, so the result of an ack with a note has to say so.
+	second := ack("changed my mind")
+	if text := second["content"].([]any)[0].(map[string]any)["text"].(string); second["isError"] != false || !strings.Contains(text, "this note was not saved") {
+		t.Fatalf("second ack_message = %v", second)
 	}
 	thread, err := cursor.Thread(ctx, m.ThreadID)
 	if err != nil || len(thread) != 1 || thread[0].Receipt == nil || thread[0].Receipt.AckedAt.IsZero() || thread[0].Receipt.AckNote != "seen" {

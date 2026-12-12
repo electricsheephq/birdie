@@ -497,7 +497,8 @@ the mode, `birdie kinds off` to stop recording, or `birdie kinds shadow` to
 turn recording back on. Shadow is the default.
 
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
-`GET /v1/unread`, `POST /v1/messages/{id}/ack|nack`, `GET /v1/threads/{id}`,
+`GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
+`POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
