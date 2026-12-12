@@ -25,7 +25,7 @@ func TestSendInstructionsKeepPriorityGuidanceInShadowMode(t *testing.T) {
 	if got := props["kind"].(schema)["description"].(string); !strings.Contains(got, "what this message is; recorded for the inbox report and shown to the recipient") {
 		t.Errorf("kind description = %q", got)
 	}
-	if got := props["priority"].(schema)["description"].(string); got != "Choose the lowest that fits." {
+	if got := props["priority"].(schema)["description"].(string); got != "Choose the lowest that fits. Default to p3." {
 		t.Errorf("priority description = %q; in shadow mode the sender still chooses delivery", got)
 	}
 }
