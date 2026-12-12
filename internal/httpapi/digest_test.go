@@ -180,14 +180,14 @@ func TestSendersSeeDigestTimingForEachTurnRecipient(t *testing.T) {
 	const tentative20 = "held: goes in its next digest (one every 20 minutes) while it is active, otherwise with its next turn (at most 12 hours)"
 	const tentative40 = "held: goes in its next digest (one every 40 minutes) while it is active, otherwise with its next turn (at most 12 hours)"
 	for _, tc := range []struct {
-		age         time.Duration
-		desk, other string
+		age                 time.Duration
+		deskWarm, otherWarm bool
 	}{
-		{10 * time.Minute, "held: goes in its next digest, within about 20 minutes", "held: goes in its next digest, within about 40 minutes"},
-		{10*time.Minute + time.Millisecond, "held: goes in its next digest, within about 20 minutes", tentative40},
-		{30 * time.Minute, "held: goes in its next digest, within about 20 minutes", tentative40},
-		{30*time.Minute + time.Millisecond, tentative20, tentative40},
-		{50*time.Minute + time.Millisecond, tentative20, tentative40},
+		{10 * time.Minute, true, true},
+		{10*time.Minute + time.Millisecond, true, false},
+		{30 * time.Minute, true, false},
+		{30*time.Minute + time.Millisecond, false, false},
+		{50*time.Minute + time.Millisecond, false, false},
 	} {
 		d := newDigestInbox(t)
 		active := *d.now
@@ -195,10 +195,18 @@ func TestSendersSeeDigestTimingForEachTurnRecipient(t *testing.T) {
 		d.claim(t, "bob", "desk", "at=turn")
 		d.claim(t, "bob", "other", "at=turn&digest=2400")
 		*d.now = active.Add(tc.age)
-		for _, recipient := range []struct{ session, note string }{{"desk", tc.desk}, {"other", tc.other}} {
+		for _, recipient := range []struct {
+			session, tentative string
+			digest             time.Duration
+			warm               bool
+		}{{"desk", tentative20, bus.DigestEvery, tc.deskWarm}, {"other", tentative40, 40 * time.Minute, tc.otherWarm}} {
 			d.report(t, "bob", recipient.session, active)
-			if got := d.send(t, "alice", "bob/"+recipient.session, "p3", "update").Note; got != recipient.note {
-				t.Errorf("%s at activity age %v: note = %q, want %q", recipient.session, tc.age, got, recipient.note)
+			want := recipient.tentative
+			if recipient.warm {
+				want = "held until digest, about " + d.now.Add(recipient.digest).Local().Format("15:04")
+			}
+			if got := d.send(t, "alice", "bob/"+recipient.session, "p3", "update").Note; got != want {
+				t.Errorf("%s at activity age %v: note = %q, want %q", recipient.session, tc.age, got, want)
 			}
 		}
 	}

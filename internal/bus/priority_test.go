@@ -139,35 +139,45 @@ func TestAWarmTurnClaimSpacesDigestsAndKeepsTheByteBudget(t *testing.T) {
 }
 
 func TestASenderGetsDeliveryNotesForWarmAndColdTurnRecipients(t *testing.T) {
+	warm := func(now time.Time) string {
+		return "held until digest, about " + now.Add(bus.DigestEvery).Local().Format("15:04")
+	}
 	for _, tc := range []struct{ priority, note string }{
 		{"p0", "goes now; it starts its next turn"},
 		{"p1", "goes now; it sees this when its current turn ends, or at once if it is idle"},
-		{"p3", "held: goes in its next digest, within about 20 minutes"},
+		{"p3", ""},
 		{"", "queued: bob gets this right away"},
 	} {
 		p := newPriorityInbox(t)
 		p.report(t, *p.now)
 		p.claim(t, "turn")
-		if got := p.send(t, "alice", tc.priority, "hello").Note; got != tc.note {
-			t.Errorf("%q note = %q, want %q", tc.priority, got, tc.note)
+		want := tc.note
+		if tc.priority == "p3" {
+			want = warm(*p.now)
+		}
+		if got := p.send(t, "alice", tc.priority, "hello").Note; got != want {
+			t.Errorf("%q note = %q, want %q", tc.priority, got, want)
 		}
 	}
-	const warm = "held: goes in its next digest, within about 20 minutes"
 	const cold = "held: goes in its next digest (one every 20 minutes) while it is active, otherwise with its next turn (at most 12 hours)"
 	for _, tc := range []struct {
 		age  time.Duration
-		note string
+		warm bool
 	}{
-		{30*time.Minute - time.Millisecond, warm},
-		{30 * time.Minute, warm},
-		{30*time.Minute + time.Millisecond, cold},
-		{bus.CacheIdle + time.Millisecond, cold},
+		{30*time.Minute - time.Millisecond, true},
+		{30 * time.Minute, true},
+		{30*time.Minute + time.Millisecond, false},
+		{bus.CacheIdle + time.Millisecond, false},
 	} {
 		p := newPriorityInbox(t)
 		p.report(t, p.now.Add(-tc.age))
 		p.claim(t, "turn")
-		if got := p.sendToDesk(t, "alice", "p3", "update").Note; got != tc.note {
-			t.Errorf("note at activity age %v = %q, want %q", tc.age, got, tc.note)
+		want := cold
+		if tc.warm {
+			want = warm(*p.now)
+		}
+		if got := p.sendToDesk(t, "alice", "p3", "update").Note; got != want {
+			t.Errorf("note at activity age %v = %q, want %q", tc.age, got, want)
 		}
 	}
 }
@@ -178,15 +188,19 @@ func TestBoundaryP3WakesAColdSessionButWaitsForADigestWhenWarm(t *testing.T) {
 		cost, note string
 	}{
 		{bus.CacheIdle, "wakes_cold", "goes now; it has been idle over 50 minutes, so this starts its next turn"},
-		{time.Minute, "held", "held: goes in its next digest"},
+		{time.Minute, "held", ""},
 	} {
 		t.Run(tc.cost, func(t *testing.T) {
 			p := newPriorityInbox(t)
 			p.report(t, p.now.Add(-tc.idle))
 			p.claim(t, bus.Boundary)
 			m := p.sendToDesk(t, "alice", "p3", "update")
-			if m.Cost != tc.cost || !strings.HasPrefix(m.Note, tc.note) {
-				t.Errorf("cost = %q, note = %q; want %q, %q", m.Cost, m.Note, tc.cost, tc.note)
+			want := tc.note
+			if tc.cost == "held" {
+				want = "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (by " + p.now.Add(bus.Valve).Local().Format("15:04") + " in a long turn)"
+			}
+			if m.Cost != tc.cost || m.Note != want {
+				t.Errorf("cost = %q, note = %q; want %q, %q", m.Cost, m.Note, tc.cost, want)
 			}
 			*p.now = p.now.Add(bus.Coalesce)
 			if tc.cost == "held" {
@@ -195,7 +209,8 @@ func TestBoundaryP3WakesAColdSessionButWaitsForADigestWhenWarm(t *testing.T) {
 			}
 			p.ack(t, p.claim(t, bus.Boundary, m.ID))
 			second := p.sendToDesk(t, "alice", "p3", "another update")
-			if second.Cost != "held" || !strings.HasPrefix(second.Note, "held:") {
+			cooldown := "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (by " + p.now.Add(bus.Valve).Local().Format("15:04") + " in a long turn)"
+			if second.Cost != "held" || second.Note != cooldown {
 				t.Errorf("during cooldown: cost = %q, note = %q", second.Cost, second.Note)
 			}
 			*p.now = p.now.Add(bus.Coalesce)
@@ -415,7 +430,8 @@ func TestAP1SentMidturnWaitsForTheBoundaryAndRidesWithP3(t *testing.T) {
 	p.claim(t, "midturn")
 	fyi := p.send(t, "alice", "p3", "update")
 	answer := p.send(t, "carol", "p1", "answer")
-	if answer.Note != "held: sees this when its turn ends, or during a long turn after about 40 minutes" || !strings.HasPrefix(fyi.Note, "held: goes in its next digest") {
+	digestNote := "held until digest, about " + p.now.Add(bus.DigestEvery).Local().Format("15:04") + " (by " + p.now.Add(bus.Valve).Local().Format("15:04") + " in a long turn)"
+	if answer.Note != "held: sees this when its turn ends, or during a long turn after about 40 minutes" || fyi.Note != digestNote {
 		t.Fatalf("notes = %q, %q", answer.Note, fyi.Note)
 	}
 	p.claim(t, "midturn")

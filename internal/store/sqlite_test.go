@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	"birdie/internal/bus"
 	"birdie/internal/store"
 )
 
@@ -49,5 +52,117 @@ VALUES ('msg_old', 'thr_old', 'a', 'b', 'hello', 'queued', 1);`); err != nil {
 		if err != nil || priority != -1 {
 			t.Fatalf("old row priority = %d, %v, want -1", priority, err)
 		}
+	}
+}
+
+func TestSentListsOnlyTheCallingSessionsMail(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "bus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		id, from, session, status string
+		age                       time.Duration
+	}{
+		{"old", "sender", "desk", bus.StatusQueued, 3 * time.Hour},
+		{"queued", "sender", "desk", bus.StatusQueued, time.Hour},
+		{"claimed", "sender", "desk", bus.StatusClaimed, 0},
+		{"delivered", "sender", "desk", bus.StatusDelivered, 0},
+		{"another-session", "sender", "other", bus.StatusQueued, 0},
+		{"another-agent", "peer", "desk", bus.StatusQueued, 0},
+	} {
+		m := bus.Message{ID: row.id, ThreadID: "thread", From: row.from, FromSession: row.session, To: "recipient", Status: row.status, CreatedAt: now.Add(-row.age)}
+		if err := st.InsertMessage(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		hours time.Duration
+		open  bool
+		limit int
+		ids   []string
+	}{
+		{"all", 4, false, 10, []string{"delivered", "claimed", "queued", "old"}},
+		{"since", 1, false, 10, []string{"delivered", "claimed", "queued"}},
+		{"open", 1, true, 10, []string{"claimed", "queued"}},
+		{"limit", 4, false, 1, []string{"delivered"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs, err := st.Sent(t.Context(), "sender", "desk", now.Add(-tc.hours*time.Hour), tc.open, tc.limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, m := range msgs {
+				if m.Trace == nil {
+					t.Fatalf("missing trace for %s", m.ID)
+				}
+				ids = append(ids, m.ID)
+			}
+			if !slices.Equal(ids, tc.ids) {
+				t.Fatalf("sent IDs = %v, want %v", ids, tc.ids)
+			}
+		})
+	}
+}
+
+func TestOpeningAnOlderDatabaseAddsTheSentIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bus.db")
+	ctx := t.Context()
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := bus.Message{ID: "prior", ThreadID: "thread", From: "sender", FromSession: "desk", To: "recipient", Status: bus.StatusQueued, Content: "saved", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
+	err = st.InsertMessage(ctx, row)
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	if _, err := raw.Exec(`DROP INDEX IF EXISTS messages_sent`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		st, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := st.Sent(ctx, row.From, row.FromSession, row.CreatedAt, false, 2)
+		st.Close()
+		if err != nil || len(msgs) != 1 || msgs[0].ID != row.ID || msgs[0].Content != row.Content || !msgs[0].CreatedAt.Equal(row.CreatedAt) {
+			t.Fatalf("reopened rows = %+v, %v", msgs, err)
+		}
+		var count int
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM pragma_index_list('messages') WHERE name = 'messages_sent'`).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("sent index count = %d, %v; want 1", count, err)
+		}
+	}
+	rows, err := raw.QueryContext(ctx, `PRAGMA index_info(messages_sent)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var seq, cid int
+		var name string
+		if err := rows.Scan(&seq, &cid, &name); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"sender", "from_session", "seq"}; !slices.Equal(columns, want) {
+		t.Fatalf("sent index columns = %v, want %v", columns, want)
 	}
 }

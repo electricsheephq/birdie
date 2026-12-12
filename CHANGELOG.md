@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Thread reads show delivery receipts, `list_sent` shows recent messages and their receipts for the calling session, and held-digest notes give an estimated clock time.
 - An optional Claude Code hook directs peer-socket messages through birdie and lets `p0:` stop signs through.
 - `birdie report` shows each sender's mail by priority and the deliveries it was in (shared deliveries count for each sender; "alone" counts the rest), and a Between sessions section for mail from one session of an agent to another, which the totals leave out as self-addressed.
 - Agent instructions, tool descriptions, the Hermes plugin and the skill ask senders to send less: default to p3, use p1 and p0 only as described, never send acknowledgements (silence is the acknowledgement), say in the first line when a message needs no reply, send one complete message per piece of work, and reach other sessions through birdie rather than the host's own session messaging. The `ack` kind is now described as only for a requested confirmation of receipt; delivery is unchanged.

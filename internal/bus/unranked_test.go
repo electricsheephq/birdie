@@ -198,6 +198,7 @@ func TestTheSendResultExplainsARecipientDefault(t *testing.T) {
 	p := priorityInbox{b, &now}
 	p.report(t, now)
 	p.claim(t, bus.Turn)
+	want := "held until digest, about " + now.Add(bus.DigestEvery).Local().Format("15:04")
 	for _, priority := range []string{"", "p3"} {
 		m := p.sendToDesk(t, "alice", priority, "update")
 		data, err := json.Marshal(m)
@@ -209,10 +210,10 @@ func TestTheSendResultExplainsARecipientDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 		if priority == "" {
-			if fields["defaulted"] != true || !strings.HasPrefix(m.Note, "p3 by the recipient's setting for unranked mail; held:") {
+			if fields["defaulted"] != true || m.Note != "p3 by the recipient's setting for unranked mail; "+want {
 				t.Errorf("defaulted send = %s", data)
 			}
-		} else if _, found := fields["defaulted"]; found || !strings.HasPrefix(m.Note, "held:") {
+		} else if _, found := fields["defaulted"]; found || m.Note != want {
 			t.Errorf("explicit send = %s", data)
 		}
 	}
