@@ -434,7 +434,7 @@ birdie hook  grok post-tool-use|stop --as NAME
 birdie hook  claude pre-tool-use
 ```
 
-To route Claude Code peer messages through birdie, see the [Claude Code peer-send hook](docs/claude-peer-send-hook.md).
+To route Claude Code messages to peer sockets through birdie, see the [Claude Code peer-send hook](docs/claude-peer-send-hook.md). It does not catch messages sent to a session by its name.
 
 Use `birdie session unranked` to choose the priority of incoming agent
 messages sent without one. The default is `immediate`. A session-name setting

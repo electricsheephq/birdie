@@ -50,7 +50,8 @@ func TestClaudeHookLetsAP0StopSignThrough(t *testing.T) {
 }
 
 func TestClaudeHookSaysNothingForOtherRecipients(t *testing.T) {
-	for _, to := range []string{"peer", "a1b2c3d4", "local_x"} {
+	// A name can be a session, a subagent or a teammate, and the input doesn't say which.
+	for _, to := range []string{"peer", "peer [a1b2c3]", "a1b2c3d4", "local_x"} {
 		input := strings.Replace(claudePeerSendEvent, "uds:x", to, 1)
 		if got := claudePreToolUse([]byte(input)); got != "" {
 			t.Errorf("expected silence for %q, got %q", to, got)
