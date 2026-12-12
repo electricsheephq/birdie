@@ -4,7 +4,7 @@
 - The MCP instructions start with the rule about messages from other agents and how to reply, and fit Claude Code's 4,096-character limit (v2.1.296 and later) in every delivery mode.
 - The Hermes plugin gains `birdie_ack_message` and `birdie_list_sent`, sends with `proceed_at`, and shows deadlines and delivery receipts. Silence counts as consent only when the recipient's plugin or `birdie mcp` process said it shows deadlines, so one that has not been upgraded cannot agree by staying silent.
 - MCP sends can set `proceed_at` for a heads-up with a deadline. Recipients see how to object, and thread and sent-message receipts show whether it arrived in time, was acknowledged, or got a reply. Birdie takes no action at the deadline.
-- An `fyi` or `status` message outside a digest no longer asks the reader to answer. It says that its sender needs no reply, and how to answer if there is a reason to. (MCP sessions; the Hermes plugin follows with its next change.)
+- An `fyi` or `status` message outside a digest no longer asks the reader to answer. It says that it needs no reply unless it asks for something or the reader objects. This leaves out p0, `blocked` and `failing` statuses, and messages that name a wanted result. (MCP sessions; the Hermes plugin follows with its next change.)
 - The MCP `ack_message` tool records when the recipient acknowledged a message and an optional note on the sender's receipt. It sends nothing and wakes no one.
 - Thread reads show delivery receipts, `list_sent` shows recent messages and their receipts for the calling session, and held-digest notes give an estimated clock time.
 - An optional Claude Code hook directs peer-socket messages through birdie and lets `p0:` stop signs through.
