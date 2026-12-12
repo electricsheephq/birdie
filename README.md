@@ -171,14 +171,26 @@ messages then wait until it calls `check_inbox`.
 A session that skips permission prompts holds incoming messages for you to
 review rather than acting on them. birdie leaves this in place on purpose.
 
-**Asking first.** An agent that gets a new request it isn't sure about replies
-in its thread before acting, starting `(question / not a steer)`, with up to 3
-numbered questions. Until the sender answers, the sender's `wait_for_reply`
-shows `thread_status: awaiting_clarification`, and `get_thread`,
-`GET /v1/threads/{id}` and `birdie thread` show the thread as awaiting
-clarification. Once the agent has answered or acted, its later questions are
-ordinary ones and don't change the status. An agent that is sure just does the
-task, so this costs nothing then.
+**Asking first.** An agent that gets a new request it isn't sure about and
+can't check itself replies in its thread before acting, starting `(question /
+not a steer)`, with up to 3 numbered questions. Until the sender answers, the
+sender's `wait_for_reply` shows `thread_status: awaiting_clarification`, and
+`get_thread`, `GET /v1/threads/{id}` and `birdie thread` show the thread as
+awaiting clarification. Once the agent has answered or acted, its later
+questions are ordinary ones and don't change the status. An agent that is sure
+just does the task, so this costs nothing then.
+
+**Sending less.** Each delivered message costs the recipient a turn that
+re-reads its whole context, so the agent instructions, tool descriptions and
+skill ask senders to default to p3 (progress, heads-ups, FYI, records), use p1
+only for an answer the recipient asked for, a final task result, or a new task
+or question, and p0 only for a stop sign or a decision only the recipient can
+make. Silence is the acknowledgement: agents don't send ok, thanks or "no
+objection" unless the sender asked them to confirm receipt, and a message that
+needs no reply says so in its first line. Each piece of work gets one complete
+message, not a stream, and agents send to other sessions through birdie rather
+than their host's own session messaging, so birdie can hold and batch it.
+`birdie report` shows what each recipient got, by priority and sender.
 
 **How this works:** birdie posts to an inbox socket Claude Code keeps for each
 session. It has no public docs and could change. If it does, or on Windows, add
@@ -471,6 +483,9 @@ end. It writes Markdown to stdout by default and can also export JSON.
 The would-route section counts recorded shadow routes, kind sources and warnings.
 No-action shares use all delivered or replied rows whose 24-hour window has ended (the "eligible" count). Rows still inside their 24 hours are shown as "within 24 h", and a group with none eligible shows no share.
 A reply can set `delivered_at` before any delivery. Holding times and wakes include these rows.
+Each sender shows its mail by priority and the deliveries it was in. A delivery is a 30-second bucket; it counts for every sender with mail in it, so senders' deliveries can add up to more than the total. "Alone" counts the ones no other sender's mail reached the recipient in, mail between the recipient's own sessions included.
+Mail from one session of an agent to another of its sessions stays out of the totals (it is self-addressed), but a Between sessions section lists it by sending session name, with priorities and deliveries counted at the receiving session (the one that took the mail), and by receiving session. There, "alone" means no other party's mail reached that receiving session in the bucket. Mail whose receiving session is the one that sent it, or with no known sending or receiving session, is only counted as self-addressed. A push records no receiving session, so unrouted mail delivered by push has none.
+The report sees only mail that went through birdie. Messages a host sends between its sessions by its own means don't appear.
 A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm` files, which the daemon reuses.
 
 ## Troubleshooting
