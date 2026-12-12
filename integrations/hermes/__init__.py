@@ -186,7 +186,7 @@ class Bus:
 
     def inbox(self, session, wait=0, thread=None, push=False, at=None, digest=None, *,
               triage=False, owner_at=None, owner_busy=False):
-        query = {"wait": wait}
+        query = {"wait": wait, "deadlines": 1}
         if push:
             query["push"] = 1  # a pull-only session gets nothing pushed
             if at:

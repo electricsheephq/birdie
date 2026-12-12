@@ -997,6 +997,7 @@ func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
 
 func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (ClaimFilter, error) {
 	f := ClaimFilter{Agent: in.Agent, Thread: in.Thread, Session: in.Session, At: in.At, LiveSince: now.Add(-SessionTTL), Limit: inboxBatch}
+	f.DeadlineShown = in.DeadlineShown
 	if in.At == Turn {
 		f.Digest = DigestEvery
 		if in.Digest > 0 {

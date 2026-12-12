@@ -109,6 +109,42 @@ func TestOpeningAnOlderDatabaseAddsTheAckColumns(t *testing.T) {
 	readAck(at.UnixMilli(), "seen")
 }
 
+func TestAnOldDeliveryDoesNotSupplyDeadlineConsentAfterMigration(t *testing.T) {
+	path := oldMessageDatabase(t)
+	ctx := t.Context()
+	at := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.ExecContext(ctx, `UPDATE messages SET status = 'delivered', created_at = ?, delivered_at = ?,
+		meta = json_object('proceed_at', ?) WHERE id = 'msg_old'`,
+		at.Add(-time.Hour).UnixMilli(), at.Add(-bus.MinNotice).UnixMilli(), at.Format(time.RFC3339))
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, name := range []string{"a", "b"} {
+		if err := st.CreateAgent(ctx, bus.Agent{Name: name, TokenHash: bus.HashToken(name + "-tok"),
+			Delivery: bus.DeliveryPull, CreatedAt: at.Add(-time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := bus.New(st, nil)
+	b.Now = func() time.Time { return at.Add(time.Minute) }
+	rows, err := b.ThreadWithReceipts(ctx, "thr_old", "a")
+	const want = "passed, recipient's session doesn't show deadlines: not consent"
+	if err != nil || len(rows) != 1 || rows[0].Receipt == nil || rows[0].Receipt.Deadline != want {
+		t.Fatalf("migrated thread = %+v, %v, want deadline %q", rows, err, want)
+	}
+}
+
 func TestAnAcknowledgementMustPassEveryGuard(t *testing.T) {
 	const (
 		recipient     = "recipient"

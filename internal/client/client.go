@@ -165,6 +165,7 @@ func (c *Client) inbox(ctx context.Context, threadID string, wait time.Duration,
 	ctx, cancel := context.WithTimeout(ctx, wait+30*time.Second)
 	defer cancel()
 	q := url.Values{"wait": {strconv.FormatFloat(wait.Seconds(), 'f', -1, 64)}}
+	q.Set("deadlines", "1")
 	if push {
 		q.Set("push", "1")
 		if at != "" {

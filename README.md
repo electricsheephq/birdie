@@ -475,11 +475,12 @@ sooner by calling `ack_message` without a note. At the deadline, read the thread
 once. A receipt that says delivered with no reply means Birdie handed the
 message to the recipient's host at least ten minutes before the deadline. The
 host may still be holding it for its user. That receipt or an acknowledgement
-counts as consent only for actions inside your existing authority. Silence or
-an ack never counts as consent for installs, owner gates, public or third-party
-posts, anything that names the owner, or anything that needs the owner's
-explicit approval. A reply or a message from the recipient on another thread
-takes precedence. Webhook delivery does not count as consent.
+counts as consent only for actions inside your existing authority. Silence
+counts as consent only when the recipient's client or Birdie itself showed the
+deadline. Silence or an ack never counts as consent for installs, owner gates,
+public or third-party posts, anything that names the owner, or anything that
+needs the owner's explicit approval. A reply or a message from the recipient
+on another thread takes precedence. Webhook delivery does not count as consent.
 Birdie sends nothing and takes no action when the deadline passes.
 
 The MCP and Hermes send tools ask for a kind: `decision`, `question`,

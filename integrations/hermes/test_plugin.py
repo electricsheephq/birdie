@@ -382,6 +382,7 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(queries[0].get("triage"), ["1"])
         self.assertNotIn("triage", queries[1])
         self.assertNotIn("triage", queries[2])
+        self.assertEqual([query.get("deadlines") for query in queries], [["1"], ["1"], ["1"]])
 
     def test_turn_claims_keep_the_owner_start_time_until_the_turn_ends(self):
         network = plugin.Network(Context(), {"agent": "hermes", "url": URL})

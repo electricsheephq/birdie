@@ -658,17 +658,19 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		notice, replyAt, readAt time.Duration
-		ack                     bool
+		ack, deadlineShown      bool
 		want                    func(time.Time) string
 	}{
 		{name: "open", readAt: -30 * time.Minute, want: func(at time.Time) string { return "open until " + clock(at) }},
 		{name: "queued at the deadline", want: func(time.Time) string { return "passed, not delivered in time" }},
 		{name: "delivered five minutes early", notice: 5 * time.Minute, want: func(time.Time) string { return "passed, not delivered in time" }},
-		{name: "delivered fifteen minutes early", notice: 15 * time.Minute, want: func(at time.Time) string {
+		{name: "delivered fifteen minutes early", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, want: func(at time.Time) string {
 			return "passed, delivered " + clock(at.Add(-15*time.Minute)) + ", no reply"
 		}},
+		{name: "delivered fifteen minutes early without showing the deadline", notice: 15 * time.Minute, readAt: time.Minute,
+			want: func(time.Time) string { return "passed, recipient's session doesn't show deadlines: not consent" }},
 		// Red check: use Before instead of !After at the notice boundary.
-		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, want: func(at time.Time) string {
+		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, deadlineShown: true, want: func(at time.Time) string {
 			return "passed, delivered " + clock(at.Add(-bus.MinNotice)) + ", no reply"
 		}},
 		{name: "delivered one second inside the notice window", notice: bus.MinNotice - time.Second, want: func(time.Time) string {
@@ -691,7 +693,7 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			if tc.notice > 0 {
 				*p.now = at.Add(-tc.notice)
 				p.report(t, *p.now)
-				p.ack(t, p.claim(t, "", m.ID))
+				p.ack(t, []bus.Message{claimDeadlineMessage(t, p, m, tc.deadlineShown)})
 			}
 			if tc.ack {
 				*p.now = p.now.Add(time.Minute)
@@ -706,6 +708,67 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			*p.now = at.Add(tc.readAt)
 			if got, want := threadReceipt(t, p.Bus, m).Deadline, tc.want(at); got != want {
 				t.Fatalf("deadline = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func claimDeadlineMessage(t *testing.T, p priorityInbox, m bus.Message, shown bool) bus.Message {
+	t.Helper()
+	msgs, err := p.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "desk", Thread: m.ThreadID,
+		Lease: 2 * time.Minute, DeadlineShown: shown})
+	if err != nil || len(msgs) != 1 || msgs[0].ID != m.ID || msgs[0].LeaseUntil == 0 {
+		t.Fatalf("claim = %+v, %v, want a lease for %s", msgs, err, m.ID)
+	}
+	return msgs[0]
+}
+
+func TestAReclaimedMessageUsesTheNewTakersDeadlineCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		first, next, expire bool
+	}{
+		{name: "returned then taken without showing the deadline", first: true},
+		{name: "returned then taken with the deadline shown", next: true},
+		{name: "expired then taken without showing the deadline", first: true, expire: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			at := p.now.Add(time.Hour)
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p1",
+				ProceedAt: at.Format(time.RFC3339)})
+			first := claimDeadlineMessage(t, p, m, tc.first)
+			wantIDs := []string{m.ID}
+			if !tc.expire {
+				if tc.first {
+					// The legacy claim takes a returned row and an expired row in the same batch.
+					other := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", ThreadID: m.ThreadID,
+						Content: "another update", Priority: "p1", ProceedAt: at.Format(time.RFC3339)})
+					claimDeadlineMessage(t, p, other, true)
+					wantIDs = append(wantIDs, other.ID)
+				}
+				if err := p.Nack(t.Context(), "bob", m.ID, first.LeaseUntil); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := p.Thread(t.Context(), m.ThreadID, "alice")
+				if err != nil || len(rows) == 0 || rows[0].ID != m.ID || rows[0].Status != bus.StatusQueued ||
+					rows[0].Trace == nil || rows[0].Trace.DeadlineShown {
+					t.Fatalf("returned claim retained deadline evidence: %+v, %v", rows, err)
+				}
+			}
+			*p.now = at.Add(-15 * time.Minute)
+			p.report(t, *p.now)
+			holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "bob", Session: "desk", Thread: m.ThreadID, DeadlineShown: tc.next}, wantIDs...)
+			want := "passed, recipient's session doesn't show deadlines: not consent"
+			if tc.next {
+				want = "passed, delivered " + p.now.Local().Format("15:04") + ", no reply"
+			}
+			*p.now = at.Add(time.Minute)
+			for _, id := range wantIDs {
+				m.ID = id
+				if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+					t.Errorf("%s deadline = %q, want %q", id, got, want)
+				}
 			}
 		})
 	}
@@ -869,6 +932,24 @@ func TestAWebhookDeliveryCannotSupplyDeadlineConsent(t *testing.T) {
 	now = at
 	// Red check: omit the webhook result.
 	if got, want := threadReceipt(t, b, m).Deadline, "passed, delivered to a webhook: not consent"; got != want {
+		t.Fatalf("deadline = %q, want %q", got, want)
+	}
+}
+
+func TestAnACPDeliveryCanSupplyDeadlineConsentWithoutAnInboxClaim(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	b, st := holdInbox(t, func() time.Time { return now })
+	if err := st.SetAgentDelivery(t.Context(), "bob", "acp"); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(time.Hour)
+	m := holdSend(t, b, "alice", bus.SendInput{To: "bob", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+	delivered := at.Add(-bus.MinNotice)
+	if err := st.MarkDelivered(t.Context(), m.ID, delivered); err != nil {
+		t.Fatal(err)
+	}
+	now = at
+	if got, want := threadReceipt(t, b, m).Deadline, "passed, delivered "+delivered.Local().Format("15:04")+", no reply"; got != want {
 		t.Fatalf("deadline = %q, want %q", got, want)
 	}
 }

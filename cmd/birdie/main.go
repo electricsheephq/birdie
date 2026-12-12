@@ -561,6 +561,9 @@ func inbox(ctx context.Context, args []string) error {
 	}
 	for _, m := range msgs {
 		fmt.Printf("── %s  from %s  thread %s  %s\n%s\n", m.ID, labels.of(m.From, m.FromSession), m.ThreadID, m.CreatedAt.Local().Format(time.DateTime), m.Content)
+		if line := m.ProceedLine(); line != "" {
+			fmt.Println(line)
+		}
 	}
 	if len(msgs) == 0 {
 		fmt.Println("(no new messages)")
