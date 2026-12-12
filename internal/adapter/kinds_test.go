@@ -20,7 +20,7 @@ func TestRecipientsSeeTheDeadlineLine(t *testing.T) {
 	m := bus.Message{ID: "msg_1", ThreadID: "thr_1", From: "sender", To: "recipient", Content: "update",
 		Priority: "p3", Digest: true, CreatedAt: created, Meta: map[string]string{"kind": "fyi", "proceed_at": proceed}}
 	line := "The sender proceeds at " + at.Local().Format("Jan 2 15:04") +
-		" unless you object. To object, reply before then, starting HOLD. To clear it sooner, call ack_message."
+		" unless you object. To object, reply before then, starting HOLD. To let the sender go ahead sooner, call ack_message without a note."
 	t.Run("MessageText", func(t *testing.T) {
 		got := mcpserver.MessageText(m)
 		if !strings.Contains(got, line) || strings.Contains(got, "For information:") {

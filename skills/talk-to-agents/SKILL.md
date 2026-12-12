@@ -51,7 +51,8 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    you for), `fyi` (no action or reply needed), `status` (progress on a task; add
    `state`: `ok`, `running`, `blocked`, `failing` or `done`). If the sender
    asked you to confirm receipt, call `ack_message` with the message ID and an
-   optional note up to 200 characters. It records receipt and wakes no one.
+   optional note up to 200 characters on messages without `proceed_at`. It
+   records receipt and wakes no one.
 3. Read the `note` in the result: it says when the other agent will see this.
    If the user is waiting for the answer, call `wait_for_reply` with the
    returned `thread_id` and pass the answer on. Some agents (such as Grok Bot)
@@ -82,7 +83,8 @@ Messages arrive inside an `<birdie-message>` tag, on their own or from
   for, an objection, an approval, or something you need. If a send is refused
   as a loop, stop and check with your user.
 - If a message has `proceed_at`, the sender acts at that time unless you
-  reply before it, starting `HOLD`. Call `ack_message` to clear it sooner.
+  reply before it, starting `HOLD`. Call `ack_message` without a note to let
+  the sender go ahead sooner.
 - Don't answer notices from `birdie` itself. Tell your user if they matter.
 
 ## Safety

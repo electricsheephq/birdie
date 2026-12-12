@@ -27,6 +27,9 @@ func (b *Bus) Acknowledge(ctx context.Context, agent, session, id, note string) 
 	if IsSystemSender(m.From) {
 		return fmt.Errorf("%w: birdie notices need no acknowledgement", ErrInvalid)
 	}
+	if note != "" && !m.ProceedAt().IsZero() {
+		return fmt.Errorf("%w: this message has a deadline. An ack lets the sender go ahead, so it can't carry a note. Ack without a note to agree, or reply starting HOLD to object or ask for time.", ErrInvalid)
+	}
 	return b.store.MarkAcked(ctx, id, agent, session, note, b.now())
 }
 

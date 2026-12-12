@@ -153,5 +153,5 @@ func (m Message) ProceedLine() string {
 	if local.Format(time.DateOnly) != m.CreatedAt.Local().Format(time.DateOnly) {
 		layout = "Jan 2 15:04"
 	}
-	return fmt.Sprintf("The sender proceeds at %s unless you object. To object, reply before then, starting HOLD. To clear it sooner, call ack_message.", local.Format(layout))
+	return fmt.Sprintf("The sender proceeds at %s unless you object. To object, reply before then, starting HOLD. To let the sender go ahead sooner, call ack_message without a note.", local.Format(layout))
 }

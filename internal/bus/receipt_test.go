@@ -423,6 +423,85 @@ func newDeadlineInbox(t *testing.T) priorityInbox {
 	return p
 }
 
+func TestAnAckWithANoteIsRefusedOnADeadlineMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		passed, acked bool
+	}{
+		{name: "open"},
+		{name: "passed", passed: true},
+		{name: "already acked", acked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			at := p.now.Add(time.Hour)
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+			p.ack(t, p.claim(t, "", m.ID))
+			if tc.acked {
+				if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, ""); err != nil {
+					t.Fatal(err)
+				}
+				*p.now = p.now.Add(time.Minute)
+			}
+			if tc.passed {
+				*p.now = at.Add(time.Minute)
+			}
+			before := threadReceipt(t, p.Bus, m)
+			if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, "HOLD, CI is red"); !errors.Is(err, bus.ErrInvalid) {
+				t.Errorf("ack with a note = %v, want invalid request", err)
+			}
+			after := threadReceipt(t, p.Bus, m)
+			if after != before {
+				t.Errorf("refused ack changed receipt from %+v to %+v", before, after)
+			}
+			if !tc.passed && !tc.acked {
+				want := "open until " + at.Local().Format("15:04")
+				if after.Deadline != want || !after.AckedAt.IsZero() || after.AckNote != "" {
+					t.Errorf("receipt = %+v, want deadline %q and no ack", after, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnAckRecordsANoteOnlyWithoutADeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, note, wantNote string
+		deadline             bool
+	}{
+		{name: "no note", deadline: true},
+		{name: "blank note", note: " \t\n", deadline: true},
+		{name: "no deadline", note: "HOLD, CI is red", wantNote: "HOLD, CI is red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			in := bus.SendInput{To: "bob/desk", Content: "update"}
+			wantDeadline := ""
+			if tc.deadline {
+				in.ProceedAt = p.now.Add(time.Hour).Format(time.RFC3339)
+				wantDeadline = "acked at " + p.now.Local().Format("15:04")
+			}
+			m := holdSend(t, p.Bus, "alice", in)
+			p.ack(t, p.claim(t, "", m.ID))
+			if err := p.Acknowledge(t.Context(), "bob", "desk", m.ID, tc.note); err != nil {
+				t.Fatal(err)
+			}
+			if r := threadReceipt(t, p.Bus, m); r.Deadline != wantDeadline || !r.AckedAt.Equal(*p.now) || r.AckNote != tc.wantNote {
+				t.Fatalf("receipt = %+v, want deadline %q and ack note %q", r, wantDeadline, tc.wantNote)
+			}
+		})
+	}
+}
+
+func TestAnAckWithANoteDoesNotRevealAnotherAgentsDeadlineMessage(t *testing.T) {
+	p := newDeadlineInbox(t)
+	m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", ProceedAt: p.now.Add(time.Hour).Format(time.RFC3339)})
+	p.ack(t, p.claim(t, "", m.ID))
+	if err := p.Acknowledge(t.Context(), "carol", "desk", m.ID, "HOLD, CI is red"); !errors.Is(err, bus.ErrNotFound) {
+		t.Fatalf("ack for another agent's message = %v, want not found", err)
+	}
+}
+
 func TestProceedAtIsStoredByTheBusOnly(t *testing.T) {
 	p := newDeadlineInbox(t)
 	now := *p.now
