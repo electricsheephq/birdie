@@ -3,9 +3,41 @@ package bus_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"birdie/internal/bus"
 )
+
+func TestADeadlineMessageIsNeverFoldedOrCapped(t *testing.T) {
+	proceed := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	msgs := []bus.Message{{ID: "lead", ThreadID: "t", From: "peer", Priority: "p1", Content: "ready"}}
+	for i := range 12 {
+		meta := map[string]string{"kind": "fyi"}
+		if i == 0 {
+			meta["proceed_at"] = proceed
+		}
+		msgs = append(msgs, bus.Message{ID: fmt.Sprintf("fyi-%d", i), ThreadID: "t", From: "peer", Priority: "p3",
+			Content: "update", Meta: meta})
+	}
+	msgs = append(msgs,
+		bus.Message{ID: "status-deadline", ThreadID: "u", From: "peer", Priority: "p3", Content: "running",
+			Meta: map[string]string{"kind": "status", "state": "running", "proceed_at": proceed}},
+		bus.Message{ID: "status-plain", ThreadID: "u", From: "peer", Priority: "p3", Content: "running",
+			Meta: map[string]string{"kind": "status", "state": "running"}})
+	out, folded := bus.TriageClaim(msgs, nil)
+	visible := make(map[string]bool)
+	for _, m := range out {
+		visible[m.ID] = true
+	}
+	for _, id := range []string{"fyi-0", "status-deadline"} {
+		if folded[id] != "" || !visible[id] {
+			t.Errorf("%s missing from the digest, folded into %q", id, folded[id])
+		}
+	}
+	if folded["fyi-1"] != "lead" || !visible["status-plain"] || len(out) != len(msgs)-1 {
+		t.Errorf("expected exactly one plain FYI to be capped, got %v", folded)
+	}
+}
 
 // A message that asks questions keeps its own row whatever kind its sender gave it:
 // it is never folded into another status nor capped behind a ready lead, and it

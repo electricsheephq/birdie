@@ -51,6 +51,29 @@ func TestTriageClaudeSocketShowsOneHeaderAndNotesOutsideTheFrames(t *testing.T) 
 	f.statusIs(t, "lead", bus.StatusDelivered)
 }
 
+func TestThePushDigestWithADeadlineOmitsTheNoReplyClause(t *testing.T) {
+	f := newClaudeInbox(t, "idle")
+	poll := f.poll(t, "boundary")
+	if err := f.st.SetAgentConfig(t.Context(), "claude", "triage", "on"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.UnixMilli(f.now.Load())
+	m := bus.Message{ID: "deadline", ThreadID: "t", From: "alice", To: "claude", ToSession: "desk",
+		Priority: "p1", Content: "deadline", Status: bus.StatusQueued, CreatedAt: now,
+		Meta: map[string]string{"proceed_at": now.Add(time.Hour).Format(time.RFC3339)}}
+	if err := f.st.InsertMessage(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	f.addTriageMessage(t, "fyi", "t", "p3", "fyi", "")
+	f.now.Add(bus.Coalesce.Milliseconds())
+	poll.resume <- nil
+	frame := f.frame(t, "deadline", "fyi")
+	// Red check: always add the no-reply clause, ignoring the deadline in the batch.
+	if want := "Digest: 1 updates. Triage them: act only on what needs you.\n"; !strings.Contains(frame, want) {
+		t.Fatalf("digest header missing %q in %s", want, frame)
+	}
+}
+
 func TestTriageClaudeSocketShowsTheTrailAndFoldAfterTheTag(t *testing.T) {
 	f := newClaudeInbox(t, "idle")
 	poll := f.poll(t, "boundary")

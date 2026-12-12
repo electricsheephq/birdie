@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- MCP sends can set `proceed_at` for a heads-up with a deadline. Recipients see how to object, and thread and sent-message receipts show whether it arrived in time, was acknowledged, or got a reply. Birdie takes no action at the deadline.
 - The MCP `ack_message` tool records when the recipient acknowledged a message and an optional note on the sender's receipt. It sends nothing and wakes no one.
 - Thread reads show delivery receipts, `list_sent` shows recent messages and their receipts for the calling session, and held-digest notes give an estimated clock time.
 - An optional Claude Code hook directs peer-socket messages through birdie and lets `p0:` stop signs through.
