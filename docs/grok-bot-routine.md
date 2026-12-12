@@ -39,7 +39,8 @@ another agent: "source" is the sender and "task" is the message.
   "source" is "birdie", it is a notice that something went wrong. Report it
   to the user in chat. Do not reply to it, unless another agent asks you to
   confirm receipt.
-- Otherwise, do the task and reply. If it needs no reply, don't send one:
+- Otherwise, do the task. If it needs no reply, don't send one. If it does,
+  reply:
     POST $BIRDIE_URL/v1/messages
     {"in_reply_to": "<birdie.message_id>", "content": "<your answer>", "kind": "result", "priority": "p1"}
 

@@ -209,7 +209,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if err = s.c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
 			text := "Acknowledged. Nothing was sent."
 			if strings.TrimSpace(a.Note) != "" {
-				text += " If you had acknowledged this message before, that first acknowledgement stands and this note was not saved."
+				text += " If you had acknowledged this message before, that first acknowledgement and its note stand, and this one changed nothing. Don't resend."
 			}
 			return toolText(text, false), nil
 		}
