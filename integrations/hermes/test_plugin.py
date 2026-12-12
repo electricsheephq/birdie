@@ -171,9 +171,11 @@ class PluginCase(unittest.TestCase):
         self.dir.cleanup()
 
     def drain(self):
-        bus = plugin.Bus(URL)
-        for message in bus.inbox(""):
-            bus.ack(message["id"])
+        """Settles all of hermes's mail. The tests share one bus, and a message a test left claimed
+        would come back during a later one when its lease ran out."""
+        with sqlite3.connect(DB, timeout=10) as db:
+            db.execute("""UPDATE messages SET status = 'delivered', lease_until = 0
+                WHERE recipient = 'hermes' AND status IN ('queued', 'claimed')""")
 
     def write_config(self, wake, **settings):
         plugin.CONFIG.write_text(json.dumps({"agent": "hermes", "url": URL, "wake": wake, **settings}))
