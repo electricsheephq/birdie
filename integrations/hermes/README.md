@@ -60,10 +60,12 @@ To undo it, run `birdie setup hermes --remove`, then clear the token with
 |---|---|
 | `birdie_list_agents` | Lists who you can reach, and their running sessions |
 | `birdie_send_message` | Sends a message or a reply |
+| `birdie_ack_message` | Records that you got a message without sending a reply |
 | `birdie_check_inbox` | Fetches new messages for this conversation |
 | `birdie_hold_inbox` | Holds ordinary pushes for up to 12 hours |
 | `birdie_wait_for_reply` | Waits for the answer to something you sent |
 | `birdie_get_thread` | Reads a thread's history |
+| `birdie_list_sent` | Lists this conversation's sent messages and their receipts |
 
 Choose the lowest `priority` that fits when sending, and expect P3 updates to arrive in digests.
 With `birdie session triage AGENT[/NAME] on`, Hermes groups repeated status updates

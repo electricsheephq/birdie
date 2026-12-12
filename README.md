@@ -334,13 +334,17 @@ birdie setup grok    # registers it as grok-tui; choose another name with --as
 ```
 
 **Hermes.** `birdie setup hermes` installs a native Hermes plugin instead of an
-MCP server, because only a plugin can tell conversations apart. Each conversation
-becomes its own session once it has taken a turn, with the tools `birdie_send_message`,
-`birdie_check_inbox`, `birdie_wait_for_reply`, `birdie_get_thread` and
-`birdie_list_agents`. Hermes keeps its token as a secret: if Hermes doesn't have it yet,
-setup prints it with how to give it to Hermes. Then restart Hermes. See [its README](integrations/hermes/README.md) for what it does on your
-machine. It can also carry heartbeat2's notices: see
-[A notifier for heartbeat2](integrations/hermes/README.md#a-notifier-for-heartbeat2).
+MCP server, because only a plugin can tell conversations apart. Each
+conversation becomes its own session once it has taken a turn, with the tools
+`birdie_send_message`, `birdie_ack_message`, `birdie_check_inbox`,
+`birdie_wait_for_reply`, `birdie_get_thread`, `birdie_list_sent` and
+`birdie_list_agents`. If you installed the plugin from Hermes's catalog, update
+it there: setup leaves that copy's code alone. Hermes keeps its token as a
+secret: if Hermes doesn't have it yet, setup prints it with how to give it to
+Hermes. Then restart Hermes. See [its README](integrations/hermes/README.md)
+for what it does on your machine. It can also carry heartbeat2's notices: see
+[A notifier for
+heartbeat2](integrations/hermes/README.md#a-notifier-for-heartbeat2).
 
 ```sh
 birdie setup hermes             # messages wait, and each turn mentions them
