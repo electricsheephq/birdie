@@ -933,7 +933,7 @@ func MessageText(m bus.Message) string {
 	case m.InReplyTo != "":
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user) is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", m.From, m.ID)
 	default:
-		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
+		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
 	}
 	return b.String()
 }
