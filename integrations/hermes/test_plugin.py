@@ -23,6 +23,8 @@ secret_scope = types.ModuleType("agent.secret_scope")
 secret_scope.get_secret = lambda name, default=None: os.environ.get(name, default)
 sys.modules.setdefault("agent", types.ModuleType("agent")).secret_scope = secret_scope
 sys.modules["agent.secret_scope"] = secret_scope
+hermes_constants = types.ModuleType("hermes_constants")
+sys.modules["hermes_constants"] = hermes_constants
 
 spec = importlib.util.spec_from_file_location("birdie_hermes", Path(__file__).with_name("__init__.py"))
 plugin = importlib.util.module_from_spec(spec)
@@ -35,7 +37,16 @@ DB = os.environ["BIRDIE_TEST_DB"]
 TOKEN_FILE = os.environ["BIRDIE_TEST_TOKEN_FILE"]
 PEER_TOKEN = Path(os.environ["BIRDIE_TEST_PEER_TOKEN_FILE"]).read_text().strip()
 TOKEN = Path(TOKEN_FILE).read_text().strip()
+PROFILE_HOME = Path(TOKEN_FILE).parent.parent
 os.environ[plugin.TOKEN_ENV] = TOKEN
+
+
+def profile_secrets(home):
+    return {plugin.TOKEN_ENV: TOKEN} if home == PROFILE_HOME else {}
+
+
+hermes_constants.get_hermes_home = lambda: PROFILE_HOME
+secret_scope.build_profile_secret_scope = profile_secrets
 
 
 def peer(method, path, body=None):
@@ -1794,9 +1805,9 @@ class PluginTest(PluginCase):
         self.assertEqual(self.sessions(), [])
 
     def test_a_missing_token_says_what_to_do(self):
-        ctx, _ = self.load()
-        with mock.patch.dict(os.environ):
+        with mock.patch.dict(os.environ), mock.patch.object(secret_scope, "build_profile_secret_scope", return_value={}):
             del os.environ[plugin.TOKEN_ENV]
+            ctx, _ = self.load()
             self.assertIsNone(self.turn(ctx))
             self.assertIn("birdie setup hermes", json.loads(self.call(ctx, "birdie_list_agents"))["error"])
 
@@ -1808,7 +1819,9 @@ class PluginTest(PluginCase):
             self.assertEqual(plugin.read_token(), "")
 
     def test_background_work_uses_the_token_from_the_last_turn(self):
-        ctx, network = self.load()
+        with mock.patch.object(secret_scope, "get_secret", return_value=None), \
+                mock.patch.object(secret_scope, "build_profile_secret_scope", return_value={}):
+            ctx, network = self.load()
         self.turn(ctx)
         no_scope = RuntimeError("no profile secret scope on this thread")
         with mock.patch.object(plugin, "read_token", side_effect=no_scope):
@@ -1908,11 +1921,10 @@ class Heartbeat2NotifierTest(PluginCase):
         self.assertEqual(peer_inbox(), [])
 
     def test_without_a_secret_in_scope_the_notifier_says_so(self):
-        # heartbeat2 calls from its own thread. On a gateway serving several
-        # profiles that thread has no secret until the profile's first turn, and
-        # what register could read might be another profile's.
-        ctx = self.load_with_events()
-        with mock.patch.object(plugin, "read_token", side_effect=RuntimeError("no secret scope")):
+        # Heartbeat2 calls from its own thread even if setup hasn't provided a secret.
+        with mock.patch.object(plugin, "read_token", side_effect=RuntimeError("no secret scope")), \
+                mock.patch.object(secret_scope, "build_profile_secret_scope", return_value={}):
+            ctx = self.load_with_events()
             result = ctx.emitted[0][1]["send"]("peer", "x")
         self.assertEqual(result, {"ok": False, "message_id": None, "status": None, "error": plugin.NO_TOKEN})
         self.assertEqual(peer_inbox(), [])
@@ -1961,6 +1973,67 @@ class ReconnectTest(PluginCase):
         ctx._manager.has_gateway_message_injector = True
         with mock.patch.object(network, "start_threads"):
             network.restore(False)
+
+    def test_a_restart_reports_a_live_session_before_the_first_turn(self):
+        for seed_at_load in (True, False):
+            with self.subTest(seed_at_load=seed_at_load):
+                ctx, old, saved = self.save_telegram()
+                old.delete_session(saved)  # The old bus row can outlive a gateway restart.
+                self.assertNotIn(saved.id, [s["id"] for s in self.sessions() if s["live"]])
+                with self.assertLogs(plugin.log, level="DEBUG") as logs, \
+                        mock.patch.object(secret_scope, "get_secret", return_value=None), \
+                        mock.patch.object(plugin, "read_token", return_value=""), \
+                        mock.patch.object(secret_scope, "build_profile_secret_scope", wraps=profile_secrets) as scope:
+                    if not seed_at_load:
+                        scope.return_value = {}
+                    ctx, network = self.restart(ctx, old)
+                    self.assertEqual(bool(network.bus.token), seed_at_load)
+                    scope.return_value = mock.DEFAULT
+                    self.restore_without_polling(ctx, network)
+                self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
+                self.assertIn(saved.id, [s["id"] for s in self.sessions() if s["live"]])
+                self.assertTrue(any(r.levelname == "INFO" and "0 bus report(s) failed" in r.getMessage()
+                                    for r in logs.records))
+                network.close()
+
+    def test_the_heartbeat_reports_a_live_session_when_loading_could_not_seed_the_token(self):
+        def secrets_after_load(home):
+            if not self.networks:
+                raise RuntimeError("profile secrets are unavailable during load")
+            return profile_secrets(home)
+
+        with self.assertLogs(plugin.log, level="DEBUG") as logs, \
+                mock.patch.object(secret_scope, "get_secret", side_effect=RuntimeError("no secret scope")), \
+                mock.patch.object(secret_scope, "build_profile_secret_scope", side_effect=secrets_after_load):
+            _, network = self.load()
+            self.assertFalse(bool(network.bus.token))
+            conversation = plugin.Conversation("heartbeat", "heartbeat", self.dir.name, True)
+            network.conversations[conversation.id] = conversation
+            with mock.patch.object(network.closed, "wait", side_effect=[False, True]):
+                network.beat_loop()
+        self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
+        self.assertIn(conversation.id, [s["id"] for s in self.sessions() if s["live"]])
+
+    def test_session_reports_warn_once_and_log_recovery_without_revealing_the_token(self):
+        ctx, old, saved = self.save_telegram()
+        old.delete_session(saved)
+        # The profile secret becomes available after load, restore and two failed beats.
+        scopes = [{}, {}, {}, {}, profile_secrets(PROFILE_HOME)]
+        with self.assertLogs(plugin.log, level="DEBUG") as logs, \
+                mock.patch.object(secret_scope, "get_secret", return_value=None), \
+                mock.patch.object(secret_scope, "build_profile_secret_scope", side_effect=scopes):
+            ctx, network = self.restart(ctx, old)
+            self.restore_without_polling(ctx, network)
+            with mock.patch.object(network.closed, "wait", side_effect=[False, False, False, True]):
+                network.beat_loop()
+        self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
+        self.assertEqual([(r.levelname, r.getMessage()) for r in logs.records
+                          if plugin.NO_TOKEN in r.getMessage() or "session reports recovered" in r.getMessage()], [
+            ("WARNING", f"birdie: couldn't report 1 restored session(s): {plugin.NO_TOKEN}"),
+            ("WARNING", f"birdie: couldn't report a session: {plugin.NO_TOKEN}"),
+            ("DEBUG", f"birdie: couldn't report a session: {plugin.NO_TOKEN}"),
+            ("INFO", "birdie: session reports recovered"),
+        ])
 
     def test_a_compacted_session_keeps_waking_under_its_new_id_after_restart(self):
         ctx, old, saved = self.save_telegram()

@@ -4,6 +4,8 @@
 - MCP sends can set `proceed_at` for a heads-up with a deadline. Recipients see how to object, and thread and sent-message receipts show whether it arrived in time, was acknowledged, or got a reply. Birdie takes no action at the deadline.
 - The MCP `ack_message` tool records when the recipient acknowledged a message and an optional note on the sender's receipt. It sends nothing and wakes no one.
 - Thread reads show delivery receipts, `list_sent` shows recent messages and their receipts for the calling session, and held-digest notes give an estimated clock time.
+- An optional Claude Code hook directs peer-socket messages through birdie and lets `p0:` stop signs through.
+- `birdie report` shows each sender's mail by priority and the deliveries it was in (shared deliveries count for each sender; "alone" counts the rest), and a Between sessions section for mail from one session of an agent to another, which the totals leave out as self-addressed.
 - Agent instructions, tool descriptions, the Hermes plugin and the skill ask senders to send less: default to p3, use p1 and p0 only as described, say in the first line when a message needs no reply, send one complete message per piece of work, and reach other sessions through birdie rather than the host's own session messaging. Existing sends with the `ack` kind keep their delivery behavior.
 - Recipients can use `birdie session reply-lift` to keep qualifying replies and questions at p3.
 - Birdie finds the session registry for `claude --bg` sessions, so it can use their names and messaging sockets.
