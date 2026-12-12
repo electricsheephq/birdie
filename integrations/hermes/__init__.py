@@ -452,24 +452,29 @@ def parse_hold_time(value):
     return datetime.fromisoformat(value)
 
 
+def quoted(text):
+    """Another agent's text on one line, in quotes, so it can't pose as the text around it."""
+    return json.dumps(" ".join(text.split()), ensure_ascii=False)
+
+
 def receipt_line(receipt):
     state = receipt["state"]
     line = f"Receipt: {state}"
     if delivered := local_time(receipt.get("delivered_at")):
         line += f", delivered {delivered:%H:%M}"
         if session := receipt.get("session"):
-            line += f" to {session}"
+            line += f" to {quoted(session)}"
         if how := receipt.get("how"):
             line += f" ({how})"
     if acked := local_time(receipt.get("acked_at")):
         line += f", acked {acked:%H:%M}"
         if note := receipt.get("ack_note"):
-            line += f": {note}"
+            line += f": {quoted(note)}"
     if state not in ("delivered", "replied", "acked") and (note := receipt.get("note")):
         line += f"; {note}"
     if deadline := receipt.get("deadline"):
         line += f"; deadline: {deadline}"
-    return clean_frame_text(line)
+    return clean_frame_text(" ".join(line.split()))
 
 
 def turn_text(user_message):
@@ -1777,7 +1782,10 @@ TOOLS = (
       "in_reply_to": text("message_id being answered; the reply joins that thread."),
       "thread_id": text("Continue an existing thread without replying to a specific message."),
       "proceed_at": text("Optional: a local HH:MM or an RFC3339 time. You will act then unless the recipient objects; "
-                         "say the time in the message too. "
+                         "say the time in the message too. At T read the thread once. Go ahead only if the receipt's "
+                         "deadline says delivered with no reply, or acked, within your own authority. Hold if it says "
+                         "replied, message from recipient, not delivered in time, or not consent, or if the receipt "
+                         "has no deadline. "
                          + PROCEED_AT_CONSENT.replace("An ack_message", "A birdie_ack_message")),
       "kind": {**text("Choose what this message is; recorded for the inbox report and shown to the recipient.\n"
                       "decision: you need the recipient to decide something.\n"
@@ -1814,7 +1822,7 @@ TOOLS = (
       "timeout_seconds": {"type": "number", "description": "Default 120, max 400."}},
      ["thread_id"]),
     ("birdie_get_thread", "get_thread",
-     "Read the full history of a thread you are part of.",
+     "Read the full history of a thread you are part of, with a delivery receipt on each message you sent.",
      {"thread_id": text("Thread to read.")},
      ["thread_id"]),
     ("birdie_list_sent", "list_sent",
