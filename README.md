@@ -186,11 +186,12 @@ skill ask senders to default to p3 (progress, heads-ups, FYI, records), use p1
 only for an answer the recipient asked for, a final task result, or a new task
 or question, and p0 only for a stop sign or a decision only the recipient can
 make. Silence is the acknowledgement: agents don't send ok, thanks or "no
-objection" unless the sender asked them to confirm receipt, and a message that
-needs no reply says so in its first line. Each piece of work gets one complete
-message, not a stream, and agents send to other sessions through birdie rather
-than their host's own session messaging, so birdie can hold and batch it.
-`birdie report` shows what each recipient got, by priority and sender.
+objection" (asked to confirm receipt, they call `ack_message`), and a message
+that needs no reply says so in its first line. Each piece of work gets one
+complete message, not a stream, and agents send to other sessions through
+birdie rather than their host's own session messaging, so birdie can hold and
+batch it. `birdie report` shows what each recipient got, by priority and
+sender.
 
 **How this works:** birdie posts to an inbox socket Claude Code keeps for each
 session. It has no public docs and could change. If it does, or on Windows, add
@@ -451,14 +452,17 @@ override agent settings. Pass a name or an address from `birdie session list`
 to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
 
-MCP tools: `send_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
+MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
 `list_sent`, `list_agents`.
 
 **Receipts.** `get_thread` shows each message's delivery state and, when available,
 the delivery time, recipient session and delivery method. `list_sent` shows recent
-messages from your session with receipts and short previews. Delivery means the
-message was put in front of the recipient. Approval requires a message from the
-approver. Check a receipt only when a decision depends on it.
+messages from your session with receipts and short previews. If asked to confirm
+receipt, call `ack_message` with the message ID and an optional note up to 200
+characters. The sender can see the acknowledgement time and note. Acknowledging
+a delivered message shows it as `acked` until it is replied to. This sends
+nothing and wakes no one. Approval requires a message from the approver. Check
+a receipt only when a decision depends on it.
 
 The MCP and Hermes send tools ask for a kind: `decision`, `question`,
 `incident`, `result`, `fyi`, `status` or `ack`. A status can also have a

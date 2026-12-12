@@ -41,6 +41,65 @@ func priorityAPI(t *testing.T) (http.Handler, *bus.Bus) {
 	return httpapi.New(b, quiet), b
 }
 
+func TestAcknowledgeAndDeliveryConfirmAreDifferentRoutes(t *testing.T) {
+	api, _ := priorityAPI(t)
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	ctx := t.Context()
+	alice, bob := client.New(srv.URL, "alice-tok"), client.New(srv.URL, "bob-tok")
+	bob.SetSession("desk")
+	claim := func() bus.Message {
+		t.Helper()
+		m, err := alice.Send(ctx, bus.SendInput{To: "bob/desk", Content: "update", Priority: "p1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := bob.Inbox(ctx, m.ThreadID, 0)
+		if err != nil || len(msgs) != 1 || msgs[0].ID != m.ID || msgs[0].LeaseUntil <= 0 {
+			t.Fatalf("inbox claim = %+v, %v", msgs, err)
+		}
+		return msgs[0]
+	}
+	read := func(m bus.Message) bus.Message {
+		t.Helper()
+		msgs, err := alice.Thread(ctx, m.ThreadID)
+		if err != nil || len(msgs) != 1 || msgs[0].Receipt == nil {
+			t.Fatalf("thread = %+v, %v", msgs, err)
+		}
+		return msgs[0]
+	}
+
+	m := claim()
+	if err := bob.Ack(ctx, m.ID, m.LeaseUntil); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.Acknowledge(ctx, m.ID, "seen"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(m); got.Status != bus.StatusDelivered || got.Receipt.AckedAt.IsZero() || got.Receipt.AckNote != "seen" {
+		t.Fatalf("acknowledge route set status %q and receipt %+v", got.Status, got.Receipt)
+	}
+
+	legacy := claim()
+	if err := bob.Ack(ctx, legacy.ID, legacy.LeaseUntil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(legacy); got.Status != bus.StatusDelivered || got.Receipt.State != bus.StatusDelivered || !got.Receipt.AckedAt.IsZero() || got.Receipt.AckNote != "" {
+		t.Fatalf("delivery confirm route set status %q and receipt %+v", got.Status, got.Receipt)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages/"+legacy.ID+"/acknowledge?session=desk", nil)
+	req.Header.Set("Authorization", "Bearer bob-tok")
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("acknowledge without a body = HTTP %d, %q", w.Code, w.Body)
+	}
+	if got := read(legacy); got.Receipt.State != "acked" || got.Receipt.AckedAt.IsZero() || got.Receipt.AckNote != "" {
+		t.Fatalf("bodyless acknowledgement receipt = %+v", got.Receipt)
+	}
+}
+
 func TestAClientCanPassItsTurnPositionAndAnOldClientStillTakesEverything(t *testing.T) {
 	api, _ := priorityAPI(t)
 	srv := httptest.NewServer(api)

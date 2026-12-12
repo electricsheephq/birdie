@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -36,6 +37,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /v1/unread", s.auth(s.unread))
 	mux.HandleFunc("POST /v1/messages/{id}/ack", s.auth(s.ack))
 	mux.HandleFunc("POST /v1/messages/{id}/nack", s.auth(s.nack))
+	mux.HandleFunc("POST /v1/messages/{id}/acknowledge", s.auth(s.acknowledge))
 	mux.HandleFunc("PUT /v1/sessions/{id}", s.auth(s.reportSession))
 	mux.HandleFunc("PUT /v1/sessions/{id}/hold", s.auth(s.setHold))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
@@ -173,6 +175,21 @@ func (s *server) settle(w http.ResponseWriter, r *http.Request, a bus.Agent, cal
 		}
 	}
 	if err := call(r.Context(), a.Name, r.PathValue("id"), lease); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) acknowledge(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	var in struct {
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		s.fail(w, errors.Join(bus.ErrInvalid, err))
+		return
+	}
+	if err := s.b.Acknowledge(r.Context(), a.Name, r.URL.Query().Get("session"), r.PathValue("id"), in.Note); err != nil {
 		s.fail(w, err)
 		return
 	}

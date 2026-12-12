@@ -235,6 +235,14 @@ func (c *Client) settle(ctx context.Context, id, verb string, lease []int64) err
 	return c.do(ctx, http.MethodPost, path, nil, nil)
 }
 
+func (c *Client) Acknowledge(ctx context.Context, id, note string) error {
+	path := "/v1/messages/" + url.PathEscape(id) + "/acknowledge"
+	if session := c.Session(); session != "" {
+		path += "?session=" + url.QueryEscape(session)
+	}
+	return c.do(ctx, http.MethodPost, path, map[string]string{"note": note}, nil)
+}
+
 // Unread counts messages waiting for this client's session.
 func (c *Client) Unread(ctx context.Context) (int, error) {
 	var out struct{ Unread int }
