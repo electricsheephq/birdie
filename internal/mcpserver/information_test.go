@@ -29,8 +29,8 @@ func TestAMessageForInformationDoesNotAskForAnAnswer(t *testing.T) {
 		if asks != tc.asks {
 			t.Errorf("%s: asks for an answer = %v, want %v:\n%.200s", tc.name, asks, tc.asks, text[max(0, len(text)-500):])
 		}
-		if tc.asks == strings.Contains(text, informationFooter) {
-			t.Errorf("%s: says it is for information = %v", tc.name, !tc.asks)
+		if says := strings.Contains(text, noReplyNeeded); says == tc.asks {
+			t.Errorf("%s: says no reply is needed = %v, want %v", tc.name, says, !tc.asks)
 		}
 		if !strings.Contains(text, `in_reply_to "msg_1"`) {
 			t.Errorf("%s: doesn't say how to reply", tc.name)

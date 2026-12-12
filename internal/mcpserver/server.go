@@ -884,7 +884,10 @@ func messageHeader(m bus.Message) string {
 
 var defangMessage = strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+messageTag, "</_"+messageTag)
 
+// informationFooter is triage's wording, so only a digest shows it.
 const informationFooter = "For information: reply only if it needs something from you."
+
+const noReplyNeeded = "Its sender marked it as needing no reply."
 
 // forInformation reports whether the sender marked m as needing no answer.
 func forInformation(m bus.Message) bool {
@@ -941,7 +944,7 @@ func MessageText(m bus.Message) string {
 	case m.InReplyTo != "":
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user) is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", m.From, m.ID)
 	case forInformation(m):
-		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. "+informationFooter+" If it does, use the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
+		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. "+noReplyNeeded+" If it needs something from you, or you object, use the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
 	default:
 		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
 	}
