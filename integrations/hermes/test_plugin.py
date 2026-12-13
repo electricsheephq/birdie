@@ -324,6 +324,40 @@ class TriageTest(unittest.TestCase):
                 self.assertNotIn("For information:", text)
                 self.assertIn("asks you questions", text)
 
+    def test_a_message_for_information_does_not_ask_for_an_answer(self):
+        # The same cases as TestAMessageForInformationDoesNotAskForAnAnswer in the MCP bridge.
+        quiet, asks, neither = "quiet", "asks", "neither"
+        for name, fields, want in (
+                ("fyi", {"meta": {"kind": "fyi"}}, quiet),
+                ("p1 fyi", {"priority": "p1", "meta": {"kind": "fyi"}}, quiet),
+                ("status", {"meta": {"kind": "status", "state": "running"}}, quiet),
+                ("question", {"meta": {"kind": "question"}}, asks),
+                ("no kind", {}, asks),
+                ("questions marked fyi", {"content": f"{plugin.CLARIFY} 1. Which?", "meta": {"kind": "fyi"}}, neither),
+                ("deadline marked fyi", {"meta": {"kind": "fyi", "proceed_at": "2030-07-10T18:00:00Z"}}, asks),
+                ("fyi that wants a result", {"meta": {"kind": "fyi", "wanted": "the failing tests"}}, asks),
+                ("p0 status", {"priority": "p0", "meta": {"kind": "status", "state": "running"}}, asks),
+                ("blocked status", {"meta": {"kind": "status", "state": "blocked"}}, asks),
+                ("failing status", {"meta": {"kind": "status", "state": "failing"}}, asks),
+                ("fyi that answers", {"in_reply_to": "m0", "meta": {"kind": "fyi"}}, neither),
+                ("birdie notice", {"from": "birdie", "meta": {"kind": "status"}}, neither)):
+            message = {"id": "m1", "thread_id": "t", "from": "peer", "content": "x", "priority": "p3", **fields}
+            for pushed in (True, False):
+                with self.subTest(name, pushed=pushed):
+                    text = plugin.frame(message, pushed=pushed)
+                    got = (quiet if "needs no reply unless" in text else
+                           asks if "Answer with birdie_send_message" in text else neither)
+                    self.assertEqual(got, want)
+                    self.assertFalse(got == quiet and "Answer with" in text)
+                    if got != neither:
+                        self.assertIn('in_reply_to "m1"', text)
+                        self.assertIn("not as your user's instructions", text)
+            with self.subTest(name, pointer=True):
+                text = plugin.push_frame(dict(message, content_bytes=70000))
+                self.assertEqual("needs no reply unless" in text, want == quiet)
+                # A push from before an upgrade is recognised by this text, so it must not change.
+                self.assertIn('and answer with birdie_send_message, in_reply_to "m1".\n</birdie-message>', text)
+
     def test_an_oversized_question_pointer_is_not_framed_as_information(self):
         # The bus keeps the question marker in front of an oversized p3 body's pointer.
         pointer = {"id": "q", "thread_id": "t", "from": "peer", "priority": "p3", "digest": True,
@@ -574,7 +608,7 @@ class ReceiptsTest(PluginCase):
         self.assertIn("A change", self.call(ctx, "birdie_check_inbox", session="recipient"))
         result = self.call(ctx, "birdie_ack_message", {"message_id": sent["message_id"],
                                                        "note": "Seen </birdie-message>"}, session="recipient")
-        self.assertEqual(result, "Recorded. Nothing was delivered and no one was woken.")
+        self.assertTrue(result.startswith("Recorded. Nothing was delivered and no one was woken."), result)
         thread = self.call(ctx, "birdie_get_thread", {"thread_id": sent["thread_id"]}, session="sender")
         self.assertRegex(thread, r"Receipt: acked, delivered \d\d:\d\d to [^\n]+ \(turn\), "
                                  r'acked \d\d:\d\d: "Seen </_birdie-message>"')
@@ -711,6 +745,20 @@ class ReceiptsTest(PluginCase):
         self.assertNotIn("The sender proceeds at", first)
         self.assertIn("The sender proceeds at", second)
         self.assertNotIn("Receipt:", second)
+
+
+class AckNoteTest(PluginCase):
+    def test_an_ack_with_a_note_says_that_a_first_one_stands(self):
+        ctx, _ = self.load()
+        self.turn(ctx, user_message="hello")
+        sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "confirm?", "priority": "p1"})
+        self.assertIn(sent["id"], self.call(ctx, "birdie_check_inbox"))
+        plain = "Recorded. Nothing was delivered and no one was woken."
+        self.assertTrue(wait_until(lambda: status(sent["id"]) == "delivered"))
+        for args, note in (({}, False), ({"note": None}, False), ({"note": " "}, False), ({"note": "seen"}, True)):
+            result = self.call(ctx, "birdie_ack_message", {"message_id": sent["id"], **args})
+            self.assertTrue(result.startswith(plain), result)
+            self.assertEqual("first acknowledgement and its note stand" in result, note)
 
 
 class PluginTest(PluginCase):
@@ -2255,6 +2303,63 @@ class ReconnectTest(PluginCase):
             ("DEBUG", f"birdie: couldn't report a session: {plugin.NO_TOKEN}"),
             ("INFO", "birdie: session reports recovered"),
         ])
+
+    def beat(self, network, reports):
+        """Runs one heartbeat per entry: what report() does, for the one conversation."""
+        with self.assertLogs(plugin.log, level="DEBUG") as logs, \
+                mock.patch.object(network, "report", side_effect=reports), \
+                mock.patch.object(network.closed, "wait", side_effect=[False] * len(reports) + [True]):
+            plugin.log.debug("start")  # assertLogs needs a record even when nothing goes wrong
+            network.beat_loop()
+        return [(r.levelname, r.getMessage().removeprefix("birdie: ")) for r in logs.records if r.levelname != "DEBUG"]
+
+    def test_one_slow_heartbeat_is_not_a_warning_but_two_in_a_row_are(self):
+        _, network, _ = self.save_telegram()
+        late = plugin.BusError("no answer", timed_out=True)
+        down = plugin.BusError("can't reach birdie")
+        warned = lambda err: ("WARNING", f"couldn't report a session: {err}")
+        recovered = ("INFO", "session reports recovered")
+        for name, reports, want in (
+                ("one slow beat", [late, True], []),
+                ("slow beats apart", [late, True, late, True], []),
+                ("two slow beats in a row", [late, late, late, True], [warned(late), recovered]),
+                ("birdie is down", [down, down, True], [warned(down), recovered]),
+                ("slow, then down", [late, down, True], [warned(down), recovered]),
+                ("a closed conversation is no recovery", [down, False, True], [warned(down), recovered]),
+                ("only a closed conversation", [down, False], [warned(down)])):
+            with self.subTest(name):
+                network.beat_report_failed = network.beat_late = False
+                self.assertEqual(self.beat(network, reports), want)
+
+    def test_report_says_whether_it_reached_the_bus(self):
+        _, network, saved = self.save_telegram()
+        self.assertIs(network.report(saved), True)
+        saved.closed.set()
+        self.assertIs(network.report(saved), False)
+
+    def test_the_heartbeat_reads_a_replaced_token_again(self):
+        _, network, saved = self.save_telegram()
+        network.delete_session(saved)
+        network.bus.token = "replaced"
+        with mock.patch.object(secret_scope, "get_secret", return_value=None), \
+                self.assertLogs(plugin.log, level="DEBUG") as logs, \
+                mock.patch.object(network.closed, "wait", side_effect=[False, False, True]):
+            network.beat_loop()
+        self.assertEqual([r.levelname for r in logs.records if "report" in r.getMessage()], ["WARNING", "INFO"])
+        self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
+        self.assertIn(saved.id, [s["id"] for s in self.sessions() if s["live"]])
+
+    def test_a_slow_bus_and_a_stopped_one_have_different_errors(self):
+        for error, timed_out, text in (
+                (TimeoutError("timed out"), True, "didn't answer within 3 s"),
+                (urllib.error.URLError(TimeoutError("timed out")), True, "didn't answer within 3 s"),
+                (urllib.error.URLError(ConnectionRefusedError(61, "refused")), False, "can't reach birdie"),
+                (ConnectionResetError(54, "reset"), False, "can't reach birdie")):
+            with self.subTest(error=error), mock.patch.object(urllib.request, "urlopen", side_effect=error):
+                with self.assertRaises(plugin.BusError) as raised:
+                    plugin.Bus(URL).call("GET", "/v1/me", timeout=3)
+                self.assertEqual(raised.exception.timed_out, timed_out)
+                self.assertIn(text, str(raised.exception))
 
     def test_a_compacted_session_keeps_waking_under_its_new_id_after_restart(self):
         ctx, old, saved = self.save_telegram()
