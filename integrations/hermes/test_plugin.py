@@ -201,6 +201,28 @@ class PluginCase(unittest.TestCase):
         return []
 
 
+class DrainTest(PluginCase):
+    def test_drain_settles_waiting_mail_and_open_claims(self):
+        claimed = peer("POST", "/v1/messages", {"to": "hermes", "content": "claimed", "priority": "p1"})["id"]
+        bus = plugin.Bus(URL)
+        bus.call("PUT", "/v1/sessions/drain", {"tier": "pull"})
+        self.assertEqual([m["id"] for m in bus.inbox("drain")], [claimed])
+        queued = peer("POST", "/v1/messages", {"to": "hermes", "content": "queued", "priority": "p1"})["id"]
+
+        def rows():
+            with sqlite3.connect(DB, timeout=10) as db:
+                return dict((r[0], r[1:]) for r in db.execute(
+                    "SELECT id, status, lease_until, delivered_at FROM messages WHERE id IN (?, ?)", (claimed, queued)))
+
+        before = rows()
+        self.assertEqual((before[claimed][0], before[queued][0]), ("claimed", "queued"))
+        self.assertGreater(before[claimed][1], time.time() * 1000, "the claim has to be one that is still open")
+        self.drain()
+        for state, lease, delivered_at in rows().values():
+            self.assertEqual((state, lease), ("delivered", 0))
+            self.assertTrue(delivered_at)
+
+
 class ToolDescriptionTest(unittest.TestCase):
     def test_the_manifest_lists_every_tool_the_plugin_registers(self):
         manifest = Path(__file__).with_name("plugin.yaml").read_text(encoding="utf-8")
