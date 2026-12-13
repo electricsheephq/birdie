@@ -141,8 +141,10 @@ class Bus:
         self.url = url.rstrip("/")
         self.token = ""
 
-    def seed(self, home):
-        if self.token:
+    def seed(self, home, refused=False):
+        """Gives background threads this profile's token when they have none, or when the bus
+        refused the one they have. It never takes a token away, so it can't lose one a turn brought."""
+        if self.token and not refused:
             return
         try:
             token = read_token().strip()
@@ -154,23 +156,19 @@ class Bus:
                 token = build_profile_secret_scope(home).get(TOKEN_ENV, "").strip()
             except Exception:
                 return
-        self.token = self.token or token
+        if token and (refused or not self.token):
+            self.token = token
 
     def current_token(self):
         """A gateway serving several profiles only has the secret during a turn, so
         background threads use the one seen last."""
-        token = ""
         try:
-            token = read_token().strip()
+            self.token = read_token().strip() or self.token
         except Exception:
             log.debug("birdie: no secret scope on this thread", exc_info=True)
-        if token:
-            self.token = token
-        else:
-            token = self.token  # read once: the heartbeat can clear it at any time
-        if not token:
+        if not self.token:
             raise BusError(NO_TOKEN)
-        return token
+        return self.token
 
     def call(self, method, path, body=None, timeout=10):
         token = self.current_token()
@@ -1248,16 +1246,13 @@ class Network:
             failed = late = reported = False
             for conversation in conversations:
                 self.expire_pending(conversation)
-                token = self.bus.token
                 try:
                     reported = self.report(conversation) or reported
                 except BusError as err:
                     failed = True
                     late = late or err.timed_out
-                    if err.status == 401 and self.bus.token == token:
-                        # It may have been replaced: the next beat reads it again. A turn can bring the
-                        # new one while the old one is being refused, and that one has to stay.
-                        self.bus.token = ""
+                    if err.status == 401:
+                        self.bus.seed(self.home, refused=True)  # the profile may have a new one
                     # The bus keeps a session for three beats, so one slow answer costs nothing.
                     if self.beat_report_failed or (err.timed_out and not self.beat_late):
                         log.debug("birdie: couldn't report a session: %s", err)

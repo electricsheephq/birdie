@@ -2350,18 +2350,24 @@ class ReconnectTest(PluginCase):
         self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
         self.assertIn(saved.id, [s["id"] for s in self.sessions() if s["live"]])
 
-    def test_a_token_that_a_turn_brings_while_the_old_one_is_refused_stays(self):
+    def test_a_refused_token_is_never_just_thrown_away(self):
         _, network, _ = self.save_telegram()
-        network.bus.token = "old"
 
         def report(conversation):
-            network.bus.token = "new"
+            network.bus.token = "from a turn"  # while the old one is being refused
             raise plugin.BusError("unauthorized", 401)
 
-        with mock.patch.object(network, "report", side_effect=report), \
-                mock.patch.object(network.closed, "wait", side_effect=[False, True]):
-            network.beat_loop()
-        self.assertEqual(network.bus.token, "new")
+        for name, profile, want in (
+                ("the profile has none to read", {}, "from a turn"),
+                ("the profile has the same one", {plugin.TOKEN_ENV: "from a turn"}, "from a turn"),
+                ("the profile has a newer one", {plugin.TOKEN_ENV: "newer"}, "newer")):
+            network.bus.token = "old"
+            with self.subTest(name), mock.patch.object(network, "report", side_effect=report), \
+                    mock.patch.object(secret_scope, "get_secret", return_value=None), \
+                    mock.patch.object(secret_scope, "build_profile_secret_scope", return_value=profile), \
+                    mock.patch.object(network.closed, "wait", side_effect=[False, True]):
+                network.beat_loop()
+                self.assertEqual(network.bus.token, want)
 
     def test_an_error_whose_text_never_arrives_is_still_a_bus_error(self):
         for broken in (TimeoutError("timed out"), http.client.IncompleteRead(b"{")):
