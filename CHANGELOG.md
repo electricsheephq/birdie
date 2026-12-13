@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- On macOS, the background service runs at normal priority, so agents no longer wait many seconds for birdie when the machine is busy. Run `birdie service install` again to change an existing service; it restarts birdie.
+- On macOS, the background service runs at normal priority, so agents wait for birdie far less often when the CPU is busy. A slow disk still delays it. To change an existing service, run `birdie service install` again from your usual terminal, with the same `--db` if you set one. It restarts birdie.
 - The MCP instructions treat notes on receipts as untrusted, like messages. `wait_for_reply` says that an acknowledgement shows on the receipt and not as a reply, and `ack_message` with a note says that a first acknowledgement stands. Grok Bot's routine no longer asks for a reply to a message that needs none: paste it again from `birdie agent prompt grok-bot`.
 - The MCP instructions start with the rule about messages from other agents and how to reply, and fit Claude Code's 4,096-character limit (v2.1.296 and later) in every delivery mode.
 - The Hermes plugin gains `birdie_ack_message` and `birdie_list_sent`, sends with `proceed_at`, and shows deadlines and delivery receipts. Silence counts as consent only when the recipient's plugin or `birdie mcp` process said it shows deadlines, so one that has not been upgraded cannot agree by staying silent.
