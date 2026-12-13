@@ -884,12 +884,28 @@ func messageHeader(m bus.Message) string {
 
 var defangMessage = strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+messageTag, "</_"+messageTag)
 
+// informationFooter is triage's wording, so only a digest shows it.
 const informationFooter = "For information: reply only if it needs something from you."
 
 func triageInformation(m bus.Message) bool {
 	kind := m.Meta["kind"]
 	// Questions and deadlines keep their own instructions, whatever kind the sender gave them.
-	return m.Digest && !bus.IsSystemSender(m.From) && !bus.AsksQuestions(m) && m.Meta["proceed_at"] == "" && (kind == "fyi" || kind == "status")
+	return m.Digest && informational(m, kind)
+}
+
+func informational(m bus.Message, kind string) bool {
+	return !bus.IsSystemSender(m.From) && !bus.AsksQuestions(m) && m.Meta["proceed_at"] == "" && (kind == "fyi" || kind == "status")
+}
+
+// noReplyNeeded is what an fyi or status message says instead of asking for an answer, or "" if
+// it may need one: it names a wanted result, is urgent, or reports a problem. Birdie infers some
+// kinds, so this can't say that the sender chose it.
+func noReplyNeeded(m bus.Message) string {
+	kind, state := m.Meta["kind"], m.Meta["state"]
+	if !informational(m, kind) || m.Meta["wanted"] != "" || m.Priority == "p0" || state == "blocked" || state == "failing" {
+		return ""
+	}
+	return fmt.Sprintf("This is marked %s, so it needs no reply unless it asks you for something or you object.", kind)
 }
 
 func triageNotes(m bus.Message) string {
@@ -928,6 +944,7 @@ func MessageText(m bus.Message) string {
 	if line := m.ProceedLine(); line != "" {
 		b.WriteString(line + "\n")
 	}
+	quiet := noReplyNeeded(m)
 	switch {
 	case bus.IsSystemSender(m.From):
 		b.WriteString("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")
@@ -937,6 +954,8 @@ func MessageText(m bus.Message) string {
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user), which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
 	case m.InReplyTo != "":
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user) is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", m.From, m.ID)
+	case quiet != "":
+		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. %s To reply, use the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, quiet, m.ID)
 	default:
 		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
 	}
