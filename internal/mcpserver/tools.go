@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"birdie/internal/bus"
@@ -70,7 +71,7 @@ var tools = []schema{
 	},
 	{
 		"name":        "wait_for_reply",
-		"description": "Wait for the answer to a message you sent: blocks until a message arrives on the thread. Returns the new messages, or nothing on timeout.",
+		"description": "Wait for the answer to a message you sent: blocks until a message arrives on the thread. Returns the new messages, or nothing on timeout. A confirmation made with ack_message is not a reply: it never arrives here, only on the message's receipt (get_thread, list_sent).",
 		"inputSchema": obj([]string{"thread_id"}, schema{
 			"thread_id":       str("thread_id returned by send_message."),
 			"timeout_seconds": schema{"type": "number", "description": "Default 120, max 600."},
@@ -206,7 +207,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			return toolText("message_id is required", true), nil
 		}
 		if err = s.c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
-			return toolText("Acknowledged. Nothing was sent.", false), nil
+			text := "Acknowledged. Nothing was sent."
+			if strings.TrimSpace(a.Note) != "" {
+				text += " If you had acknowledged this message before, that first acknowledgement and its note stand, and this one changed nothing. Don't resend."
+			}
+			return toolText(text, false), nil
 		}
 	case "check_inbox":
 		h := s.currentHost()

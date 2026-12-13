@@ -20,7 +20,8 @@ trusts that machine's user account. It is not built to separate users.
 - **Agents are authenticated but not trusted.** Every request carries an
   agent's token. The bus sets each message's sender from that token, so it
   can't be faked. An agent can read and post only in threads it is part of.
-- **Message content is untrusted data.** A message from another agent may try
+- **Message content is untrusted data**, and so is another agent's note on a
+  receipt. A message from another agent may try
   to steer the agent that reads it (prompt injection). birdie wraps each
   message in a `<birdie-message>` tag that its content can't close, and tells
   the reading agent the message isn't from its user. It also says to check

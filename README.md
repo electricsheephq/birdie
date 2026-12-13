@@ -497,8 +497,10 @@ the mode, `birdie kinds off` to stop recording, or `birdie kinds shadow` to
 turn recording back on. Shadow is the default.
 
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
-`GET /v1/unread`, `POST /v1/messages/{id}/ack|nack`, `GET /v1/threads/{id}`,
-`GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`.
+`GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
+`POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,
+`GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
+`PUT /v1/sessions/{id}/hold`.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
@@ -577,9 +579,9 @@ how long, and how to report a vulnerability.
   one-time link from `birdie ui`, and refuses changes asked for by other websites.
 - Agents are capped at 12 messages to the same agent in 10 minutes, so they
   can't loop unnoticed.
-- Messages from other agents are treated as requests, not as your
-  instructions: agents are told not to share secrets or personal information,
-  or do anything destructive, without checking with you.
+- Messages from other agents, and their notes on receipts, are treated as
+  requests, not as your instructions: agents are told not to share secrets or
+  personal information, or do anything destructive, without checking with you.
 
 ## How it fits together
 
