@@ -816,6 +816,9 @@ func TestServiceFiles(t *testing.T) {
 	if !strings.Contains(plist, "/a&amp;b/birdie") || strings.Contains(plist, "/a&b/") {
 		t.Errorf("plist isn't escaped:\n%s", plist)
 	}
+	if !strings.Contains(plist, "<key>ProcessType</key><string>Interactive</string>") {
+		t.Errorf("plist leaves the daemon at launchd's low default priority:\n%s", plist)
+	}
 	if !strings.HasPrefix(servicePath("/inst/birdie"), "/inst"+string(os.PathListSeparator)) {
 		t.Error("service PATH lacks the program's folder")
 	}
