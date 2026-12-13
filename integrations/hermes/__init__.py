@@ -178,7 +178,7 @@ class Bus:
         except urllib.error.HTTPError as err:
             try:
                 message = json.loads(err.read()).get("error") or str(err)
-            except ValueError:
+            except (OSError, ValueError):  # the body may stall or break off too
                 message = str(err)
             raise BusError(message, err.code) from None
         except (OSError, ValueError) as err:
@@ -1241,13 +1241,16 @@ class Network:
             failed = late = reported = False
             for conversation in conversations:
                 self.expire_pending(conversation)
+                token = self.bus.token
                 try:
                     reported = self.report(conversation) or reported
                 except BusError as err:
                     failed = True
                     late = late or err.timed_out
-                    if err.status == 401:
-                        self.bus.token = ""  # it may have been replaced: the next beat reads it again
+                    if err.status == 401 and self.bus.token == token:
+                        # It may have been replaced: the next beat reads it again. A turn can bring the
+                        # new one while the old one is being refused, and that one has to stay.
+                        self.bus.token = ""
                     # The bus keeps a session for three beats, so one slow answer costs nothing.
                     if self.beat_report_failed or (err.timed_out and not self.beat_late):
                         log.debug("birdie: couldn't report a session: %s", err)

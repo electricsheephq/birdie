@@ -2349,6 +2349,27 @@ class ReconnectTest(PluginCase):
         self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
         self.assertIn(saved.id, [s["id"] for s in self.sessions() if s["live"]])
 
+    def test_a_token_that_a_turn_brings_while_the_old_one_is_refused_stays(self):
+        _, network, _ = self.save_telegram()
+        network.bus.token = "old"
+
+        def report(conversation):
+            network.bus.token = "new"
+            raise plugin.BusError("unauthorized", 401)
+
+        with mock.patch.object(network, "report", side_effect=report), \
+                mock.patch.object(network.closed, "wait", side_effect=[False, True]):
+            network.beat_loop()
+        self.assertEqual(network.bus.token, "new")
+
+    def test_an_error_whose_text_never_arrives_is_still_a_bus_error(self):
+        body = mock.Mock(read=mock.Mock(side_effect=TimeoutError("timed out")))
+        error = urllib.error.HTTPError(URL, 401, "Unauthorized", {}, body)
+        with mock.patch.object(urllib.request, "urlopen", side_effect=error), \
+                self.assertRaises(plugin.BusError) as raised:
+            plugin.Bus(URL).call("GET", "/v1/me")
+        self.assertEqual(raised.exception.status, 401)
+
     def test_a_slow_bus_and_a_stopped_one_have_different_errors(self):
         for error, timed_out, text in (
                 (TimeoutError("timed out"), True, "didn't answer within 3 s"),
