@@ -222,6 +222,8 @@ func (s launchdService) remove() error {
 	return os.Remove(s.path())
 }
 
+// launchdPlist asks for ProcessType Interactive. Without it, launchd limits the daemon's CPU and disk use,
+// and every agent waits for the daemon when the machine is busy.
 func launchdPlist(exe, db, path, logFile string) string {
 	esc := func(s string) string {
 		var b bytes.Buffer
@@ -239,6 +241,7 @@ func launchdPlist(exe, db, path, logFile string) string {
   <dict><key>PATH</key><string>%s</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>%s</string>
   <key>StandardErrorPath</key><string>%s</string>
 </dict>
