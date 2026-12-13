@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -158,13 +159,18 @@ class Bus:
     def current_token(self):
         """A gateway serving several profiles only has the secret during a turn, so
         background threads use the one seen last."""
+        token = ""
         try:
-            self.token = read_token().strip() or self.token
+            token = read_token().strip()
         except Exception:
             log.debug("birdie: no secret scope on this thread", exc_info=True)
-        if not self.token:
+        if token:
+            self.token = token
+        else:
+            token = self.token  # read once: the heartbeat can clear it at any time
+        if not token:
             raise BusError(NO_TOKEN)
-        return self.token
+        return token
 
     def call(self, method, path, body=None, timeout=10):
         token = self.current_token()
@@ -178,13 +184,14 @@ class Bus:
         except urllib.error.HTTPError as err:
             try:
                 message = json.loads(err.read()).get("error") or str(err)
-            except (OSError, ValueError):  # the body may stall or break off too
+            except (OSError, ValueError, http.client.HTTPException):  # the body may stall or break off too
                 message = str(err)
             raise BusError(message, err.code) from None
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, http.client.HTTPException) as err:
             if isinstance(getattr(err, "reason", err), TimeoutError):
-                raise BusError(f"birdie at {self.url} didn't answer within {timeout} s; the machine may be busy",
-                               timed_out=True) from None
+                # HeartBeat looks for "timed out" here: the bus may have taken the notice all the same.
+                raise BusError(f"birdie at {self.url} timed out (no answer within {max(1, round(timeout))} s); "
+                               "the machine may be busy", timed_out=True) from None
             raise BusError(f"can't reach birdie at {self.url}; is `birdie serve` running?") from None
         return json.loads(raw) if raw else {}
 

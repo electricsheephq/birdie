@@ -1,6 +1,7 @@
 """Tests the Hermes plugin against a real bus and a stand-in for Hermes's plugin
 context. `go test ./cmd/birdie` runs this; no Hermes or model is needed."""
 import copy
+import http.client
 import importlib.util
 import json
 import os
@@ -2363,19 +2364,33 @@ class ReconnectTest(PluginCase):
         self.assertEqual(network.bus.token, "new")
 
     def test_an_error_whose_text_never_arrives_is_still_a_bus_error(self):
-        body = mock.Mock(read=mock.Mock(side_effect=TimeoutError("timed out")))
-        error = urllib.error.HTTPError(URL, 401, "Unauthorized", {}, body)
-        with mock.patch.object(urllib.request, "urlopen", side_effect=error), \
-                self.assertRaises(plugin.BusError) as raised:
-            plugin.Bus(URL).call("GET", "/v1/me")
-        self.assertEqual(raised.exception.status, 401)
+        for broken in (TimeoutError("timed out"), http.client.IncompleteRead(b"{")):
+            body = mock.Mock(read=mock.Mock(side_effect=broken))
+            error = urllib.error.HTTPError(URL, 401, "Unauthorized", {}, body)
+            with self.subTest(broken=broken), mock.patch.object(urllib.request, "urlopen", side_effect=error), \
+                    self.assertRaises(plugin.BusError) as raised:
+                plugin.Bus(URL).call("GET", "/v1/me")
+            self.assertEqual(raised.exception.status, 401)
+
+    def test_a_late_conversation_is_not_masked_by_a_working_one(self):
+        _, network, saved = self.save_telegram()
+        other = plugin.Conversation("other", "other", self.dir.name, True)
+        network.conversations[other.id] = other
+        late = plugin.BusError("no answer", timed_out=True)
+        # Two reports a beat: one works and one is late, twice, and then both work.
+        with self.assertLogs(plugin.log, level="INFO") as logs, \
+                mock.patch.object(network, "report", side_effect=[True, late, late, True, True, True]), \
+                mock.patch.object(network.closed, "wait", side_effect=[False, False, False, True]):
+            network.beat_loop()
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING", "INFO"])
 
     def test_a_slow_bus_and_a_stopped_one_have_different_errors(self):
         for error, timed_out, text in (
-                (TimeoutError("timed out"), True, "didn't answer within 3 s"),
-                (urllib.error.URLError(TimeoutError("timed out")), True, "didn't answer within 3 s"),
+                (TimeoutError("timed out"), True, "timed out (no answer within 3 s)"),
+                (urllib.error.URLError(TimeoutError("timed out")), True, "timed out (no answer within 3 s)"),
                 (urllib.error.URLError(ConnectionRefusedError(61, "refused")), False, "can't reach birdie"),
-                (ConnectionResetError(54, "reset"), False, "can't reach birdie")):
+                (ConnectionResetError(54, "reset"), False, "can't reach birdie"),
+                (http.client.IncompleteRead(b"{"), False, "can't reach birdie")):
             with self.subTest(error=error), mock.patch.object(urllib.request, "urlopen", side_effect=error):
                 with self.assertRaises(plugin.BusError) as raised:
                     plugin.Bus(URL).call("GET", "/v1/me", timeout=3)
