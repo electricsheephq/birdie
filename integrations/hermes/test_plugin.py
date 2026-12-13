@@ -171,9 +171,12 @@ class PluginCase(unittest.TestCase):
         self.dir.cleanup()
 
     def drain(self):
-        bus = plugin.Bus(URL)
-        for message in bus.inbox(""):
-            bus.ack(message["id"])
+        """Settles all of hermes's mail. The tests share one bus, and a message a test left claimed
+        would come back during a later one when its lease ran out."""
+        with sqlite3.connect(DB, timeout=10) as db:
+            db.execute("""UPDATE messages SET status = 'delivered', lease_until = 0,
+                    delivered_at = COALESCE(delivered_at, ?)
+                WHERE recipient = 'hermes' AND status IN ('queued', 'claimed')""", (int(time.time() * 1000),))
 
     def write_config(self, wake, **settings):
         plugin.CONFIG.write_text(json.dumps({"agent": "hermes", "url": URL, "wake": wake, **settings}))
@@ -196,6 +199,28 @@ class PluginCase(unittest.TestCase):
             if agent["name"] == "hermes":
                 return agent.get("sessions") or []
         return []
+
+
+class DrainTest(PluginCase):
+    def test_drain_settles_waiting_mail_and_open_claims(self):
+        claimed = peer("POST", "/v1/messages", {"to": "hermes", "content": "claimed", "priority": "p1"})["id"]
+        bus = plugin.Bus(URL)
+        bus.call("PUT", "/v1/sessions/drain", {"tier": "pull"})
+        self.assertEqual([m["id"] for m in bus.inbox("drain")], [claimed])
+        queued = peer("POST", "/v1/messages", {"to": "hermes", "content": "queued", "priority": "p1"})["id"]
+
+        def rows():
+            with sqlite3.connect(DB, timeout=10) as db:
+                return dict((r[0], r[1:]) for r in db.execute(
+                    "SELECT id, status, lease_until, delivered_at FROM messages WHERE id IN (?, ?)", (claimed, queued)))
+
+        before = rows()
+        self.assertEqual((before[claimed][0], before[queued][0]), ("claimed", "queued"))
+        self.assertGreater(before[claimed][1], time.time() * 1000, "the claim has to be one that is still open")
+        self.drain()
+        for state, lease, delivered_at in rows().values():
+            self.assertEqual((state, lease), ("delivered", 0))
+            self.assertTrue(delivered_at)
 
 
 class ToolDescriptionTest(unittest.TestCase):
