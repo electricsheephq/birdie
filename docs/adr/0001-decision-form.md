@@ -1,6 +1,6 @@
 # 1. A form for decisions sent to owners
 
-Date: 2026-12-15. Status: accepted. Ref: birdie:msg_c9aaf249f9cd54cc8d17e41e
+Date: 2026-12-15. Status: accepted. Ref: birdie:msg_c9aaf249f9cd54cc8d17e41e (the design), birdie:msg_6939e145f7913815ef912055 (the merge of the check)
 
 Decisions that agents sent to an owner rarely said how to reply or how to undo the change. Of the 125 sent to Eva from 1 to 15 Dec, 7% said how to reply and 14% how to undo, and none had all the fields of the decision block. So birdie now checks a `kind=decision` message addressed to an owner (the `owners` setting, default `eva`) for that block when it is sent. It doesn't check messages from an owner, any other kind, delivery or priority.
 
