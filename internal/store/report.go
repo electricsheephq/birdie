@@ -175,15 +175,19 @@ SELECT * FROM stats ORDER BY recipient,
   CASE WHEN section = 'size' THEN CASE name WHEN 'under 200 B' THEN 0 WHEN 'under 1 KB' THEN 1 WHEN 'under 4 KB' THEN 2 ELSE 3 END
        ELSE -n END, name, detail`
 
+func openReportDB(path string) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uri := (&url.URL{Path: filepath.ToSlash(abs)}).EscapedPath()
+	return sql.Open("sqlite", "file:"+uri+"?mode=ro&_pragma=busy_timeout(5000)")
+}
+
 // ReadInboxReport summarizes the interval without running store migrations.
 func ReadInboxReport(ctx context.Context, path, recipient string, since, until, now time.Time) (InboxReport, error) {
 	report := InboxReport{since.UTC(), until.UTC(), []RecipientReport{}}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return report, err
-	}
-	uri := (&url.URL{Path: filepath.ToSlash(abs)}).EscapedPath()
-	db, err := sql.Open("sqlite", "file:"+uri+"?mode=ro&_pragma=busy_timeout(5000)")
+	db, err := openReportDB(path)
 	if err != nil {
 		return report, err
 	}
