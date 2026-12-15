@@ -259,3 +259,27 @@ func setFormState(t *testing.T, st interface {
 		t.Fatal(err)
 	}
 }
+
+func TestUndoOnTheDoorLineCountsWhateverSeparatesIt(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	for _, sep := range []string{" · ", "; ", " | ", " - ", ", "} {
+		content := strings.Replace(goodDecision, " · UNDO:", sep+"UNDO:", 1)
+		m, err := b.Send(t.Context(), "alice", bus.SendInput{To: "eva", Kind: "decision", Content: content, KindAware: true})
+		if err != nil || m.Meta["form"] != "ok" {
+			t.Errorf("separator %q: form %q, missing %q, %v", sep, m.Meta["form"], m.Meta["form_missing"], err)
+		}
+	}
+}
+
+func TestAWordStartingWithCostDoesNotEndTheBlock(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	content := strings.Replace(goodDecision, "CONFIDENCE:", "Costly to delay, so asking now.\nCONFIDENCE:", 1)
+	m, err := b.Send(t.Context(), "alice", bus.SendInput{To: "eva", Kind: "decision", Content: content, KindAware: true})
+	if err != nil || m.Meta["form"] != "ok" {
+		t.Errorf("form %q, missing %q, %v", m.Meta["form"], m.Meta["form_missing"], err)
+	}
+}

@@ -61,6 +61,7 @@ var (
 	replyCue        = regexp.MustCompile(`(?i)\breply:\s*\S`)
 	doorType        = regexp.MustCompile(`(?i)^(one-way|two-way)\b`)
 	confidenceLevel = regexp.MustCompile(`(?i)^(high|medium|low)\b`)
+	undoOnDoor      = regexp.MustCompile(`(?i)\bUNDO\s*:\s*(\S.*)`)
 )
 
 func parseDecisionFormConfig(raw string) (DecisionFormConfig, error) {
@@ -191,7 +192,7 @@ func readDecisionBlock(content string) decisionBlock {
 			inBlock = false
 			block.sections = append(block.sections, field)
 		}
-		if strings.HasPrefix(field, "COST") || strings.HasPrefix(plain, "---") {
+		if (hasColon && strings.HasPrefix(field, "COST")) || strings.HasPrefix(plain, "---") {
 			inBlock = false
 		}
 		if inBlock {
@@ -205,14 +206,9 @@ func readDecisionBlock(content string) decisionBlock {
 		}
 	}
 	block.chars = utf8.RuneCountInString(strings.TrimSpace(chars.String()))
-	if _, tail, ok := strings.Cut(block.fields["DOOR"], "·"); ok && block.fields["UNDO"] == "" {
-		for segment := range strings.SplitSeq(tail, "·") {
-			label, value, found := strings.Cut(strings.TrimSpace(segment), ":")
-			if found && strings.EqualFold(label, "UNDO") && strings.TrimSpace(value) != "" {
-				block.fields["UNDO"] = strings.TrimSpace(value)
-				break
-			}
-		}
+	// Senders separate UNDO from the door with "·", ";", "|" and others, so any separator counts.
+	if match := undoOnDoor.FindStringSubmatch(block.fields["DOOR"]); match != nil && block.fields["UNDO"] == "" {
+		block.fields["UNDO"] = strings.TrimSpace(match[1])
 	}
 	return block
 }
