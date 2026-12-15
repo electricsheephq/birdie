@@ -14,6 +14,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -345,6 +346,53 @@ def no_reply_needed(message):
     return f"This is marked {meta['kind']}, so it needs no reply unless it asks you for something or you object."
 
 
+FORM_META = ("form", "form_lint", "form_missing")
+
+FORM_LINT_LABELS = {
+    "target_pin": "TARGET not pinned",
+    "bundled": "more than one DECISION",
+    "not_urgent": "p1 marked not urgent",
+    "wrong_kind": "set kind=decision",
+}
+
+
+def decision_form_badge(meta):
+    """Render the daemon's decision form codes as in internal/bus/decisionform.go."""
+    meta = meta or {}
+    status = meta.get("form")
+    if status not in ("lint", "incomplete"):
+        return ""
+    labels = []
+    if status == "incomplete":
+        missing = meta.get("form_missing", "").split(",")
+        fields = dict.fromkeys(field for field in missing
+                               if re.fullmatch(r"[A-Z][A-Z0-9_-]*( [A-Z][A-Z0-9_-]*)*", field))
+        if fields:
+            labels.append("missing or invalid " + ", ".join(fields))
+        if "one_way_proceed_at" in missing:
+            labels.append("omit proceed_at for a one-way door")
+        if "one_way_wait" in missing:
+            labels.append("start WAIT with holding")
+
+    sections = []
+    for code in meta.get("form_lint", "").split(","):
+        key, _, value = code.partition("=")
+        if key == "block_chars":
+            # Go's Atoi accepts ASCII decimal with an optional sign and rejects overflow.
+            if digits := re.fullmatch(r"\+?0*([0-9]{1,19})", value):
+                count = int(digits[1])
+                if 0 < count <= sys.maxsize:
+                    labels.append(f"block {count:,} chars")
+        elif key == "section":
+            if value in ("PROBLEM", "OPTIONS", "RISK", "SCOPE"):
+                sections.append(value)
+        elif key in FORM_LINT_LABELS:
+            labels.append(FORM_LINT_LABELS[key])
+    if sections:
+        labels.append("one-way memo missing " + ", ".join(sections))
+    return "form: " + " · ".join(labels) if labels else ""
+
+
 def frame(message, pushed=False, *, own=False):
     """Marks a message as coming from another agent, with how to answer it. The tag
     can't be closed from inside the content, so content can't pose as text around it.
@@ -353,7 +401,10 @@ def frame(message, pushed=False, *, own=False):
 
     sender, ident = message.get("from", ""), message.get("id", "")
     meta = message.get("meta") or {}
-    parts = [frame_header(message), clean_frame_text(message.get("content", ""))]
+    parts = [frame_header(message)]
+    if badge := decision_form_badge(meta):
+        parts.append(badge)
+    parts.append(clean_frame_text(message.get("content", "")))
     if meta.get("context"):
         parts += ["", "Context:", clean_frame_text(meta["context"])]
     if meta.get("wanted"):
@@ -436,7 +487,7 @@ def asks_questions(message):
     return (message.get("content") or "").strip().lower().startswith(CLARIFY)
 
 
-def push_frame(message):
+def push_frame(message, *, show_pointer_badge=True):
     """Render the same push from a claimed message or the thread's full copy."""
     full_size = message.get("content_bytes")
     if not full_size:
@@ -445,7 +496,11 @@ def push_frame(message):
             text = frame(message, pushed=True)
             if len(text.encode()) <= MAX_PUSH_BYTES:
                 return text
-    return "\n".join([pointer(message, full_size), *triage_lines(message), POINTER_HOLDS + pushed_tail(message)])
+    parts = [pointer(message, full_size), *triage_lines(message), POINTER_HOLDS + pushed_tail(message)]
+    # Saved pointer fingerprints start at the opening tag.
+    if show_pointer_badge and (badge := decision_form_badge(message.get("meta"))):
+        parts.insert(0, badge)
+    return "\n".join(parts)
 
 
 def pointer(message, full_size):
@@ -469,7 +524,12 @@ def shown_in(message, text):
     isn't put in again."""
     closing = f"</{TAG}>"
     full_size = message.get("content_bytes") or len(message.get("content", "").encode())
-    return frame(message).split(closing, 1)[0] + closing in text or pointer(message, full_size) in text
+    if pointer(message, full_size) in text:
+        return True
+    # A push from before the decision-form badge has no badge line in its frame.
+    meta = message.get("meta") or {}
+    plain = {**message, "meta": {k: v for k, v in meta.items() if k not in FORM_META}}
+    return any(frame(m).split(closing, 1)[0] + closing in text for m in (message, plain))
 
 
 def now():
@@ -536,7 +596,7 @@ def restored_fingerprints(conversation, ident, message):
     push. An upgrade can move a message across the pointer threshold."""
     if "_frame" in message:
         return (message["_frame"],)
-    current = frame_fingerprint(push_frame(message))
+    current = frame_fingerprint(push_frame(message, show_pointer_badge=False))
     saved = conversation.restored_frames.get(ident)
     return (current,) if saved in (None, current) else (saved, current)
 
@@ -833,7 +893,8 @@ class Network:
                 if ident in conversation.pending:
                     _, deadline = conversation.pending[ident]
                     pending[ident] = (time.time() + (deadline - time.monotonic()),
-                                      frame_fingerprint(push_frame(message)), message.get("lease_until", 0))
+                                      frame_fingerprint(push_frame(message, show_pointer_badge=False)),
+                                      message.get("lease_until", 0))
             if pending != record.get("pending", {}):
                 self.update_record(conversation, pending=pending)
 
@@ -1838,7 +1899,8 @@ TOOLS = (
                          "has no deadline. "
                          + PROCEED_AT_CONSENT.replace("An ack_message", "A birdie_ack_message")),
       "kind": {**text("Choose what this message is; recorded for the inbox report and shown to the recipient.\n"
-                      "decision: you need the recipient to decide something.\n"
+                      "decision: you need the recipient to decide. "
+                      "To an owner, it must start with the decision block (skill decision-memo), or birdie returns it unsent.\n"
                       "question: you need an answer before you can go on.\n"
                       "incident: something is broken or at risk now.\n"
                       "result: the answer or outcome the recipient asked you for.\n"

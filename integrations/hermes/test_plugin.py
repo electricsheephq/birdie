@@ -224,6 +224,82 @@ class DrainTest(PluginCase):
             self.assertTrue(delivered_at)
 
 
+class DecisionFormTest(unittest.TestCase):
+    def test_decision_form_badges_match_the_go_labels(self):
+        for key, code, label in (
+                ("form_missing", "TARGET,OWNER TEAM,UNDO,TARGET",
+                 "missing or invalid TARGET, OWNER TEAM, UNDO"),
+                ("form_missing", "one_way_proceed_at", "omit proceed_at for a one-way door"),
+                ("form_missing", "one_way_wait", "start WAIT with holding"),
+                ("form_lint", "block_chars=1234567", "block 1,234,567 chars"),
+                ("form_lint", f"block_chars={sys.maxsize}", f"block {sys.maxsize:,} chars"),
+                ("form_lint", "section=PROBLEM,section=OPTIONS,section=RISK,section=SCOPE",
+                 "one-way memo missing PROBLEM, OPTIONS, RISK, SCOPE"),
+                ("form_lint", "target_pin", "TARGET not pinned"),
+                ("form_lint", "bundled", "more than one DECISION"),
+                ("form_lint", "not_urgent", "p1 marked not urgent"),
+                ("form_lint", "wrong_kind", "set kind=decision")):
+            with self.subTest(code=code):
+                status = "incomplete" if key == "form_missing" else "lint"
+                self.assertEqual(plugin.decision_form_badge({"form": status, key: code}), "form: " + label)
+
+    def test_decision_form_badge_groups_labels_in_go_order(self):
+        meta = {"form": "incomplete", "form_missing": "one_way_wait,unknown,TARGET,one_way_proceed_at",
+                "form_lint": "unknown,section=RISK,target_pin,section=OTHER,section=PROBLEM,block_chars=+001000"}
+        self.assertEqual(plugin.decision_form_badge(meta),
+                         "form: missing or invalid TARGET · omit proceed_at for a one-way door · "
+                         "start WAIT with holding · TARGET not pinned · block 1,000 chars · "
+                         "one-way memo missing RISK, PROBLEM")
+
+    def test_a_decision_form_without_labels_has_no_badge(self):
+        for meta in (
+                {"form_lint": "target_pin"},
+                {"form": "ok", "form_lint": "target_pin"},
+                {"form": "unknown", "form_lint": "target_pin"},
+                {"form": "lint", "form_missing": "TARGET"},
+                {"form": "incomplete", "form_missing": "unknown,NOT  A FIELD,WAIT\n"},
+                {"form": "lint", "form_lint": "unknown,section=OTHER,block_chars=,block_chars=abc,"
+                                              "block_chars=0,block_chars=-1,block_chars= 123,block_chars=1_234,"
+                                              f"block_chars=１２３,block_chars={sys.maxsize + 1}"}):
+            with self.subTest(meta=meta):
+                self.assertEqual(plugin.decision_form_badge(meta), "")
+                self.assertEqual(plugin.frame({"content": "decision", "meta": meta}),
+                                 plugin.frame({"content": "decision"}))
+
+    def test_the_decision_form_badge_goes_inside_an_inline_frame(self):
+        message = {"from": "peer", "id": "m1", "thread_id": "t1", "content": "DECISION: ship?",
+                   "meta": {"kind": "decision", "form": "lint", "form_lint": "target_pin"}}
+        frame = plugin.frame(message)
+        self.assertEqual(frame.splitlines()[:4], [
+            '<birdie-message from="peer" message_id="m1" thread_id="t1" kind="decision">',
+            "form: TARGET not pinned", "DECISION: ship?", "</birdie-message>"])
+
+    def test_a_long_decision_push_keeps_its_pointer_text_and_is_recognised_across_versions(self):
+        message = {"from": "peer", "id": "m1", "thread_id": "t1", "content_bytes": 1000000,
+                   "meta": {"kind": "decision", "form": "incomplete", "form_missing": "WAIT"}}
+        old_pointer = ('<birdie-message from="peer" message_id="m1" thread_id="t1" kind="decision">\n'
+                       'This message is too long to show here (1000000 bytes). Read it with birdie_get_thread, '
+                       'and answer with birdie_send_message, in_reply_to "m1".\n</birdie-message>')
+        old_message = {**message, "meta": {"kind": "decision"}}
+        old_push = plugin.push_text([old_message])
+        new_push = plugin.push_text([message])
+        self.assertTrue(old_push.startswith(old_pointer + "\n"))
+        self.assertEqual(new_push.encode(), b"form: missing or invalid WAIT\n" + old_push.encode())
+        self.assertTrue(plugin.shown_in(message, old_push))
+        self.assertTrue(plugin.shown_in(message, new_push))
+        self.assertTrue(plugin.shown_in(old_message, new_push))
+
+    def test_an_inline_decision_pushed_before_the_badge_existed_is_still_recognised(self):
+        message = {"from": "peer", "id": "m1", "thread_id": "t1", "content": "DECISION: ship?",
+                   "meta": {"kind": "decision", "form": "incomplete", "form_missing": "WAIT"}}
+        # Without form codes the frame is the one an older plugin pushed.
+        old_push = plugin.push_text([{**message, "meta": {"kind": "decision"}}])
+        self.assertNotIn("form:", old_push)
+        self.assertTrue(plugin.shown_in(message, old_push))
+        self.assertTrue(plugin.shown_in(message, plugin.push_text([message])))
+        self.assertFalse(plugin.shown_in({**message, "content": "DECISION: other?"}, old_push))
+
+
 class ToolDescriptionTest(unittest.TestCase):
     def test_the_manifest_lists_every_tool_the_plugin_registers(self):
         manifest = Path(__file__).with_name("plugin.yaml").read_text(encoding="utf-8")
@@ -815,6 +891,23 @@ class PluginTest(PluginCase):
                 self.assertIs(body["kind_aware"], True)
                 self.assertEqual(body.get("meta", {}).get("via"), via)
                 self.assertEqual("from_session" in body, via is None)
+
+    def test_the_send_tool_schema_gives_the_same_decision_form_cue_as_go(self):
+        ctx, _ = self.load()
+        description = ctx.schemas["birdie_send_message"]["parameters"]["properties"]["kind"]["description"]
+        decision, = (line for line in description.splitlines() if line.startswith("decision:"))
+        self.assertEqual(decision, "decision: you need the recipient to decide. "
+                         "To an owner, it must start with the decision block (skill decision-memo), "
+                         "or birdie returns it unsent.")
+
+    def test_the_send_tool_passes_the_daemons_decision_form_note_through_unchanged(self):
+        ctx, network = self.load()
+        note = ("Sent, but in enforce mode this would be refused:\nMissing: WAIT.\n"
+                "form: TARGET not pinned · p1 marked not urgent")
+        sent = {"id": "m1", "thread_id": "t1", "status": "queued", "note": note}
+        with mock.patch.object(network.bus, "call", return_value=sent):
+            result = self.call(ctx, "birdie_send_message", {"to": "peer", "kind": "decision", "content": "ship?"})
+        self.assertEqual(json.loads(result)["note"], note)
 
     def test_a_kind_frame_keeps_its_fingerprint_and_can_be_confirmed_after_reload(self):
         self.write_config(True)
@@ -2487,6 +2580,24 @@ class ReconnectTest(PluginCase):
         self.assertEqual(ctx.state.data[plugin.RESTART_STATE][saved.id]["session_id"], "s2")
         self.assertFalse(ctx.state.data[plugin.RESTART_STATE][saved.id].get("pending"))
         self.assertEqual(restored.pending, {})
+        self.assertEqual(status(message["id"]), "delivered")
+
+    def test_a_decision_pointer_keeps_its_saved_fingerprint_after_restart(self):
+        ctx, old, saved = self.save_telegram()
+        message = self.claim(saved)
+        message["content_bytes"] = 1000000
+        message["meta"] = {"kind": "decision", "form": "lint", "form_lint": "target_pin"}
+        old.deliver(saved, message)
+        _, text = ctx.injected[0]
+        self.assertTrue(text.startswith("form: TARGET not pinned\n<birdie-message"))
+        finger = ctx.state.data[plugin.RESTART_STATE][saved.id]["pending"][message["id"]][1]
+        legacy_pointer = plugin.pointer({**message, "meta": {"kind": "decision"}}, message["content_bytes"])
+        self.assertEqual(finger, plugin.frame_fingerprint(legacy_pointer))
+        ctx, network = self.restart(ctx, old)
+        self.restore_without_polling(ctx, network)
+        with mock.patch.object(network, "start_threads"):
+            self.turn(ctx, session="s2", platform="telegram", user_message=text)
+        self.assertEqual(network.sessions["s2"], saved.id)
         self.assertEqual(status(message["id"]), "delivered")
 
     def test_a_restored_push_claimed_again_before_its_turn_still_maps_the_new_id(self):

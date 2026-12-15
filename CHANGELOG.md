@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The Hermes plugin shows decision-form badges on messages and long-message pointers, and its send tool explains the decision block required for owner decisions.
 - `birdie why` searches saved decision memos, owner replies, and local ADRs.
 - Birdie checks decision memos sent to configured owners. It starts in warn mode, shows form badges in MCP, and adds `birdie decisions` commands to configure the rules and report pass rates.
 - On macOS, the background service runs at normal priority, so agents wait for birdie far less often when the CPU is busy. A slow disk still delays it. To change an existing service, run `birdie service install` again from your usual terminal, with the same `--db` if you set one. It restarts birdie.

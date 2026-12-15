@@ -72,6 +72,7 @@ SECURITY.md describes what birdie trusts and what it stores.
 
 ## Pull requests
 
+- Decisions for the owner use the decision-memo format (door test, six-line block, full memo for one-way doors); see the decision-memo skill.
 - One change per pull request, opened as a draft. The body says what changed
   and why, and how it was tested.
 - The installed Hermes plugin and daemon are updated by whoever runs the
