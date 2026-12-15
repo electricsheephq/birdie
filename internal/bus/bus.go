@@ -65,6 +65,10 @@ const (
 	Valve       = 40 * time.Minute
 	CacheIdle   = 50 * time.Minute
 	HoldCeiling = 12 * time.Hour
+	// IdleRelease is the longest a held message waits for an idle turn host: past it,
+	// the message starts the host's next turn even though that turn is a cold wake.
+	// An active host keeps its digest.
+	IdleRelease = time.Hour
 	Coalesce    = 3 * time.Second
 	CoalesceMax = 10 * time.Second
 )
@@ -780,7 +784,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 		m.Meta["proceed_at"] = proceed.UTC().Format(time.RFC3339)
 	}
-	formNote, err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName), in.KindAware)
+	formNote, questionLift, err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName), in.KindAware)
 	if err != nil {
 		return Message{}, err
 	}
@@ -802,6 +806,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		} else if due.IsZero() && m.Cost == "held" && proceed.Sub(now) < time.Hour {
 			m.Note += "; it may arrive after your deadline: move it or send p1"
 		}
+	}
+	if questionLift && !m.Defaulted {
+		m.Note = "raised from p3 to p1 because kind=question; " + m.Note
 	}
 	if m.Defaulted {
 		setting := unranked + " by the recipient's setting for unranked mail"
@@ -844,7 +851,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift, kindAware bool) (string, error) {
+func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift, kindAware bool) (string, bool, error) {
 	if parent.ID != "" {
 		b.replyMu.Lock()
 		defer b.replyMu.Unlock()
@@ -860,7 +867,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			if !liftReply {
 				current, err := b.store.GetMessage(ctx, parent.ID)
 				if err != nil {
-					return "", err
+					return "", false, err
 				}
 				liftReply = current.Status != StatusReplied
 			}
@@ -869,12 +876,18 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			m.Priority = "p1"
 		}
 	}
+	// A question the sender declared has someone waiting on the answer, so it never waits in a digest.
+	// A kind read from the first line is a guess and keeps the sender's priority.
+	questionLift := m.Priority == "p3" && m.Meta["kind"] == "question" && m.Meta["kind_source"] != "prefix"
+	if questionLift {
+		m.Priority = "p1"
+	}
 	formNote, err := b.recordDecisionForm(ctx, m, kindAware)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := b.store.InsertMessage(ctx, *m); err != nil {
-		return "", err
+		return "", false, err
 	}
 	select {
 	case b.decisionKick <- struct{}{}:
@@ -888,7 +901,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			b.emitMessage(StatusReplied, parent, "", "")
 		}
 	}
-	return formNote, nil
+	return formNote, questionLift, nil
 }
 
 // Receive claims queued messages for agent, long-polling up to wait when the
@@ -1318,7 +1331,8 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 					}
 					return fmt.Sprintf("held until digest, about %s", at), "held", due
 				}
-				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise with its next turn (at most 12 hours)", position.digest.Minutes()), "held", due
+				due = anchor.Add(IdleRelease)
+				return fmt.Sprintf("held: goes in its next digest (one every %.4g minutes) while it is active, otherwise within an hour", position.digest.Minutes()), "held", due
 			}
 		} else if at != "" {
 			switch {
