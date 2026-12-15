@@ -5,10 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,13 +187,19 @@ func TestDecisionLogMatchesDirectRepliesBeforeTheLatestThreadAsk(t *testing.T) {
 				tc.id, reply, verdict, parsed, approved, notApproved, tag, err)
 		}
 	}
-	later := sendDecisionLogMail(t, b, "eva", bus.SendInput{InReplyTo: first.ID, Content: "later reply"})
-	waitForDecisionLog(t, raw, "SELECT EXISTS(SELECT 1 FROM decisions WHERE message_id=? AND reply_id=?)", middle.ID, later.ID)
+	// A second reply to an answered ask is about that ask, so it answers no other.
+	sendDecisionLogMail(t, b, "eva", bus.SendInput{InReplyTo: first.ID, Content: "later reply"})
+	decisionLogBarrier(t, b, raw)
+	waitForDecisionLog(t, raw, "SELECT EXISTS(SELECT 1 FROM decisions WHERE message_id=? AND answered_at IS NULL)", middle.ID)
 	waitForDecisionLog(t, raw, "SELECT EXISTS(SELECT 1 FROM decisions WHERE message_id=? AND reply_id=? AND answered_at=?)",
 		first.ID, direct.ID, direct.CreatedAt.UnixMilli())
 	matches, err := store.SearchDecisions(t.Context(), path, []string{"prismwatch"}, 5)
 	if err != nil || len(matches) != 1 || matches[0].MessageID != first.ID {
 		t.Fatalf("answer was not indexed: %+v, %v", matches, err)
+	}
+	matches, err = store.SearchDecisions(t.Context(), path, []string{"why", "did", "we", "pick", "prismwatch"}, 5)
+	if err != nil || len(matches) != 1 || matches[0].MessageID != first.ID {
+		t.Fatalf("a question in words found %+v, %v", matches, err)
 	}
 }
 
@@ -301,5 +309,63 @@ func TestDecisionLogFailureDoesNotDelayOrFailTheSend(t *testing.T) {
 	stop()
 	if !strings.Contains(logs.String(), "test log write failed") {
 		t.Fatalf("missing log failure: %s", logs.String())
+	}
+}
+
+func TestADirectReplyReplacesAThreadMessageTakenAsTheAnswer(t *testing.T) {
+	b, st, raw, _ := decisionLogBus(t)
+	stop := runDecisionLog(t, b)
+	thread := sendDecisionLogMail(t, b, "alice", bus.SendInput{To: "eva", Content: "start"}).ThreadID
+	for _, to := range []string{"bob", "charlie"} {
+		sendDecisionLogMail(t, b, "eva", bus.SendInput{To: to, ThreadID: thread, Content: "join"})
+	}
+	older := sendDecisionLogMail(t, b, "charlie", bus.SendInput{To: "eva", ThreadID: thread, Kind: "decision", Content: goodDecision})
+	ask := sendDecisionLogMail(t, b, "alice", bus.SendInput{To: "eva", ThreadID: thread, Kind: "decision", Content: goodDecision})
+	aside := sendDecisionLogMail(t, b, "eva", bus.SendInput{To: "bob", ThreadID: thread, Content: "bob, can you check alice's numbers first?"})
+	waitForDecisionLog(t, raw, "SELECT EXISTS(SELECT 1 FROM decisions WHERE message_id=? AND reply_id=?)", ask.ID, aside.ID)
+	direct := sendDecisionLogMail(t, b, "eva", bus.SendInput{InReplyTo: ask.ID, Content: "DECISION: yes @ repo #1"})
+	answered := "SELECT EXISTS(SELECT 1 FROM decisions WHERE message_id=? AND reply_id=? AND verdict='yes' AND verdict_parsed)"
+	waitForDecisionLog(t, raw, answered, ask.ID, direct.ID)
+	sendDecisionLogMail(t, b, "eva", bus.SendInput{InReplyTo: ask.ID, Content: "DECISION: no @ repo #1"})
+	decisionLogBarrier(t, b, raw)
+	stop()
+	// The daemon reads all of history again when it starts: the result must not change.
+	restarted := bus.New(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stop = runDecisionLog(t, restarted)
+	decisionLogBarrier(t, restarted, raw)
+	stop()
+	waitForDecisionLog(t, raw, answered, ask.ID, direct.ID)
+	waitForDecisionLog(t, raw, "SELECT EXISTS(SELECT 1 FROM decisions WHERE message_id=? AND answered_at IS NULL)", older.ID)
+}
+
+func TestReceivingWhileTheLogBackfillsNeverFails(t *testing.T) {
+	b, st, raw, _ := decisionLogBus(t)
+	at := time.Now().Add(-time.Hour)
+	const history = 1500
+	for i := range history {
+		m := bus.Message{ID: fmt.Sprintf("old%04d", i), ThreadID: fmt.Sprintf("old%d", i%40), From: "alice", To: "eva",
+			Content: goodDecision, CreatedAt: at, Status: bus.StatusDelivered, Meta: map[string]string{"kind": "decision"}}
+		if err := st.InsertMessage(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var failures atomic.Int64
+	var rounds int
+	runDecisionLog(t, b)
+	deadline := time.Now().Add(20 * time.Second)
+	for done := false; !done; rounds++ {
+		sendDecisionLogMail(t, b, "bob", bus.SendInput{To: "charlie", Content: "status"})
+		if _, err := b.Receive(t.Context(), "charlie", "", 0); err != nil {
+			failures.Add(1)
+		}
+		if err := raw.QueryRow("SELECT count(*) >= ? FROM decisions", history).Scan(&done); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("backfill did not finish")
+		}
+	}
+	if n := failures.Load(); n != 0 {
+		t.Fatalf("%d of %d receives failed while the log was written", n, rounds)
 	}
 }

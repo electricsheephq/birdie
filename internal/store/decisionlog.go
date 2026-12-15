@@ -10,7 +10,7 @@ import (
 )
 
 func (s *SQLite) DecisionMessages(ctx context.Context, after int64, limit int) ([]bus.DecisionMessage, error) {
-	rows, err := s.decisionDB.QueryContext(ctx, `SELECT `+msgCols+`, m.seq FROM messages m WHERE m.seq > ? ORDER BY m.seq LIMIT ?`, after, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+msgCols+`, m.seq FROM messages m WHERE m.seq > ? ORDER BY m.seq LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func (s decisionSeqScanner) Scan(dest ...any) error {
 }
 
 func (s *SQLite) InsertDecision(ctx context.Context, d bus.DecisionAsk) error {
-	tx, err := s.decisionDB.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -63,21 +63,35 @@ func (s *SQLite) InsertDecision(ctx context.Context, d bus.DecisionAsk) error {
 }
 
 func (s *SQLite) AnswerDecision(ctx context.Context, d bus.DecisionReply) error {
-	// A reply already used during an earlier run must never answer a second ask.
-	// Storage sequence breaks timestamp ties and keeps replay from matching future asks.
-	_, err := s.decisionDB.ExecContext(ctx, `
-		UPDATE decisions SET answered_at = :at, reply_id = :reply, verdict = :verdict,
-			verdict_parsed = :parsed, approved = :yes, not_approved = :no, log_tag = :tag, answer_text = :text
-		WHERE answered_at IS NULL AND message_id = COALESCE(
-			(SELECT message_id FROM decisions WHERE message_id = :parent AND recipient = :owner
-				AND answered_at IS NULL AND message_seq < :seq),
-			(SELECT message_id FROM decisions WHERE thread_id = :thread AND recipient = :owner AND answered_at IS NULL
-				AND message_seq < :seq AND asked_at <= :at ORDER BY asked_at DESC, message_seq DESC LIMIT 1))
-		AND NOT EXISTS (SELECT 1 FROM decisions WHERE reply_id = :reply)`,
+	args := []any{
 		sql.Named("at", d.CreatedAt.UnixMilli()), sql.Named("reply", d.ID), sql.Named("verdict", d.Verdict),
 		sql.Named("parsed", d.VerdictParsed), sql.Named("yes", d.Approved), sql.Named("no", d.NotApproved),
 		sql.Named("tag", d.LogTag), sql.Named("text", d.Content), sql.Named("parent", d.InReplyTo),
-		sql.Named("owner", d.From), sql.Named("thread", d.ThreadID), sql.Named("seq", d.Seq))
+		sql.Named("owner", d.From), sql.Named("thread", d.ThreadID), sql.Named("seq", d.Seq),
+	}
+	// A reply to a logged ask is about that ask alone, so it never answers another one.
+	var direct bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM decisions
+		WHERE message_id = :parent AND recipient = :owner AND message_seq < :seq)`, args...).Scan(&direct); err != nil {
+		return err
+	}
+	// It replaces an answer taken from the thread, never a direct one. The replaced message
+	// stays used: the daemon reads all of history again at start, and the result must not change.
+	// Storage sequence breaks timestamp ties and keeps a replay from matching later asks.
+	match := `answered_at IS NULL AND message_id = (SELECT message_id FROM decisions
+		WHERE thread_id = :thread AND recipient = :owner AND answered_at IS NULL
+		AND message_seq < :seq AND asked_at <= :at ORDER BY asked_at DESC, message_seq DESC LIMIT 1)`
+	if direct {
+		match = `message_id = :parent AND (answered_at IS NULL OR NOT answer_direct)`
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE decisions SET answered_at = :at, reply_id = :reply, answer_direct = :direct,
+			displaced_reply = CASE WHEN answered_at IS NULL THEN displaced_reply ELSE reply_id END,
+			verdict = :verdict, verdict_parsed = :parsed, approved = :yes, not_approved = :no,
+			log_tag = :tag, answer_text = :text
+		WHERE `+match+`
+		AND NOT EXISTS (SELECT 1 FROM decisions WHERE reply_id = :reply OR displaced_reply = :reply)`,
+		append(args, sql.Named("direct", direct))...)
 	return err
 }
 
@@ -111,7 +125,8 @@ func SearchDecisions(ctx context.Context, path string, terms []string, limit int
 		FROM decisions_fts JOIN decisions d ON d.message_seq = decisions_fts.rowid
 		WHERE decisions_fts MATCH ?
 		ORDER BY bm25(decisions_fts), d.asked_at DESC, d.message_seq DESC LIMIT ?`,
-		strings.Join(quoted, " "), limit)
+		// Any term may match: bm25 ranks the rows that match the most terms first.
+		strings.Join(quoted, " OR "), limit)
 	if err != nil {
 		return nil, err
 	}

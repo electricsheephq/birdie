@@ -111,7 +111,8 @@ func TestWhyFindsMemoAndTargetTermsOnAReadOnlyDatabase(t *testing.T) {
 		}
 		want := store.DecisionMatch{Date: "2026-12-15", Verdict: "no answer", Target: "repo/#392 (pin)",
 			Sender: "al", Recipient: "eva", MessageID: "msg_0", Ask: "Try the pin? Reply: yes | no"}
-		if len(got.Decisions) != 1 || got.Decisions[0] != want || len(got.ADRs) != 0 {
+		// Any term may match, so other pins come back too; the full match ranks first.
+		if len(got.Decisions) == 0 || got.Decisions[0] != want || len(got.ADRs) != 0 {
 			t.Fatalf("why %q: %+v", query, got)
 		}
 	}

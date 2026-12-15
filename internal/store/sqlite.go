@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS decisions (
 	not_approved   TEXT NOT NULL DEFAULT '',
 	log_tag        TEXT NOT NULL DEFAULT '',
 	superseded_by  TEXT,
+	answer_direct  BOOLEAN NOT NULL DEFAULT 0,
+	displaced_reply TEXT,
 	request_text   TEXT NOT NULL,
 	answer_text    TEXT NOT NULL DEFAULT ''
 );
@@ -157,8 +159,7 @@ const (
 )
 
 type SQLite struct {
-	db         *sql.DB
-	decisionDB *sql.DB
+	db *sql.DB
 	// A canceled claim can lose its DB connection while checking its window.
 	settleMu sync.Mutex
 	settling map[settleKey]settleWindow
@@ -190,18 +191,7 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	decisionDB := db
-	if path != ":memory:" {
-		// Backfill must not occupy the connection used by sends. A busy
-		// decision writer backs off and retries in the worker.
-		decisionDB, err = sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(100)")
-		if err != nil {
-			db.Close()
-			return nil, err
-		}
-		decisionDB.SetMaxOpenConns(1)
-	}
-	return &SQLite{db: db, decisionDB: decisionDB}, nil
+	return &SQLite{db: db}, nil
 }
 
 func addColumns(db *sql.DB) error {
@@ -220,9 +210,6 @@ func addColumns(db *sql.DB) error {
 }
 
 func (s *SQLite) Close() error {
-	if s.decisionDB != nil && s.decisionDB != s.db {
-		return errors.Join(s.decisionDB.Close(), s.db.Close())
-	}
 	return s.db.Close()
 }
 
