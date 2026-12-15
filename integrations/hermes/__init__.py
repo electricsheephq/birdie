@@ -346,6 +346,8 @@ def no_reply_needed(message):
     return f"This is marked {meta['kind']}, so it needs no reply unless it asks you for something or you object."
 
 
+FORM_META = ("form", "form_lint", "form_missing")
+
 FORM_LINT_LABELS = {
     "target_pin": "TARGET not pinned",
     "bundled": "more than one DECISION",
@@ -522,7 +524,12 @@ def shown_in(message, text):
     isn't put in again."""
     closing = f"</{TAG}>"
     full_size = message.get("content_bytes") or len(message.get("content", "").encode())
-    return frame(message).split(closing, 1)[0] + closing in text or pointer(message, full_size) in text
+    if pointer(message, full_size) in text:
+        return True
+    # A push from before the decision-form badge has no badge line in its frame.
+    meta = message.get("meta") or {}
+    plain = {**message, "meta": {k: v for k, v in meta.items() if k not in FORM_META}}
+    return any(frame(m).split(closing, 1)[0] + closing in text for m in (message, plain))
 
 
 def now():
@@ -1892,7 +1899,7 @@ TOOLS = (
                          "has no deadline. "
                          + PROCEED_AT_CONSENT.replace("An ack_message", "A birdie_ack_message")),
       "kind": {**text("Choose what this message is; recorded for the inbox report and shown to the recipient.\n"
-                      "decision: you need the recipient to decide something. "
+                      "decision: you need the recipient to decide. "
                       "To an owner, it must start with the decision block (skill decision-memo), or birdie returns it unsent.\n"
                       "question: you need an answer before you can go on.\n"
                       "incident: something is broken or at risk now.\n"

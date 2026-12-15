@@ -289,6 +289,16 @@ class DecisionFormTest(unittest.TestCase):
         self.assertTrue(plugin.shown_in(message, new_push))
         self.assertTrue(plugin.shown_in(old_message, new_push))
 
+    def test_an_inline_decision_pushed_before_the_badge_existed_is_still_recognised(self):
+        message = {"from": "peer", "id": "m1", "thread_id": "t1", "content": "DECISION: ship?",
+                   "meta": {"kind": "decision", "form": "incomplete", "form_missing": "WAIT"}}
+        # Without form codes the frame is the one an older plugin pushed.
+        old_push = plugin.push_text([{**message, "meta": {"kind": "decision"}}])
+        self.assertNotIn("form:", old_push)
+        self.assertTrue(plugin.shown_in(message, old_push))
+        self.assertTrue(plugin.shown_in(message, plugin.push_text([message])))
+        self.assertFalse(plugin.shown_in({**message, "content": "DECISION: other?"}, old_push))
+
 
 class ToolDescriptionTest(unittest.TestCase):
     def test_the_manifest_lists_every_tool_the_plugin_registers(self):
@@ -886,7 +896,7 @@ class PluginTest(PluginCase):
         ctx, _ = self.load()
         description = ctx.schemas["birdie_send_message"]["parameters"]["properties"]["kind"]["description"]
         decision, = (line for line in description.splitlines() if line.startswith("decision:"))
-        self.assertEqual(decision, "decision: you need the recipient to decide something. "
+        self.assertEqual(decision, "decision: you need the recipient to decide. "
                          "To an owner, it must start with the decision block (skill decision-memo), "
                          "or birdie returns it unsent.")
 
