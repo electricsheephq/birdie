@@ -68,6 +68,59 @@ CREATE TABLE IF NOT EXISTS sessions (
 	last_seen INTEGER NOT NULL,
 	PRIMARY KEY (agent, id)
 );
+-- Keep the decision texts and IDs after their messages expire or are deleted.
+CREATE TABLE IF NOT EXISTS decisions (
+	message_id     TEXT NOT NULL PRIMARY KEY,
+	message_seq    INTEGER NOT NULL UNIQUE,
+	thread_id      TEXT NOT NULL,
+	sender         TEXT NOT NULL,
+	from_session   TEXT NOT NULL,
+	recipient      TEXT NOT NULL,
+	asked_at       INTEGER NOT NULL,
+	ask            TEXT NOT NULL,
+	reply_options  TEXT NOT NULL,
+	recommend      TEXT NOT NULL,
+	target         TEXT NOT NULL,
+	door           TEXT NOT NULL,
+	undo           TEXT NOT NULL,
+	wait           TEXT NOT NULL,
+	confidence     TEXT NOT NULL,
+	gaps           TEXT NOT NULL,
+	form           TEXT NOT NULL,
+	answered_at    INTEGER,
+	reply_id       TEXT UNIQUE,
+	verdict        TEXT NOT NULL DEFAULT '',
+	verdict_parsed BOOLEAN NOT NULL DEFAULT 0,
+	approved       TEXT NOT NULL DEFAULT '',
+	not_approved   TEXT NOT NULL DEFAULT '',
+	log_tag        TEXT NOT NULL DEFAULT '',
+	superseded_by  TEXT,
+	answer_direct  BOOLEAN NOT NULL DEFAULT 0,
+	displaced_reply TEXT,
+	request_text   TEXT NOT NULL,
+	answer_text    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS decisions_open_thread
+	ON decisions(thread_id, recipient, asked_at DESC, message_seq DESC) WHERE answered_at IS NULL;
+CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(
+	ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text,
+	content='decisions', content_rowid='message_seq'
+);
+CREATE TRIGGER IF NOT EXISTS decisions_fts_insert AFTER INSERT ON decisions BEGIN
+	INSERT INTO decisions_fts(rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES (new.message_seq, new.ask, new.recommend, new.target, new.undo, new.verdict, new.approved, new.not_approved, new.request_text, new.answer_text);
+END;
+CREATE TRIGGER IF NOT EXISTS decisions_fts_update
+AFTER UPDATE OF ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text ON decisions BEGIN
+	INSERT INTO decisions_fts(decisions_fts, rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES ('delete', old.message_seq, old.ask, old.recommend, old.target, old.undo, old.verdict, old.approved, old.not_approved, old.request_text, old.answer_text);
+	INSERT INTO decisions_fts(rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES (new.message_seq, new.ask, new.recommend, new.target, new.undo, new.verdict, new.approved, new.not_approved, new.request_text, new.answer_text);
+END;
+CREATE TRIGGER IF NOT EXISTS decisions_fts_delete AFTER DELETE ON decisions BEGIN
+	INSERT INTO decisions_fts(decisions_fts, rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES ('delete', old.message_seq, old.ask, old.recommend, old.target, old.undo, old.verdict, old.approved, old.not_approved, old.request_text, old.answer_text);
+END;
 `
 
 // columns added to existing databases, oldest first.
@@ -94,6 +147,9 @@ var addedColumns = []struct{ table, column, def string }{
 	{"messages", "acked_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"messages", "ack_note", "TEXT NOT NULL DEFAULT ''"},
 	{"messages", "deadline_shown", "INTEGER NOT NULL DEFAULT 0"},
+	// A direct reply replaces an answer taken from the thread; the replaced reply answers nothing again.
+	{"decisions", "answer_direct", "BOOLEAN NOT NULL DEFAULT 0"},
+	{"decisions", "displaced_reply", "TEXT"},
 }
 
 const (
@@ -156,7 +212,9 @@ func addColumns(db *sql.DB) error {
 	return nil
 }
 
-func (s *SQLite) Close() error { return s.db.Close() }
+func (s *SQLite) Close() error {
+	return s.db.Close()
+}
 
 type scanner interface{ Scan(...any) error }
 

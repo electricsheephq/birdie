@@ -458,6 +458,9 @@ func PushText(m bus.Message) string {
 		if triageInformation(m) {
 			pointer += "\n" + informationFooter
 		}
+		if badge := m.DecisionFormBadge(); badge != "" {
+			return badge + "\n" + pointer
+		}
 		return pointer
 	}
 	return text

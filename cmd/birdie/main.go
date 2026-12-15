@@ -38,6 +38,10 @@ Usage:
   birdie status [--db PATH] [--url URL]
   birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]
   birdie kinds [show|shadow|off] [--db PATH]
+  birdie decisions mode [off|warn|enforce] [--db PATH]
+  birdie decisions config [show|set KEY VALUE] [--db PATH]
+  birdie decisions report [--days N] [--db PATH]
+  birdie why "<query>" [--limit N] [--json] [--db PATH] [--adr-root GLOB]
   birdie ui [--no-open] [--db PATH] [--url URL]
   birdie doctor [--db PATH] [--url URL]
   birdie setup claude|codex|grok|hermes|--all [--as NAME] [--remove] [--dry-run] [--wake]
@@ -77,7 +81,7 @@ func main() {
 	defer stop()
 
 	cmd, args := os.Args[1], os.Args[2:]
-	if cmd != "version" && cmd != "help" && cmd != "-h" && cmd != "--help" {
+	if cmd != "version" && cmd != "help" && cmd != "-h" && cmd != "--help" && cmd != "why" {
 		migrateConfig()
 	}
 	var err error
@@ -94,6 +98,10 @@ func main() {
 		err = reportCmd(ctx, args, os.Stdout, time.Now())
 	case "kinds":
 		err = kindsCmd(ctx, args, os.Stdout)
+	case "decisions":
+		err = decisionsCmd(ctx, args, os.Stdout, time.Now())
+	case "why":
+		err = whyCmd(ctx, args, os.Stdout)
 	case "ui":
 		err = uiCmd(ctx, args)
 	case "thread":
@@ -215,8 +223,6 @@ func serve(ctx context.Context, args []string) error {
 		b.LoopLimit = -1
 	}
 	acp.Bus = b
-	acp.Start(ctx)
-	go b.RunDelivery(ctx)
 
 	srv := &http.Server{
 		Addr:              *addr,
@@ -225,6 +231,22 @@ func serve(ctx context.Context, args []string) error {
 		WriteTimeout:      bus.MaxWait + 30*time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	acp.Start(ctx)
+	go b.RunDelivery(ctx)
+	logCtx, stopLog := context.WithCancel(ctx)
+	logDone := make(chan struct{})
+	go func() {
+		defer close(logDone)
+		b.RunDecisionLog(logCtx)
+	}()
+	defer func() {
+		stopLog()
+		<-logDone
+	}()
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -232,7 +254,7 @@ func serve(ctx context.Context, args []string) error {
 		srv.Shutdown(sctx)
 	}()
 	logger.Info("birdie listening", "addr", *addr, "db", *db, "version", version)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

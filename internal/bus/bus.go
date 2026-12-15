@@ -99,22 +99,24 @@ type Bus struct {
 	listening     atomic.Pointer[listening]
 	lastExpire    time.Time
 
-	replyMu   sync.Mutex
-	mu        sync.Mutex
-	positions map[[2]string]claimPosition
-	waiters   map[string]map[chan struct{}]struct{}
-	kick      chan struct{}
-	watch     watchers
+	replyMu      sync.Mutex
+	mu           sync.Mutex
+	positions    map[[2]string]claimPosition
+	waiters      map[string]map[chan struct{}]struct{}
+	kick         chan struct{}
+	decisionKick chan struct{}
+	watch        watchers
 }
 
 func New(s Store, log *slog.Logger, ds ...Deliverer) *Bus {
 	b := &Bus{
-		store:      s,
-		deliverers: make(map[string]Deliverer),
-		log:        log,
-		positions:  make(map[[2]string]claimPosition),
-		waiters:    make(map[string]map[chan struct{}]struct{}),
-		kick:       make(chan struct{}, 1),
+		store:        s,
+		deliverers:   make(map[string]Deliverer),
+		log:          log,
+		positions:    make(map[[2]string]claimPosition),
+		waiters:      make(map[string]map[chan struct{}]struct{}),
+		kick:         make(chan struct{}, 1),
+		decisionKick: make(chan struct{}, 1),
 	}
 	now := time.Now()
 	l := &listening{since: now}
@@ -778,7 +780,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 		m.Meta["proceed_at"] = proceed.UTC().Format(time.RFC3339)
 	}
-	if err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName)); err != nil {
+	formNote, err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName), in.KindAware)
+	if err != nil {
 		return Message{}, err
 	}
 	var due time.Time
@@ -823,6 +826,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if kindNote != "" {
 		m.Note += "\n" + kindNote
 	}
+	if formNote != "" {
+		m.Note += "\n" + formNote
+	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
 	} else {
@@ -838,7 +844,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift bool) error {
+func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift, kindAware bool) (string, error) {
 	if parent.ID != "" {
 		b.replyMu.Lock()
 		defer b.replyMu.Unlock()
@@ -854,7 +860,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			if !liftReply {
 				current, err := b.store.GetMessage(ctx, parent.ID)
 				if err != nil {
-					return err
+					return "", err
 				}
 				liftReply = current.Status != StatusReplied
 			}
@@ -863,8 +869,16 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			m.Priority = "p1"
 		}
 	}
+	formNote, err := b.recordDecisionForm(ctx, m, kindAware)
+	if err != nil {
+		return "", err
+	}
 	if err := b.store.InsertMessage(ctx, *m); err != nil {
-		return err
+		return "", err
+	}
+	select {
+	case b.decisionKick <- struct{}{}:
+	default:
 	}
 	b.emitMessage(StatusQueued, *m, "", "")
 	if parent.ID != "" {
@@ -874,7 +888,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			b.emitMessage(StatusReplied, parent, "", "")
 		}
 	}
-	return nil
+	return formNote, nil
 }
 
 // Receive claims queued messages for agent, long-polling up to wait when the

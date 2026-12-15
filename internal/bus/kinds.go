@@ -28,6 +28,7 @@ var kindPrefix = regexp.MustCompile(`^(?:(?:#+|-)[\t\p{Zs}]+|\*\*|__)*([a-zA-Z]+
 
 func (b *Bus) recordKind(ctx context.Context, m *Message, in SendInput, resultFits bool) string {
 	m.Meta = maps.Clone(m.Meta)
+	ClearDecisionFormMeta(m.Meta)
 	for _, key := range [...]string{"kind", "kind_source", "state", "route", "kind_warning", "proceed_at"} {
 		delete(m.Meta, key)
 	}

@@ -79,6 +79,7 @@ func (s *server) send(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		s.fail(w, errors.Join(bus.ErrInvalid, err))
 		return
 	}
+	bus.ClearDecisionFormMeta(in.Meta)
 	m, err := s.b.Send(r.Context(), a.Name, in)
 	if err != nil {
 		s.fail(w, err)
@@ -325,6 +326,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		// A recipient that names no running session: say why, and which
 		// sessions are running, so the sender can address one.
 		body["code"], body["sessions"] = e.Code, e.Live
+	} else if bus.IsDecisionFormError(err) {
+		body["code"] = "decision_form"
 	}
 	writeJSON(w, status, body)
 }

@@ -40,7 +40,7 @@ var tools = []schema{
 			"context":     str("Optional supporting files, links or notes."),
 			"wanted":      str("Optional description of the result you want back."),
 			"kind": schema{"type": "string", "enum": []string{"decision", "question", "incident", "result", "fyi", "status", "ack"},
-				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide something.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action or reply needed.\nstatus: progress on a task, with a state.\nack: don't send one; call ack_message instead, which wakes no one."},
+				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide. To an owner, it must start with the decision block (skill decision-memo), or birdie returns it unsent.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action or reply needed.\nstatus: progress on a task, with a state.\nack: don't send one; call ack_message instead, which wakes no one."},
 			"state":    schema{"type": "string", "enum": []string{"ok", "running", "blocked", "failing", "done"}, "description": "Optional; only with kind status."},
 			"priority": schema{"type": "string", "enum": []string{"p0", "p1", "p3"}, "description": "Choose the lowest that fits. Default to p3."},
 		}),
@@ -346,18 +346,27 @@ func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint
 	return toolText(fmt.Sprintf("Inbox held until %s (local). p0, the owner's messages and birdie notices still come through, and so does a reply you wait for with wait_for_reply. Everything else waits for the end, or for hold_inbox clear.", session.HoldUntil.Local().Format("15:04")), false)
 }
 
-func toolMessages(msgs []bus.Message) []bus.Message {
-	msgs = slices.Clone(msgs)
-	for i := range msgs {
-		meta := make(map[string]string, len(msgs[i].Meta))
-		for k, v := range msgs[i].Meta {
+type toolMessage struct {
+	FormBadge string `json:"form_badge,omitempty"`
+	bus.Message
+}
+
+func toolMessages(msgs []bus.Message) []toolMessage {
+	if msgs == nil {
+		return nil
+	}
+	out := make([]toolMessage, len(msgs))
+	for i, m := range msgs {
+		meta := make(map[string]string, len(m.Meta))
+		for k, v := range m.Meta {
 			if !shadowMeta(k) {
 				meta[k] = v
 			}
 		}
-		msgs[i].Meta = meta
+		out[i] = toolMessage{FormBadge: m.DecisionFormBadge(), Message: m}
+		out[i].Meta = meta
 	}
-	return msgs
+	return out
 }
 
 // unreadNotice tells a session that can't be pushed to that mail is waiting.
