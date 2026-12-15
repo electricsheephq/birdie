@@ -863,6 +863,159 @@ class AckNoteTest(PluginCase):
             self.assertEqual("first acknowledgement and its note stand" in result, note)
 
 
+class PushRetryTest(PluginCase):
+    def setUp(self):
+        super().setUp()
+        self.write_config(True)
+        self.ctx, self.network = self.load()
+        self.clock = 10_000
+        for patch in (mock.patch.object(self.network, "start_threads"),
+                      mock.patch.object(plugin.time, "monotonic", side_effect=lambda: self.clock)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.turn(self.ctx, turn_id="owner", user_message="working")
+        self.conversation = self.network.conversation("s1")
+
+    def push(self, priority="p3"):
+        message = peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
+                                                "content": "an update", "priority": priority})
+        claim, = self.network.bus.inbox(self.conversation.id)
+        self.network.deliver(self.conversation, claim)
+        return message["id"]
+
+    def refused_push(self):
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner")
+        self.ctx.accept = False
+        ident = self.push()
+        self.assertEqual(status(ident), "queued")
+        self.assertFalse(self.conversation.wake)
+        self.network.start_threads.reset_mock()
+
+    def beat(self):
+        with mock.patch.object(self.network.closed, "wait", side_effect=[False, True]):
+            self.network.beat_loop()
+
+    def test_a_push_stays_pending_behind_a_running_turn_until_the_hard_limit(self):
+        ident = self.push()
+        self.clock += 601
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.assertTrue(self.conversation.wake)
+        self.assertEqual(status(ident), "claimed")
+        self.clock += 2 * 60 * 60 - 601
+        self.network.expire_pending(self.conversation)
+        self.assertNotIn(ident, self.conversation.pending)
+        self.assertFalse(self.conversation.wake)
+        self.assertEqual(status(ident), "queued")
+
+    def test_a_push_gets_an_idle_window_after_the_turn_ahead_of_it_ends(self):
+        ident = self.push()
+        self.clock += 60 * 60 - 1
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner")
+        self.clock += 599
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.clock += 1
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
+    def test_a_pull_session_restarts_delivery_after_ten_minutes(self):
+        self.refused_push()
+        self.clock += 599
+        self.beat()
+        self.assertFalse(self.conversation.wake)
+        self.network.start_threads.assert_not_called()
+        self.clock += 1
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.assertEqual(self.sessions()[0]["tier"], "push")
+        self.network.start_threads.assert_called_once_with(self.conversation)
+
+    def test_urgent_unread_mail_restarts_delivery_on_the_next_beat(self):
+        self.refused_push()
+        urgent = peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
+                                               "content": "please act", "priority": "p1"})
+        self.clock += 30
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_once_with(self.conversation)
+        # The normal poll lets the daemon coalesce newly queued mail.
+        claimed = self.network.bus.inbox(self.conversation.id, wait=10, push=True, at="turn")
+        self.assertEqual([m["priority"] for m in claimed], ["p1", "p3"])
+        self.assertEqual(claimed[0]["id"], urgent["id"])
+
+    def test_neither_urgent_mail_nor_the_timer_overrides_pull_only(self):
+        self.refused_push()
+        pull_only(True)  # Turned on since the last session report.
+        urgent = peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
+                                               "content": "please act", "priority": "p0"})
+        for seconds in (30, 600):
+            self.clock += seconds
+            self.beat()
+            self.assertFalse(self.conversation.wake)
+            self.network.start_threads.assert_not_called()
+            self.assertEqual(status(urgent["id"]), "queued")
+        pull_only(False)
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_once_with(self.conversation)
+
+    def test_a_turn_that_never_ends_counts_as_running_for_fifty_minutes_at_most(self):
+        # A turn that fails can skip post_llm_call.
+        ident = self.push()
+        self.clock += 50 * 60 - 1
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.clock += 1
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+        self.assertFalse(self.conversation.wake)
+
+    def test_without_the_turn_end_hook_a_push_gets_the_plain_ten_minutes(self):
+        self.network.sees_turn_end = False
+        ident = self.push()
+        self.clock += 599
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.clock += 1
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
+    def test_after_a_failed_urgent_retry_urgent_mail_waits_for_the_timer(self):
+        self.refused_push()
+        peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
+                                      "content": "please act", "priority": "p1"})
+        self.clock += 30
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        # Hermes refuses the retry as well.
+        claimed = self.network.bus.inbox(self.conversation.id, wait=10, push=True, at="turn")
+        self.network.deliver(self.conversation, *claimed)
+        self.assertFalse(self.conversation.wake)
+        self.network.start_threads.reset_mock()
+        for seconds in (30, 30, 30):
+            self.clock += seconds
+            self.beat()
+            self.assertFalse(self.conversation.wake)
+            self.network.start_threads.assert_not_called()
+        self.clock += 600 - 90
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_once_with(self.conversation)
+
+    def test_a_retry_waits_until_wake_is_allowed(self):
+        self.refused_push()
+        self.write_config(False)
+        self.clock += 600
+        self.beat()
+        self.assertFalse(self.conversation.wake)
+        self.network.start_threads.assert_not_called()
+        self.write_config(True)
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_once_with(self.conversation)
+
+
 class PluginTest(PluginCase):
     KEEP_WARM = ("⟦pulse o:wake/occurrence a:1⟧ [HeartBeat 2.0 · keep-warm wake]"
                  "\nThis turn only keeps the prompt cache warm. Do no work and call no tools. Reply with exactly: [SILENT]")
@@ -899,6 +1052,12 @@ class PluginTest(PluginCase):
         self.assertEqual(decision, "decision: you need the recipient to decide. "
                          "To an owner, it must start with the decision block (skill decision-memo), "
                          "or birdie returns it unsent.")
+
+    def test_the_send_tool_schema_explains_the_priority_of_a_question(self):
+        ctx, _ = self.load()
+        description = ctx.schemas["birdie_send_message"]["parameters"]["properties"]["kind"]["description"]
+        self.assertIn("question: you need an answer before you can go on. It goes as at least p1.",
+                      description.splitlines())
 
     def test_the_send_tool_passes_the_daemons_decision_form_note_through_unchanged(self):
         ctx, network = self.load()
@@ -1396,6 +1555,7 @@ class PluginTest(PluginCase):
         self.write_config(True)
         ctx, _ = self.load()
         self.turn(ctx, user_message="hello")
+        ctx.hooks["post_llm_call"](session_id="s1")
         with mock.patch.object(plugin, "PENDING_SECONDS", 1):
             sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "dropped by the gateway"})
             self.assertTrue(wait_until(lambda: ctx.injected))
@@ -1459,6 +1619,7 @@ class PluginTest(PluginCase):
         self.write_config(True)
         ctx, _ = self.load()
         self.turn(ctx, user_message="hello")
+        ctx.hooks["post_llm_call"](session_id="s1")
         with mock.patch.object(plugin, "PENDING_SECONDS", 1):
             sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "late turn"})
             self.assertTrue(wait_until(lambda: ctx.injected))
@@ -1472,6 +1633,7 @@ class PluginTest(PluginCase):
         self.write_config(True)
         ctx, _ = self.load()
         self.turn(ctx, user_message="hello")
+        ctx.hooks["post_llm_call"](session_id="s1")
         with mock.patch.object(plugin, "PENDING_SECONDS", 1):
             sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "retried"})
             self.assertTrue(wait_until(lambda: ctx.injected))
@@ -1619,13 +1781,14 @@ class PluginTest(PluginCase):
         session = "wait-dedupe"
         with mock.patch.object(network, "start_threads"):
             self.turn(ctx, session=session, user_message="hello")
+        ctx.hooks["post_llm_call"](session_id=session)
         conversation = network.conversation(session)
         sent = json.loads(self.call(ctx, "birdie_send_message", {"to": "peer", "content": "q"}, session=session))
         reply_to = peer_inbox(5)[0]["id"]
         old = peer("POST", "/v1/messages", {"in_reply_to": reply_to, "content": "already shown"})
         with mock.patch.object(plugin, "PENDING_SECONDS", 0):
             network.deliver(conversation, network.bus.inbox(conversation.id)[0])
-        network.expire_pending(conversation)
+            network.expire_pending(conversation)
         with mock.patch.object(network, "start_threads"):
             self.turn(ctx, session=session, user_message=ctx.injected[0][1])
         self.assertIn(old["id"], conversation.delivered)

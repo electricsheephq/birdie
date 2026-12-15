@@ -150,12 +150,17 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 }
 
 func (s *server) unread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
-	n, err := s.b.Unread(r.Context(), bus.ReceiveInput{Agent: a.Name, Session: r.URL.Query().Get("session")})
+	query := r.URL.Query()
+	counts, err := s.b.UnreadCounts(r.Context(), bus.ReceiveInput{Agent: a.Name, Session: query.Get("session")})
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"unread": n})
+	reply := map[string]int{"unread": counts.Unread}
+	if query.Get("urgent") == "1" {
+		reply["urgent"] = counts.Urgent
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func (s *server) ack(w http.ResponseWriter, r *http.Request, a bus.Agent) {
