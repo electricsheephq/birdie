@@ -251,7 +251,10 @@ const noProceedAt = "one_way_proceed_at"
 const needsHolding = "one_way_wait"
 
 func (cfg DecisionFormConfig) check(m Message) formCheck {
-	block := readDecisionBlock(m.Content)
+	return cfg.checkBlock(m, readDecisionBlock(m.Content))
+}
+
+func (cfg DecisionFormConfig) checkBlock(m Message, block decisionBlock) formCheck {
 	var check formCheck
 	for _, field := range cfg.Required {
 		if !block.has(field) && !slices.Contains(check.missing, field) {

@@ -68,6 +68,57 @@ CREATE TABLE IF NOT EXISTS sessions (
 	last_seen INTEGER NOT NULL,
 	PRIMARY KEY (agent, id)
 );
+-- Keep the decision texts and IDs after their messages expire or are deleted.
+CREATE TABLE IF NOT EXISTS decisions (
+	message_id     TEXT NOT NULL PRIMARY KEY,
+	message_seq    INTEGER NOT NULL UNIQUE,
+	thread_id      TEXT NOT NULL,
+	sender         TEXT NOT NULL,
+	from_session   TEXT NOT NULL,
+	recipient      TEXT NOT NULL,
+	asked_at       INTEGER NOT NULL,
+	ask            TEXT NOT NULL,
+	reply_options  TEXT NOT NULL,
+	recommend      TEXT NOT NULL,
+	target         TEXT NOT NULL,
+	door           TEXT NOT NULL,
+	undo           TEXT NOT NULL,
+	wait           TEXT NOT NULL,
+	confidence     TEXT NOT NULL,
+	gaps           TEXT NOT NULL,
+	form           TEXT NOT NULL,
+	answered_at    INTEGER,
+	reply_id       TEXT UNIQUE,
+	verdict        TEXT NOT NULL DEFAULT '',
+	verdict_parsed BOOLEAN NOT NULL DEFAULT 0,
+	approved       TEXT NOT NULL DEFAULT '',
+	not_approved   TEXT NOT NULL DEFAULT '',
+	log_tag        TEXT NOT NULL DEFAULT '',
+	superseded_by  TEXT,
+	request_text   TEXT NOT NULL,
+	answer_text    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS decisions_open_thread
+	ON decisions(thread_id, recipient, asked_at DESC, message_seq DESC) WHERE answered_at IS NULL;
+CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(
+	ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text,
+	content='decisions', content_rowid='message_seq'
+);
+CREATE TRIGGER IF NOT EXISTS decisions_fts_insert AFTER INSERT ON decisions BEGIN
+	INSERT INTO decisions_fts(rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES (new.message_seq, new.ask, new.recommend, new.target, new.undo, new.verdict, new.approved, new.not_approved, new.request_text, new.answer_text);
+END;
+CREATE TRIGGER IF NOT EXISTS decisions_fts_update
+AFTER UPDATE OF ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text ON decisions BEGIN
+	INSERT INTO decisions_fts(decisions_fts, rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES ('delete', old.message_seq, old.ask, old.recommend, old.target, old.undo, old.verdict, old.approved, old.not_approved, old.request_text, old.answer_text);
+	INSERT INTO decisions_fts(rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES (new.message_seq, new.ask, new.recommend, new.target, new.undo, new.verdict, new.approved, new.not_approved, new.request_text, new.answer_text);
+END;
+CREATE TRIGGER IF NOT EXISTS decisions_fts_delete AFTER DELETE ON decisions BEGIN
+	INSERT INTO decisions_fts(decisions_fts, rowid, ask, recommend, target, undo, verdict, approved, not_approved, request_text, answer_text)
+	VALUES ('delete', old.message_seq, old.ask, old.recommend, old.target, old.undo, old.verdict, old.approved, old.not_approved, old.request_text, old.answer_text);
+END;
 `
 
 // columns added to existing databases, oldest first.
@@ -106,7 +157,8 @@ const (
 )
 
 type SQLite struct {
-	db *sql.DB
+	db         *sql.DB
+	decisionDB *sql.DB
 	// A canceled claim can lose its DB connection while checking its window.
 	settleMu sync.Mutex
 	settling map[settleKey]settleWindow
@@ -138,7 +190,18 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	return &SQLite{db: db}, nil
+	decisionDB := db
+	if path != ":memory:" {
+		// Backfill must not occupy the connection used by sends. A busy
+		// decision writer backs off and retries in the worker.
+		decisionDB, err = sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(100)")
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		decisionDB.SetMaxOpenConns(1)
+	}
+	return &SQLite{db: db, decisionDB: decisionDB}, nil
 }
 
 func addColumns(db *sql.DB) error {
@@ -156,7 +219,12 @@ func addColumns(db *sql.DB) error {
 	return nil
 }
 
-func (s *SQLite) Close() error { return s.db.Close() }
+func (s *SQLite) Close() error {
+	if s.decisionDB != nil && s.decisionDB != s.db {
+		return errors.Join(s.decisionDB.Close(), s.db.Close())
+	}
+	return s.db.Close()
+}
 
 type scanner interface{ Scan(...any) error }
 

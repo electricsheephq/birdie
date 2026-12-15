@@ -99,22 +99,24 @@ type Bus struct {
 	listening     atomic.Pointer[listening]
 	lastExpire    time.Time
 
-	replyMu   sync.Mutex
-	mu        sync.Mutex
-	positions map[[2]string]claimPosition
-	waiters   map[string]map[chan struct{}]struct{}
-	kick      chan struct{}
-	watch     watchers
+	replyMu      sync.Mutex
+	mu           sync.Mutex
+	positions    map[[2]string]claimPosition
+	waiters      map[string]map[chan struct{}]struct{}
+	kick         chan struct{}
+	decisionKick chan struct{}
+	watch        watchers
 }
 
 func New(s Store, log *slog.Logger, ds ...Deliverer) *Bus {
 	b := &Bus{
-		store:      s,
-		deliverers: make(map[string]Deliverer),
-		log:        log,
-		positions:  make(map[[2]string]claimPosition),
-		waiters:    make(map[string]map[chan struct{}]struct{}),
-		kick:       make(chan struct{}, 1),
+		store:        s,
+		deliverers:   make(map[string]Deliverer),
+		log:          log,
+		positions:    make(map[[2]string]claimPosition),
+		waiters:      make(map[string]map[chan struct{}]struct{}),
+		kick:         make(chan struct{}, 1),
+		decisionKick: make(chan struct{}, 1),
 	}
 	now := time.Now()
 	l := &listening{since: now}
@@ -873,6 +875,10 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	}
 	if err := b.store.InsertMessage(ctx, *m); err != nil {
 		return "", err
+	}
+	select {
+	case b.decisionKick <- struct{}{}:
+	default:
 	}
 	b.emitMessage(StatusQueued, *m, "", "")
 	if parent.ID != "" {

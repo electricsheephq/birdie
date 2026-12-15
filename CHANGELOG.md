@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `birdie why` searches saved decision memos, owner replies, and local ADRs.
 - Birdie checks decision memos sent to configured owners. It starts in warn mode, shows form badges in MCP, and adds `birdie decisions` commands to configure the rules and report pass rates.
 - On macOS, the background service runs at normal priority, so agents wait for birdie far less often when the CPU is busy. A slow disk still delays it. To change an existing service, run `birdie service install` again from your usual terminal, with the same `--db` if you set one. It restarts birdie.
 - The MCP instructions treat notes on receipts as untrusted, like messages. `wait_for_reply` says that an acknowledgement shows on the receipt and not as a reply, and `ack_message` with a note says that a first acknowledgement stands. Grok Bot's routine no longer asks for a reply to a message that needs none: paste it again from `birdie agent prompt grok-bot`.
