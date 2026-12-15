@@ -453,7 +453,8 @@ or use `immediate` to keep a session's mail unranked even if its agent uses p1 o
 
 `birdie session reply-lift` uses the same addressing. A p3 reply sent back to the session that asked is normally raised
 to p1 when it is the first reply, or when it was sent without a priority and took p3 from `unranked`. A p3 question is
-raised too. Set it to `off` to keep all of them at p3. It defaults to `on`. Omit the
+raised too. Set it to `off` to keep all of them at p3, except a message sent as
+`kind=question`, which always goes as at least p1. It defaults to `on`. Omit the
 value to read the effective setting, and use `inherit` for a named session to restore the agent-wide setting.
 
 Use `birdie session triage AGENT[/NAME] on` to group selected digest updates in

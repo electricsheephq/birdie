@@ -55,3 +55,65 @@ func TestAQuestionTheSenderDeclaredGoesAtLeastAsP1(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOverflowP3ToAColdSessionStillGoesWithinTheHour(t *testing.T) {
+	p := newPriorityInbox(t)
+	p.report(t, p.now.Add(-2*time.Hour))
+	first := p.sendToDesk(t, "alice", "p3", strings.Repeat("a", 48<<10))
+	second := p.sendToDesk(t, "carol", "p3", strings.Repeat("b", 48<<10))
+	*p.now = p.now.Add(time.Hour)
+	// Both don't fit one digest; the one left over is an hour old too and the session is still cold.
+	p.claim(t, "turn", first.ID)
+	*p.now = p.now.Add(bus.Coalesce)
+	p.claim(t, "turn", second.ID)
+}
+
+func TestTheQuestionFloorHoldsWithKindsOffReplyLiftOffAndADefaultedP3(t *testing.T) {
+	for _, tc := range []struct {
+		name, priority, kindsMode string
+		settings                  map[string]string
+		defaulted                 bool
+	}{
+		{"kinds mode off", "p3", "off", nil, false},
+		{"reply lift off", "p3", "", map[string]string{"reply_lift": "off"}, false},
+		{"p3 from the unranked setting", "", "", map[string]string{"unranked_as": "p3", "reply_lift": "off"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, st := newBus(t)
+			b.LoopLimit = -1
+			addAgent(t, st, "alice", nil)
+			addAgent(t, st, "bob", tc.settings)
+			if tc.kindsMode != "" {
+				if err := st.SetState(t.Context(), bus.KindsModeKey, tc.kindsMode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m, err := b.Send(t.Context(), "alice", bus.SendInput{To: "bob", Kind: "question", Priority: tc.priority, Content: "Which port?", KindAware: true})
+			if err != nil || m.Priority != "p1" || m.Defaulted != tc.defaulted {
+				t.Fatalf("priority %q defaulted %v, %v; want p1 defaulted %v", m.Priority, m.Defaulted, err, tc.defaulted)
+			}
+		})
+	}
+}
+
+func TestASenderToAColdTurnRecipientIsWarnedOnlyWhenTheHourMissesItsDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		deadline time.Duration
+		warned   bool
+	}{
+		{65 * time.Minute, true},
+		{75 * time.Minute, false},
+	} {
+		p := newPriorityInbox(t)
+		p.report(t, p.now.Add(-2*time.Hour))
+		p.claim(t, "turn")
+		m, err := p.Send(context.Background(), "alice", bus.SendInput{To: "bob/desk", Priority: "p3", Content: "update",
+			ProceedAt: p.now.Add(tc.deadline).Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if warned := strings.Contains(m.Note, "after your deadline"); warned != tc.warned {
+			t.Errorf("deadline +%v: note %q, warned %v, want %v", tc.deadline, m.Note, warned, tc.warned)
+		}
+	}
+}

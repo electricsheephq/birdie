@@ -40,7 +40,7 @@ var tools = []schema{
 			"context":     str("Optional supporting files, links or notes."),
 			"wanted":      str("Optional description of the result you want back."),
 			"kind": schema{"type": "string", "enum": []string{"decision", "question", "incident", "result", "fyi", "status", "ack"},
-				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide. To an owner, it must start with the decision block (skill decision-memo), or birdie returns it unsent.\nquestion: you need an answer before you can go on.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action or reply needed.\nstatus: progress on a task, with a state.\nack: don't send one; call ack_message instead, which wakes no one."},
+				"description": "Choose what this message is; recorded for the inbox report and shown to the recipient.\ndecision: you need the recipient to decide. To an owner, it must start with the decision block (skill decision-memo), or birdie returns it unsent.\nquestion: you need an answer before you can go on. It goes as at least p1.\nincident: something is broken or at risk now.\nresult: the answer or outcome the recipient asked you for.\nfyi: no action or reply needed.\nstatus: progress on a task, with a state.\nack: don't send one; call ack_message instead, which wakes no one."},
 			"state":    schema{"type": "string", "enum": []string{"ok", "running", "blocked", "failing", "done"}, "description": "Optional; only with kind status."},
 			"priority": schema{"type": "string", "enum": []string{"p0", "p1", "p3"}, "description": "Choose the lowest that fits. Default to p3."},
 		}),
