@@ -100,6 +100,10 @@ func parseDecisionFormConfig(raw string) (DecisionFormConfig, error) {
 		if !formField.MatchString(field) {
 			return cfg, errors.New("required must contain field names")
 		}
+		// These end the block or sit inside another line, so a check for them could never pass.
+		if slices.Contains(memoSections, field) || strings.HasPrefix(field, "COST") || field == "GAPS" {
+			return cfg, fmt.Errorf("required can't include %s: the decision block never holds it as its own line", field)
+		}
 		cfg.Required[i] = field
 	}
 	for i, phrase := range cfg.NotUrgentPhrases {
@@ -177,14 +181,24 @@ func unbold(line string) string {
 	return strings.TrimSpace(strings.ReplaceAll(line, "**", ""))
 }
 
+// Senders format the block as markdown: list and heading marks, __ and *, a full-width colon.
+var (
+	fieldMarks = strings.NewReplacer("**", "", "__", "", "：", ":")
+	listMark   = regexp.MustCompile(`^(?:#+|[-*•+]|[0-9]+[.)])[\t ]+`)
+)
+
+func plainLine(line string) string {
+	return listMark.ReplaceAllString(strings.TrimSpace(fieldMarks.Replace(line)), "")
+}
+
 func readDecisionBlock(content string) decisionBlock {
 	block := decisionBlock{fields: make(map[string]string)}
 	inBlock := true
 	chars := strings.Builder{}
 	for line := range strings.SplitSeq(content, "\n") {
-		plain := unbold(line)
+		plain := plainLine(line)
 		field, value, hasColon := strings.Cut(plain, ":")
-		field, value = strings.ToUpper(field), strings.TrimSpace(value)
+		field, value = strings.ToUpper(strings.Trim(field, "*` ")), strings.TrimSpace(strings.TrimLeft(value, "*` "))
 		if hasColon && field == "DECISION" {
 			block.decisions++
 		}
@@ -284,8 +298,11 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 	if m.From == "me" || IsSystemSender(m.From) || kind == "incident" {
 		return "", nil
 	}
+	// A kind the bus read from the first line isn't the sender's choice: such a message is only told to set it.
+	declared := kind == "decision" && m.Meta["kind_source"] != "prefix"
 	first, _, _ := strings.Cut(strings.TrimSpace(m.Content), "\n")
-	if kind != "decision" && !strings.HasPrefix(strings.ToUpper(unbold(first)), "DECISION:") {
+	looksLikeOne := (kind == "decision" && !declared) || strings.HasPrefix(strings.ToUpper(plainLine(first)), "DECISION:")
+	if !declared && !looksLikeOne {
 		return "", nil
 	}
 	raw, err := b.store.GetState(ctx, DecisionFormKey)
@@ -295,7 +312,7 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 	}
 	var check formCheck
 	switch {
-	case kind == "decision":
+	case declared:
 		check = cfg.check(*m)
 	case cfg.LintWrongKind:
 		check.lint = []string{"wrong_kind"}
@@ -331,6 +348,12 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 }
 
 type decisionFormError string
+
+// IsDecisionFormError reports a send that the decision form refused, so the API can give it a code.
+func IsDecisionFormError(err error) bool {
+	var form decisionFormError
+	return errors.As(err, &form)
+}
 
 func (e decisionFormError) Error() string { return string(e) }
 func (e decisionFormError) Unwrap() error { return ErrInvalid }

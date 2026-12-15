@@ -45,8 +45,11 @@ func TestDecisionFormRefusalTeachesOverHTTPBeforeStorageOrDelivery(t *testing.T)
 	if err := st.SetState(ctx, bus.DecisionFormKey, `{"mode":"enforce"}`); err != nil {
 		t.Fatal(err)
 	}
-	var refused struct{ Error string }
+	var refused struct{ Error, Code string }
 	request("decision", `{"form":"ok"}`, 400, &refused)
+	if refused.Code != "decision_form" {
+		t.Errorf("refusal code %q, want decision_form", refused.Code)
+	}
 	const teaching = `Not sent: a decision for eva must start with the decision block (skill decision-memo). Missing: TARGET, UNDO. Eva was not woken.
 Not asking eva to decide (an answer, a result, an approval you pass on)? Send it as kind=result or fyi.
 DECISION: <choice>. Reply: yes | no`

@@ -77,9 +77,9 @@ func TestDecisionFormReadsTheBlockAndAcceptsTheMemoExample(t *testing.T) {
 		" · UNDO:", "\n  **undo:**", "CONFIDENCE:", "\t**confidence:**",
 	).Replace(goodDecision)
 	for _, text := range []string{goodDecision, variant} {
-		m, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Content: text})
-		if err != nil || m.Meta["kind"] != "decision" || m.Meta["form"] != "ok" || m.DecisionFormBadge() != "" {
-			t.Fatalf("valid implicit decision: %+v, %v", m, err)
+		m, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Content: text})
+		if err != nil || m.Meta["form"] != "ok" || m.DecisionFormBadge() != "" {
+			t.Fatalf("valid decision: %+v, %v", m, err)
 		}
 	}
 	for _, delimiter := range []string{" **problem:**", "OPTIONS:", "RISK:", "COST & RULE:", "SCOPE:", "--- detail"} {
@@ -281,5 +281,50 @@ func TestAWordStartingWithCostDoesNotEndTheBlock(t *testing.T) {
 	m, err := b.Send(t.Context(), "alice", bus.SendInput{To: "eva", Kind: "decision", Content: content, KindAware: true})
 	if err != nil || m.Meta["form"] != "ok" {
 		t.Errorf("form %q, missing %q, %v", m.Meta["form"], m.Meta["form_missing"], err)
+	}
+}
+
+func TestAMessageWithoutAKindIsOnlyToldToSetItEvenInEnforce(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	if err := st.SetState(t.Context(), bus.DecisionFormKey, `{"mode":"enforce"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"DECISION: yes, merged PR #5", "**Decision:** go with A", "Decision - go with A"} {
+		m, err := b.Send(t.Context(), "alice", bus.SendInput{To: "eva", Content: text, KindAware: true})
+		if err != nil || m.Meta["form"] != "lint" || m.Meta["form_lint"] != "wrong_kind" || m.Meta["form_missing"] != "" {
+			t.Errorf("%q: %v, %v", text, m.Meta, err)
+		}
+	}
+}
+
+func TestRequiredCanOnlyNameFieldsTheBlockCanHold(t *testing.T) {
+	for _, field := range []string{"PROBLEM", "OPTIONS", "RISK", "SCOPE", "COST", "COST & RULE", "GAPS"} {
+		if _, err := bus.DefaultDecisionFormConfig().WithSetting("required", "DECISION,"+field); err == nil {
+			t.Errorf("required %s was accepted, but the block can never hold it", field)
+		}
+	}
+	if _, err := bus.DefaultDecisionFormConfig().WithSetting("required", "DECISION,TARGET"); err != nil {
+		t.Errorf("a satisfiable list was refused: %v", err)
+	}
+}
+
+func TestFieldLinesMayCarryMarkdownListAndHeadingMarks(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	for name, replace := range map[string]*strings.Replacer{
+		"bullets":          strings.NewReplacer("\nRECOMMEND:", "\n- RECOMMEND:", "\nTARGET:", "\n* TARGET:"),
+		"heading":          strings.NewReplacer("DECISION:", "## DECISION:"),
+		"numbers":          strings.NewReplacer("\nRECOMMEND:", "\n1. RECOMMEND:", "\nTARGET:", "\n2) TARGET:"),
+		"underline":        strings.NewReplacer("WAIT:", "__WAIT:__"),
+		"italic":           strings.NewReplacer("TARGET:", "*TARGET:*"),
+		"full-width colon": strings.NewReplacer("WAIT:", "WAIT："),
+	} {
+		m, err := b.Send(t.Context(), "alice", bus.SendInput{To: "eva", Kind: "decision", Content: replace.Replace(goodDecision)})
+		if err != nil || m.Meta["form"] != "ok" {
+			t.Errorf("%s: form %q, missing %q, %v", name, m.Meta["form"], m.Meta["form_missing"], err)
+		}
 	}
 }

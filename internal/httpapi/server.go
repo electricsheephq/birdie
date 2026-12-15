@@ -326,6 +326,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		// A recipient that names no running session: say why, and which
 		// sessions are running, so the sender can address one.
 		body["code"], body["sessions"] = e.Code, e.Live
+	} else if bus.IsDecisionFormError(err) {
+		body["code"] = "decision_form"
 	}
 	writeJSON(w, status, body)
 }
