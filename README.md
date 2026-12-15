@@ -496,6 +496,16 @@ warning to the new send tools' delivery note. Use `birdie kinds show` to read
 the mode, `birdie kinds off` to stop recording, or `birdie kinds shadow` to
 turn recording back on. Shadow is the default.
 
+- `birdie decisions mode [off|warn|enforce]` shows or changes the decision
+  form mode. The default is `warn`. In `enforce`, incomplete decisions to
+  configured owners are returned to the sender with the decision-memo template.
+- `birdie decisions config [show|set KEY VALUE]` displays or changes the
+  form rules. Use the names shown in the JSON output. List values accept
+  comma-separated text or JSON arrays, for example `set owners eva,alex`.
+- `birdie decisions report [--days N]` summarizes the past seven UTC dates
+  by default, including today. It shows counts and rates for checked and
+  unchecked decisions to the current owners, plus the most common missing fields.
+
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
 `POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,

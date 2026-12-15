@@ -38,6 +38,9 @@ Usage:
   birdie status [--db PATH] [--url URL]
   birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]
   birdie kinds [show|shadow|off] [--db PATH]
+  birdie decisions mode [off|warn|enforce] [--db PATH]
+  birdie decisions config [show|set KEY VALUE] [--db PATH]
+  birdie decisions report [--days N] [--db PATH]
   birdie ui [--no-open] [--db PATH] [--url URL]
   birdie doctor [--db PATH] [--url URL]
   birdie setup claude|codex|grok|hermes|--all [--as NAME] [--remove] [--dry-run] [--wake]
@@ -94,6 +97,8 @@ func main() {
 		err = reportCmd(ctx, args, os.Stdout, time.Now())
 	case "kinds":
 		err = kindsCmd(ctx, args, os.Stdout)
+	case "decisions":
+		err = decisionsCmd(ctx, args, os.Stdout, time.Now())
 	case "ui":
 		err = uiCmd(ctx, args)
 	case "thread":

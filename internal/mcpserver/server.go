@@ -929,6 +929,9 @@ func triageNotes(m bus.Message) string {
 func MessageText(m bus.Message) string {
 	var b strings.Builder
 	b.WriteString(messageHeader(m) + "\n")
+	if badge := m.DecisionFormBadge(); badge != "" {
+		b.WriteString(badge + "\n")
+	}
 	b.WriteString(defangMessage.Replace(m.Content))
 	if v := m.Meta["context"]; v != "" {
 		b.WriteString("\n\nContext:\n" + defangMessage.Replace(v))
@@ -965,7 +968,7 @@ func MessageText(m bus.Message) string {
 var metaKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 func shadowMeta(key string) bool {
-	return key == "route" || key == "kind_source" || key == "kind_warning"
+	return key == "route" || key == "kind_source" || key == "kind_warning" || bus.IsDecisionFormMeta(key)
 }
 
 func channelMeta(m bus.Message) map[string]string {
