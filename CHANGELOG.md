@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- Hermes: a push stays pending while the conversation runs a turn (each turn counts for at most 50 minutes; two hours in all), and a conversation that fell back to pull retries push after 10 minutes, or on the next heartbeat when p0, p1 or unranked mail waits. `/v1/unread?urgent=1` counts that mail.
+- Hermes: a push stays pending while the conversation runs a turn (until the turn ends, or makes no model request for 30 minutes; two hours in all), and a conversation that fell back to pull retries push after 10 minutes, or on the next heartbeat when p0, p1 or unranked mail waits. `/v1/unread?urgent=1` counts that mail.
 - The Hermes plugin shows decision-form badges on messages and long-message pointers, and its send tool explains the decision block required for owner decisions.
 - `birdie why` searches saved decision memos, owner replies, and local ADRs.
 - Birdie checks decision memos sent to configured owners. It starts in warn mode, shows form badges in MCP, and adds `birdie decisions` commands to configure the rules and report pass rates.

@@ -61,6 +61,9 @@ DIGEST_HEADING = DIGEST_INTRO + "; most need no reply."
 PENDING_SECONDS = 600
 MAX_PENDING_SECONDS = 2 * 60 * 60
 PULL_RETRY_SECONDS = 600
+# A turn that has made no model request for this long counts as over: one that fails before
+# its end hooks never reports its end.
+TURN_SILENCE_SECONDS = 30 * 60
 # A turn's hook confirms what it shows within Hermes's time for pre_llm_call. A
 # confirmation that times out is safe: the message comes back and is confirmed then.
 CONFIRM_SECONDS = 2
@@ -630,7 +633,7 @@ class Conversation:
         self.wake = False
         self.surface = ""
         self.pull_after_failure = None  # reason and monotonic time of the give-back
-        self.pull_failures = 0  # give-backs since the last turn; only the first retries at once for urgent mail
+        self.urgent_retried = False  # the last retry was for urgent mail, so a failure waits for the timer
         # Someone made this session pull-only (birdie session pull-only), as the
         # bus said when it last reported: nothing is pushed in.
         self.pull_only = False
@@ -643,7 +646,7 @@ class Conversation:
         self.quiet_owner = ("", "")  # Hermes session and turn that requested quiet
         self.owner_turns = {}  # Hermes session id -> (turn id, monotonic start)
         self.owner_at = None  # Unix ms of the last observed owner turn start or end
-        self.running_turns = {}  # Hermes session id -> (turn id, monotonic start), including non-owner turns
+        self.running_turns = {}  # Hermes session id -> (turn id, monotonic time of its last model request)
         self.last_turn_end = float("-inf")
         self.waiting = {}  # thread id -> queue, for a wait_for_reply in progress
         self.shown = {}  # thread id -> messages already put in this conversation
@@ -686,14 +689,12 @@ class Conversation:
         # The caller holds the lock. Only a failure that turns wake off is retried.
         if self.wake:
             self.wake = False
-            self.pull_failures += 1
             self.pull_after_failure = (reason, time.monotonic())
 
     def busy(self, now, sees_turn_end):
-        # The caller holds the lock. Without the end hook a turn never ends, so don't wait on one.
-        # A turn that errors may skip the end hook too, so one counts for MAX_OWNER_TURN_SECONDS at most.
-        return sees_turn_end and any(now - started < MAX_OWNER_TURN_SECONDS
-                                     for _, started in self.running_turns.values())
+        # The caller holds the lock. Without an end hook a turn never ends, so don't wait on one.
+        return sees_turn_end and any(now - active < TURN_SILENCE_SECONDS
+                                     for _, active in self.running_turns.values())
 
 
 def notifier(bus):
@@ -757,7 +758,7 @@ class Network:
         # confirmed when its turn shows it. Without that, it's confirmed when
         # Hermes accepts it, as before.
         self.sees_turn_text = False
-        self.sees_turn_end = False  # post_llm_call is registered, so after_turn ends running turns
+        self.sees_turn_end = False  # an end hook is registered, so after_turn ends running turns
         self.bus.seed(self.home)
 
     # What Hermes offers varies by version. These use its public API where it has
@@ -1122,9 +1123,10 @@ class Network:
                 self.sees_turn_text = True
             if conversation is not None:
                 with conversation.lock:
-                    conversation.running_turns[session_id] = (kwargs.get("turn_id") or "", time.monotonic())
                     conversation.owner_turns.pop(session_id, None)
                     if not keep_warm:
+                        # A keep-warm ping is short and comes after anything queued, so it doesn't hold pushes.
+                        conversation.running_turns[session_id] = (kwargs.get("turn_id") or "", time.monotonic())
                         conversation.quiet_until = 0.0  # a real turn can follow a missing post_llm_call
                         # Other plugins' injected turns also look like owner turns. A wrong guess
                         # only delays a digest, and the bus stops applying this delay at 50 minutes.
@@ -1151,12 +1153,15 @@ class Network:
                 with conversation.lock:
                     conversation.surface = surface
                     conversation.wake = wake
-                    conversation.pull_after_failure = None
-                    conversation.pull_failures = 0
+                    if wake:  # while waking isn't allowed, the beat still retries once it is
+                        conversation.pull_after_failure = None
+                        conversation.urgent_retried = False
                 if route and wake and surface in MESSAGING_SURFACES:
                     self.save_conversation(conversation, session_id, surface)
-                self.report(conversation)
-                self.start_threads(conversation)
+                try:
+                    self.report(conversation)
+                finally:
+                    self.start_threads(conversation)  # a failed report mustn't leave it without delivery
                 if not self.pushing(conversation):
                     count = self.bus.unread(conversation.id)
                     if count:
@@ -1194,6 +1199,16 @@ class Network:
                     conversation.last_turn_end = time.monotonic()
                     if conversation.owner_turns.pop(session_id, None) is not None:
                         conversation.owner_at = int(time.time() * 1000)
+
+    def turn_activity(self, session_id="", turn_id="", **_):
+        """pre_api_request: the turn is still working."""
+        with self.lock:
+            conversation = self.conversations.get(self.sessions.get(session_id))
+        if conversation is not None:
+            with conversation.lock:
+                running = conversation.running_turns.get(session_id)
+                if running is not None and (not turn_id or not running[0] or running[0] == turn_id):
+                    conversation.running_turns[session_id] = (running[0], time.monotonic())
 
     def compacted(self, session_id="", old_session_id="", **_):
         with self.lock:
@@ -1374,17 +1389,19 @@ class Network:
         if not self.can_wake(conversation, surface):
             return
         reason, since = failure
+        urgent = False
         if time.monotonic() - since < PULL_RETRY_SECONDS:
-            # One retry at once for p0 or p1; if that fails too, they wait for the timer like the rest.
-            if conversation.pull_failures > 1 or not self.urgent_unread(conversation):
+            # Urgent mail retries at once; if that retry fails too, the next one waits for the timer.
+            if conversation.urgent_retried or not self.urgent_unread(conversation):
                 return
-            reason = "urgent mail after " + reason
+            urgent, reason = True, "urgent mail after " + reason
         with conversation.lock:
             if (conversation.pull_after_failure is not failure or conversation.pull_only
                     or conversation.closed.is_set() or self.closed.is_set()):
                 return
             conversation.wake = True
             conversation.pull_after_failure = None
+            conversation.urgent_retried = urgent
         log.info("birdie: retrying push after %s", reason)
         try:
             self.report(conversation)
@@ -2050,11 +2067,15 @@ def register(ctx):
     ):
         ctx.register_hook(name, callback)
     if network:
-        try:
-            ctx.register_hook("post_llm_call", network.after_turn)
-            network.sees_turn_end = True
-        except Exception:
-            log.debug("birdie: post_llm_call unavailable; keep-warm quiet ends on its timer", exc_info=True)
+        # post_llm_call skips a turn that failed or was interrupted; on_session_end, once per turn, doesn't.
+        for name, callback in (("post_llm_call", network.after_turn), ("on_session_end", network.after_turn),
+                               ("pre_api_request", network.turn_activity)):
+            try:
+                ctx.register_hook(name, callback)
+                if name != "pre_api_request":
+                    network.sees_turn_end = True
+            except Exception:
+                log.debug("birdie: %s unavailable", name, exc_info=True)
 
     def handler(operation):
         def call(args, session_id=None, **_):

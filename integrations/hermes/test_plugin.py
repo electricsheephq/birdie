@@ -895,14 +895,18 @@ class PushRetryTest(PluginCase):
         with mock.patch.object(self.network.closed, "wait", side_effect=[False, True]):
             self.network.beat_loop()
 
-    def test_a_push_stays_pending_behind_a_running_turn_until_the_hard_limit(self):
+    def test_a_push_stays_pending_behind_running_turns_until_the_hard_limit(self):
         ident = self.push()
-        self.clock += 601
-        self.network.expire_pending(self.conversation)
-        self.assertIn(ident, self.conversation.pending)
+        # Back-to-back turns of 20 minutes each, up to the two hours.
+        for n in range(6):
+            self.clock += 20 * 60 - (1 if n == 5 else 0)
+            self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner" if n == 0 else f"t{n}")
+            self.turn(self.ctx, turn_id=f"t{n + 1}", user_message="working")
+            self.network.expire_pending(self.conversation)
+            self.assertIn(ident, self.conversation.pending)
         self.assertTrue(self.conversation.wake)
         self.assertEqual(status(ident), "claimed")
-        self.clock += 2 * 60 * 60 - 601
+        self.clock += 1
         self.network.expire_pending(self.conversation)
         self.assertNotIn(ident, self.conversation.pending)
         self.assertFalse(self.conversation.wake)
@@ -960,16 +964,68 @@ class PushRetryTest(PluginCase):
         self.assertTrue(self.conversation.wake)
         self.network.start_threads.assert_called_once_with(self.conversation)
 
-    def test_a_turn_that_never_ends_counts_as_running_for_fifty_minutes_at_most(self):
-        # A turn that fails can skip post_llm_call.
+    def test_a_turn_without_a_model_request_for_thirty_minutes_counts_as_over(self):
+        # A turn that fails before its end hooks never reports its end.
         ident = self.push()
-        self.clock += 50 * 60 - 1
+        self.clock += 30 * 60 - 1
         self.network.expire_pending(self.conversation)
         self.assertIn(ident, self.conversation.pending)
         self.clock += 1
         self.network.expire_pending(self.conversation)
         self.assertEqual(status(ident), "queued")
         self.assertFalse(self.conversation.wake)
+
+    def test_model_requests_keep_a_long_turn_running(self):
+        ident = self.push()
+        for _ in range(5):
+            self.clock += 20 * 60
+            self.ctx.hooks["pre_api_request"](session_id="s1", turn_id="owner")
+            self.network.expire_pending(self.conversation)
+            self.assertIn(ident, self.conversation.pending)
+
+    def test_a_failed_turn_ends_with_on_session_end(self):
+        ident = self.push()
+        self.clock += 60
+        self.ctx.hooks["on_session_end"](session_id="s1", turn_id="owner", completed=False, failed=True)
+        self.clock += 599
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.clock += 1
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
+    def test_keep_warm_turns_dont_hold_a_push(self):
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner")
+        ident = self.push()
+        for turn in ("k1", "k2"):
+            self.clock += 300
+            self.turn(self.ctx, turn_id=turn, user_message=PluginTest.KEEP_WARM)
+            self.ctx.hooks["post_llm_call"](session_id="s1", turn_id=turn)
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
+    def test_urgent_mail_retries_at_once_after_ordinary_retries_failed(self):
+        self.refused_push()
+        self.clock += 600
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        claimed = self.network.bus.inbox(self.conversation.id)
+        self.network.deliver(self.conversation, *claimed)  # refused again
+        self.assertFalse(self.conversation.wake)
+        self.network.start_threads.reset_mock()
+        peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
+                                      "content": "please act", "priority": "p0"})
+        self.clock += 30
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_once_with(self.conversation)
+
+    def test_a_turn_whose_report_fails_still_starts_delivery(self):
+        self.refused_push()
+        with mock.patch.object(self.network, "report", side_effect=plugin.BusError("down")):
+            self.turn(self.ctx, turn_id="next", user_message="hello")
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_with(self.conversation)
 
     def test_without_the_turn_end_hook_a_push_gets_the_plain_ten_minutes(self):
         self.network.sees_turn_end = False
