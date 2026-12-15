@@ -914,7 +914,12 @@ class PushRetryTest(PluginCase):
 
     def test_a_push_gets_an_idle_window_after_the_turn_ahead_of_it_ends(self):
         ident = self.push()
-        self.clock += 60 * 60 - 1
+        for _ in range(3):  # an hour-long turn that keeps calling the model
+            self.clock += 20 * 60
+            self.ctx.hooks["pre_api_request"](session_id="s1", turn_id="owner")
+            self.network.expire_pending(self.conversation)
+            self.assertIn(ident, self.conversation.pending)
+        self.clock -= 1
         self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner")
         self.clock += 599
         self.network.expire_pending(self.conversation)
@@ -982,6 +987,30 @@ class PushRetryTest(PluginCase):
             self.ctx.hooks["pre_api_request"](session_id="s1", turn_id="owner")
             self.network.expire_pending(self.conversation)
             self.assertIn(ident, self.conversation.pending)
+
+    def test_a_running_tool_keeps_a_quiet_turn_running(self):
+        # An inline delegation runs as one tool call; the parent makes no model request meanwhile.
+        ident = self.push()
+        self.ctx.hooks["on_tool_start"](session_id="s1", turn_id="owner", tool_name="delegate_task")
+        self.clock += 90 * 60
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.ctx.hooks["post_tool_call"](session_id="s1", turn_id="owner", tool_name="delegate_task")
+        self.clock += 30 * 60 - 1
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.clock += 1
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
+    def test_a_working_turn_keeps_the_session_active(self):
+        with mock.patch.object(plugin, "now", return_value="2030-01-01T00:00:00+00:00"):
+            self.ctx.hooks["pre_api_request"](session_id="s1", turn_id="owner")
+        self.assertEqual(self.conversation.active_at, "2030-01-01T00:00:00+00:00")
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner")
+        with mock.patch.object(plugin, "now", return_value="2031-01-01T00:00:00+00:00"):
+            self.ctx.hooks["pre_api_request"](session_id="s1", turn_id="owner")  # no turn running
+        self.assertEqual(self.conversation.active_at, "2030-01-01T00:00:00+00:00")
 
     def test_a_failed_turn_ends_with_on_session_end(self):
         ident = self.push()
@@ -1075,7 +1104,7 @@ class PushRetryTest(PluginCase):
             self.beat()
             self.assertFalse(self.conversation.wake)
         self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="t4")
-        self.clock += 29
+        self.clock += 179  # Hermes may still be holding the queued push for background work
         self.beat()
         self.assertFalse(self.conversation.wake)
         self.clock += 1
