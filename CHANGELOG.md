@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Hermes keeps a shown push claimed until its turn ends. Failed turns put it back in the inbox up to twice, and long turns renew the claim.
 - Hermes: a push stays pending while the conversation runs a turn (until the turn ends, or has made no model request and run no tool for 30 minutes; two hours in all), and a conversation that fell back to pull retries push after 10 minutes, or on the next heartbeat when p0, p1 or unranked mail waits. `/v1/unread?urgent=1` counts that mail.
 - A p3 held for an idle Hermes conversation goes out within an hour instead of up to 12 hours, and a message sent as `kind=question` goes at least as p1. Active conversations keep their digest.
 - The Hermes plugin shows decision-form badges on messages and long-message pointers, and its send tool explains the decision block required for owner decisions.
