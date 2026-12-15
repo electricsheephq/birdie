@@ -325,3 +325,29 @@ func TestOpeningAnOlderDatabaseAddsTheSentIndex(t *testing.T) {
 		t.Fatalf("sent index columns = %v, want %v", columns, want)
 	}
 }
+
+func TestOpeningADecisionLogFromAnEarlierBuildAddsItsAnswerColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bus.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`ALTER TABLE decisions DROP COLUMN answer_direct; ALTER TABLE decisions DROP COLUMN displaced_reply`); err != nil {
+		t.Fatal(err)
+	}
+	st, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('decisions') WHERE name IN ('answer_direct', 'displaced_reply')`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("answer columns after reopening: %d, %v", n, err)
+	}
+}

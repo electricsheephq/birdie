@@ -147,6 +147,9 @@ var addedColumns = []struct{ table, column, def string }{
 	{"messages", "acked_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"messages", "ack_note", "TEXT NOT NULL DEFAULT ''"},
 	{"messages", "deadline_shown", "INTEGER NOT NULL DEFAULT 0"},
+	// A direct reply replaces an answer taken from the thread; the replaced reply answers nothing again.
+	{"decisions", "answer_direct", "BOOLEAN NOT NULL DEFAULT 0"},
+	{"decisions", "displaced_reply", "TEXT"},
 }
 
 const (
