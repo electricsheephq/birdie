@@ -401,6 +401,9 @@ type Store interface {
 	ListAgents(ctx context.Context) ([]Agent, error)
 
 	InsertMessage(ctx context.Context, m Message) error
+	DecisionMessages(ctx context.Context, after int64, limit int) ([]DecisionMessage, error)
+	InsertDecision(ctx context.Context, d DecisionAsk) error
+	AnswerDecision(ctx context.Context, d DecisionReply) error
 	GetMessage(ctx context.Context, id string) (Message, error)
 	// ThreadAccess reports whether the thread has any messages and whether
 	// agent sent or received one of them.

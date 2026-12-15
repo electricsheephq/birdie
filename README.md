@@ -505,6 +505,11 @@ turn recording back on. Shadow is the default.
 - `birdie decisions report [--days N]` summarizes the past seven UTC dates
   by default, including today. It shows counts and rates for checked and
   unchecked decisions to the current owners, plus the most common missing fields.
+- `birdie why "<query>"` searches saved decision memos and their answers,
+  plus `docs/adr/*.md` in repositories under `~/repos`. Use `--limit N` to
+  change the default of five decision results, `--json` for JSON output, or
+  repeat `--adr-root GLOB` to search other repositories. The daemon indexes
+  past decisions after it starts. Search opens the database read-only.
 
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
