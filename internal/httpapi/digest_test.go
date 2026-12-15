@@ -177,8 +177,8 @@ func TestBoundaryAndMidturnClaimsIgnoreDigestSeconds(t *testing.T) {
 }
 
 func TestSendersSeeDigestTimingForEachTurnRecipient(t *testing.T) {
-	const tentative20 = "held: goes in its next digest (one every 20 minutes) while it is active, otherwise with its next turn (at most 12 hours)"
-	const tentative40 = "held: goes in its next digest (one every 40 minutes) while it is active, otherwise with its next turn (at most 12 hours)"
+	const tentative20 = "held: goes in its next digest (one every 20 minutes) while it is active, otherwise within an hour"
+	const tentative40 = "held: goes in its next digest (one every 40 minutes) while it is active, otherwise within an hour"
 	for _, tc := range []struct {
 		age                 time.Duration
 		deskWarm, otherWarm bool

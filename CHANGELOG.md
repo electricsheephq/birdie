@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A p3 held for an idle Hermes conversation goes out within an hour instead of up to 12 hours, and a message sent as `kind=question` goes at least as p1. Active conversations keep their digest.
 - The Hermes plugin shows decision-form badges on messages and long-message pointers, and its send tool explains the decision block required for owner decisions.
 - `birdie why` searches saved decision memos, owner replies, and local ADRs.
 - Birdie checks decision memos sent to configured owners. It starts in warn mode, shows form badges in MCP, and adds `birdie decisions` commands to configure the rules and report pass rates.

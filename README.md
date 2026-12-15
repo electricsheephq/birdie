@@ -193,6 +193,12 @@ birdie rather than their host's own session messaging, so birdie can hold and
 batch it. `birdie report` shows what each recipient got, by priority and
 sender.
 
+**Waiting limits.** A message sent as `kind=question` goes at least as p1,
+because someone is waiting on the answer. A p3 for a Hermes conversation goes
+in its digest while the conversation is active. Once it has been idle for 50
+minutes, the p3 waits for its next turn, but at most an hour; then it starts
+that turn itself, even though the turn re-reads the whole context.
+
 **How this works:** birdie posts to an inbox socket Claude Code keeps for each
 session. It has no public docs and could change. If it does, or on Windows, add
 `--channel` to the MCP server's command and start one session with

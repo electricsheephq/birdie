@@ -594,6 +594,10 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		ownerAge := now.Sub(f.OwnerAt)
 		ownerWarm := f.Triage && !f.OwnerAt.IsZero() && ownerAge >= 0 && ownerAge <= bus.CacheIdle
 		if !warm && !ownerWarm {
+			// An idle host still gets held mail within IdleRelease, though it starts a cold turn.
+			if oldestP3.Int64 <= now.Add(-bus.IdleRelease).UnixMilli() {
+				return "", false, nil
+			}
 			return holdP3, false, nil
 		}
 		lastWarm := activeAt.Int64
