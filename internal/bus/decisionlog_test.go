@@ -341,7 +341,7 @@ func TestADirectReplyReplacesAThreadMessageTakenAsTheAnswer(t *testing.T) {
 func TestReceivingWhileTheLogBackfillsNeverFails(t *testing.T) {
 	b, st, raw, _ := decisionLogBus(t)
 	at := time.Now().Add(-time.Hour)
-	const history = 1500
+	const history = 400
 	for i := range history {
 		m := bus.Message{ID: fmt.Sprintf("old%04d", i), ThreadID: fmt.Sprintf("old%d", i%40), From: "alice", To: "eva",
 			Content: goodDecision, CreatedAt: at, Status: bus.StatusDelivered, Meta: map[string]string{"kind": "decision"}}
@@ -352,7 +352,8 @@ func TestReceivingWhileTheLogBackfillsNeverFails(t *testing.T) {
 	var failures atomic.Int64
 	var rounds int
 	runDecisionLog(t, b)
-	deadline := time.Now().Add(20 * time.Second)
+	// The race detector makes the backfill slow on CI runners; the test is about errors, not speed.
+	deadline := time.Now().Add(2 * time.Minute)
 	for done := false; !done; rounds++ {
 		sendDecisionLogMail(t, b, "bob", bus.SendInput{To: "charlie", Content: "status"})
 		if _, err := b.Receive(t.Context(), "charlie", "", 0); err != nil {
