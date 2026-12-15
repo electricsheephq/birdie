@@ -1059,6 +1059,63 @@ class PushRetryTest(PluginCase):
         self.assertTrue(self.conversation.wake)
         self.network.start_threads.assert_called_once_with(self.conversation)
 
+    def test_mail_given_back_while_a_turn_runs_is_not_pushed_again_until_it_ends(self):
+        ident = self.push()
+        for n in range(4):  # back-to-back turns past the two hours
+            self.clock += 30 * 60
+            self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner" if n == 0 else f"t{n}")
+            self.turn(self.ctx, turn_id=f"t{n + 1}", user_message="working")
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+        peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
+                                      "content": "please act", "priority": "p1"})
+        self.network.start_threads.reset_mock()
+        for _ in range(2):  # it may still be queued behind the running turn
+            self.clock += 30
+            self.beat()
+            self.assertFalse(self.conversation.wake)
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="t4")
+        self.clock += 29
+        self.beat()
+        self.assertFalse(self.conversation.wake)
+        self.clock += 1
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_once_with(self.conversation)
+
+    def test_urgent_mail_retries_after_a_push_no_turn_showed(self):
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="owner")
+        ident = self.push()
+        self.clock += 600
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+        self.assertFalse(self.conversation.wake)
+        peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
+                                      "content": "please act", "priority": "p0"})
+        self.network.start_threads.reset_mock()
+        self.clock += 30
+        self.beat()
+        self.assertTrue(self.conversation.wake)
+        self.network.start_threads.assert_called_once_with(self.conversation)
+
+    def test_a_stop_ends_the_running_turn(self):
+        ident = self.push()
+        self.ctx.hooks["agent_loop_stopped"](session_key=self.conversation.route)
+        self.clock += 600
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
+    def test_compaction_carries_the_running_turn_to_the_new_session(self):
+        ident = self.push()
+        self.ctx.hooks["post_compaction"](session_id="s2", old_session_id="s1")
+        self.clock += 20 * 60
+        self.network.expire_pending(self.conversation)
+        self.assertIn(ident, self.conversation.pending)
+        self.ctx.hooks["post_llm_call"](session_id="s2", turn_id="owner")
+        self.clock += 600
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
     def test_a_retry_waits_until_wake_is_allowed(self):
         self.refused_push()
         self.write_config(False)

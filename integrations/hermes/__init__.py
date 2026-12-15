@@ -1385,6 +1385,12 @@ class Network:
             failure = conversation.pull_after_failure
             if failure is None or conversation.pull_only or conversation.closed.is_set():
                 return
+            # While a turn runs, or just after one, the push given back may still be queued in
+            # Hermes: pushing it again would show it twice. The next turn turns waking on anyway.
+            stamp = time.monotonic()
+            if (conversation.busy(stamp, self.sees_turn_end)
+                    or stamp < conversation.last_turn_end + BEAT_SECONDS):
+                return
             surface = conversation.surface
         if not self.can_wake(conversation, surface):
             return
