@@ -93,12 +93,12 @@ func TestATurnClaimHoldsP3WhileColdAndTakesItWhenActivityResumes(t *testing.T) {
 	p.claim(t, "turn", m.ID)
 }
 
-func TestATurnClaimTakesOneColdDigestAtTwelveHours(t *testing.T) {
+func TestATurnClaimTakesOneColdDigestAtAnHour(t *testing.T) {
 	p := newPriorityInbox(t)
 	first := p.send(t, "alice", "p3", "older update")
 	*p.now = p.now.Add(time.Minute)
 	second := p.send(t, "carol", "p3", "newer update")
-	*p.now = p.now.Add(11*time.Hour + 59*time.Minute - time.Millisecond)
+	*p.now = p.now.Add(bus.IdleRelease - time.Minute - time.Millisecond)
 	p.report(t, p.now.Add(-time.Hour))
 	p.claim(t, "turn")
 	*p.now = p.now.Add(time.Millisecond)
@@ -159,7 +159,7 @@ func TestASenderGetsDeliveryNotesForWarmAndColdTurnRecipients(t *testing.T) {
 			t.Errorf("%q note = %q, want %q", tc.priority, got, want)
 		}
 	}
-	const cold = "held: goes in its next digest (one every 20 minutes) while it is active, otherwise with its next turn (at most 12 hours)"
+	const cold = "held: goes in its next digest (one every 20 minutes) while it is active, otherwise within an hour"
 	for _, tc := range []struct {
 		age  time.Duration
 		warm bool

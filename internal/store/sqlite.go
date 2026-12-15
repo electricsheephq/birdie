@@ -580,10 +580,6 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 	}
 	const holdP3 = " AND m.priority != 3"
 	if f.At == bus.Turn {
-		cutoff := now.Add(-f.Digest).UnixMilli()
-		if oldestP3.Int64 > cutoff || lastDigest > cutoff {
-			return holdP3, false, nil
-		}
 		var activeAt sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT MAX(active_at) FROM sessions
 			WHERE agent = ? AND id = ?`, f.Agent, f.Session).Scan(&activeAt)
@@ -594,6 +590,15 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		ownerAge := now.Sub(f.OwnerAt)
 		ownerWarm := f.Triage && !f.OwnerAt.IsZero() && ownerAge >= 0 && ownerAge <= bus.CacheIdle
 		if !warm && !ownerWarm {
+			// An idle host still gets held mail within IdleRelease, though it starts a cold turn.
+			// Past it, the digest clock doesn't hold it either: what didn't fit the last digest goes too.
+			if oldestP3.Int64 <= now.Add(-bus.IdleRelease).UnixMilli() {
+				return "", false, nil
+			}
+			return holdP3, false, nil
+		}
+		cutoff := now.Add(-f.Digest).UnixMilli()
+		if oldestP3.Int64 > cutoff || lastDigest > cutoff {
 			return holdP3, false, nil
 		}
 		lastWarm := activeAt.Int64

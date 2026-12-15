@@ -244,6 +244,8 @@ func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy boo
 	legacy.reportActiveAt(activeAt)
 	triage.reportActiveAt(activeAt)
 	dueAt := start.Add(arrival + digest)
+	// An idle session still gets the update once it is IdleRelease old.
+	idleDue := start.Add(arrival + bus.IdleRelease)
 	ageLimit := start.Add(arrival + bus.MaxDigest)
 	legacyReleased, triageReleased := false, false
 	claim := func(f *triageInbox, enabled bool, ownerBusy bool) bool {
@@ -273,7 +275,7 @@ func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy boo
 		due := !now.Before(dueAt)
 		if !legacyReleased {
 			legacyReleased = claim(legacy, false, ownerBusy)
-			if want := due && now.Sub(activeAt) <= bus.CacheIdle; legacyReleased != want {
+			if want := due && (now.Sub(activeAt) <= bus.CacheIdle || !now.Before(idleDue)); legacyReleased != want {
 				t.Fatalf("untriaged release at S+%s = %t, want %t", elapsed, legacyReleased, want)
 			}
 		}
@@ -288,10 +290,13 @@ func checkQuietDigestTimeline(t *testing.T, arrival, end time.Duration, busy boo
 			if !due {
 				t.Fatalf("triage released early at S+%s, due at S+%s", elapsed, dueAt.Sub(start))
 			}
-			if !warm {
-				t.Fatalf("triage released in a cold session at S+%s", elapsed)
+			if !warm && now.Before(idleDue) {
+				t.Fatalf("triage released in a cold session at S+%s, before it was an hour old", elapsed)
 			}
 			triageReleased = true
+		}
+		if !warm && !now.Before(idleDue) && !triageReleased {
+			t.Fatalf("triage still held an update an hour old in a cold session at S+%s", elapsed)
 		}
 		if due && warm && !triageReleased {
 			pause := !ownerBusy && now.Sub(ownerAt) >= bus.QuietGap
@@ -360,7 +365,7 @@ func TestTheTriageTurnSenderNoteAccountsForOwnerActivity(t *testing.T) {
 		want string
 	}{
 		{"warm", 0, "held until digest, about %s, or by %s if its owner is mid-conversation"},
-		{"cold", bus.CacheIdle + time.Minute, "held: goes in its next digest (one every 40 minutes) while it is active, otherwise with its next turn (at most 12 hours)"},
+		{"cold", bus.CacheIdle + time.Minute, "held: goes in its next digest (one every 40 minutes) while it is active, otherwise within an hour"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTriageInbox(t)
