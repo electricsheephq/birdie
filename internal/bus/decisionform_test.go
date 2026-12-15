@@ -328,3 +328,15 @@ func TestFieldLinesMayCarryMarkdownListAndHeadingMarks(t *testing.T) {
 		}
 	}
 }
+
+func TestALineNamedLikeASectionAboveTheBlockDoesNotEndIt(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	for _, above := range []string{"- Risk: low\n", "Scope: one repo\n\n"} {
+		m, err := b.Send(t.Context(), "alice", bus.SendInput{To: "eva", Kind: "decision", Content: above + goodDecision})
+		if err != nil || m.Meta["form"] != "ok" {
+			t.Errorf("%q above: form %q, missing %q, %v", above, m.Meta["form"], m.Meta["form_missing"], err)
+		}
+	}
+}

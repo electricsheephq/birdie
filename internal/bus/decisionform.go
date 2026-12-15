@@ -203,10 +203,12 @@ func readDecisionBlock(content string) decisionBlock {
 			block.decisions++
 		}
 		if hasColon && slices.Contains(memoSections, field) {
-			inBlock = false
 			block.sections = append(block.sections, field)
 		}
-		if (hasColon && strings.HasPrefix(field, "COST")) || strings.HasPrefix(plain, "---") {
+		// A memo section ends the block only once the block has begun: a "- Risk: low" line above it is not one.
+		_, begun := block.fields["DECISION"]
+		ends := (hasColon && (slices.Contains(memoSections, field) || strings.HasPrefix(field, "COST"))) || strings.HasPrefix(plain, "---")
+		if begun && ends {
 			inBlock = false
 		}
 		if inBlock {

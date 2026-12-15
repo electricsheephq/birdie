@@ -89,6 +89,12 @@ func TestDecisionsReportCountsOnlyStoredDecisionsToCurrentOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A DECISION: line the bus read as the kind is not the sender's decision, so it isn't counted.
+	inferred := bus.Message{ID: "k", ThreadID: "k", From: "alice", To: "eva", CreatedAt: today, Content: "DECISION: yes",
+		Meta: map[string]string{"kind": "decision", "kind_source": "prefix", "form": "lint", "form_lint": "wrong_kind"}}
+	if err := st.InsertMessage(ctx, inferred); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
 	if err := decisionsCmd(ctx, []string{"report", "--days", "2", "--db", path}, &out, now); err != nil {
 		t.Fatal(err)

@@ -69,7 +69,8 @@ func ReadDecisionFormReport(ctx context.Context, path string, since, until time.
 		FROM messages
 		WHERE recipient IN (SELECT value FROM json_each(?))
 		  AND created_at >= ? AND created_at <= ?
-		  AND json_extract(meta, '$.kind') = 'decision'`, string(owners), since.UnixMilli(), until.UnixMilli())
+		  AND json_extract(meta, '$.kind') = 'decision'
+		  AND coalesce(json_extract(meta, '$.kind_source'), '') != 'prefix'`, string(owners), since.UnixMilli(), until.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
