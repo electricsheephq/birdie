@@ -843,14 +843,16 @@ class Network:
                 self.stopped.add(session_key)
             conversations = list(self.conversations.values())
         for conversation in conversations:
+            settlements = []
             with conversation.lock:
                 conversation.owner_turns.clear()
                 if conversation.route == session_key:
                     for ident in list(conversation.unsettled):
-                        self.finish_shown(conversation, ident, failed=False)
+                        settlements.append(self.finish_shown(conversation, ident, failed=False))
                     if conversation.running_turns:
                         conversation.running_turns.clear()
                         conversation.last_turn_end = time.monotonic()
+            self.settle_shown(conversation, settlements)
 
     def interrupted(self, conversation):
         if hermes_gave_up():
@@ -972,8 +974,9 @@ class Network:
                     pending[ident] = (time.time() + (deadline - time.monotonic()),
                                       frame_fingerprint(push_frame(message, show_pointer_badge=False)),
                                       message.get("lease_until", 0))
-            if pending != record.get("pending", {}):
-                self.update_record(conversation, pending=pending)
+            unsettled = list(conversation.unsettled)
+            if pending != record.get("pending", {}) or unsettled != record.get("unsettled", []):
+                self.update_record(conversation, pending=pending, unsettled=unsettled)
 
     def match_restored(self, surface, text):
         frames = {(m[1], frame_fingerprint(m[0])) for m in SHOWN_FRAME.finditer(text)}
@@ -1067,6 +1070,9 @@ class Network:
                     stub = {"id": mid, "_frame": fingerprint, "lease_until": lease, "thread_id": None}
                     conversation.pending[mid] = (stub, deadline + offset)
                     conversation.restored_frames[mid] = fingerprint
+                with conversation.lock:
+                    for mid in record.get("unsettled", []):
+                        conversation.remember(mid)
                 self.sees_turn_text = True
                 self.conversations[ident] = conversation
                 self.sessions[session_id] = ident
@@ -1172,10 +1178,11 @@ class Network:
             if "user_message" in kwargs:
                 self.sees_turn_text = True
             if conversation is not None:
+                settlements = []
                 with conversation.lock:
                     for ident, claim in list(conversation.unsettled.items()):
                         if claim.session_id == session_id and (not turn_id or claim.turn_id != turn_id):
-                            self.finish_shown(conversation, ident, failed=not claim.reply_seen)
+                            settlements.append(self.finish_shown(conversation, ident, failed=not claim.reply_seen))
                     conversation.owner_turns.pop(session_id, None)
                     if not keep_warm:
                         # A keep-warm ping is short and comes after anything queued, so it doesn't hold pushes.
@@ -1186,6 +1193,7 @@ class Network:
                         if self.sees_turn_text and text.strip() and not shown_ids(text):
                             conversation.owner_turns[session_id] = (turn_id, time.monotonic())
                             conversation.owner_at = int(time.time() * 1000)
+                self.settle_shown(conversation, settlements)
             if keep_warm:
                 if conversation is not None:
                     self.quiet_turn(conversation, session_id, turn_id, text)
@@ -1251,6 +1259,7 @@ class Network:
         with self.lock:
             conversation = self.conversations.get(self.sessions.get(session_id))
         if conversation is not None:
+            settlements = []
             with conversation.lock:
                 owner, turn = conversation.quiet_owner
                 if owner == session_id and (not turn_id or not turn or turn == turn_id):
@@ -1263,7 +1272,8 @@ class Network:
                         conversation.owner_at = int(time.time() * 1000)
                 for ident, claim in list(conversation.unsettled.items()):
                     if claim.matches(session_id, turn_id):
-                        self.finish_shown(conversation, ident, failed=failed and not interrupted)
+                        settlements.append(self.finish_shown(conversation, ident, failed=failed and not interrupted))
+            self.settle_shown(conversation, settlements)
 
     def turn_activity(self, session_id="", turn_id="", tools=0, **_):
         """pre_api_request, on_tool_start and post_tool_call: the turn is still working."""
@@ -1661,7 +1671,7 @@ class Network:
                 log.debug("birdie: give back: %s", err)  # the lease ends and it comes back
 
     def finish_shown(self, conversation, ident, *, failed):
-        # The caller holds the lock so renewal and settlement use the same claim.
+        # Snapshot the current lease and update local state before any bus call.
         claim = conversation.unsettled.pop(ident)
         tries = conversation.give_backs.get(ident, 0)
         if failed and tries < MAX_PUSH_GIVE_BACKS:
@@ -1675,32 +1685,50 @@ class Network:
                     conversation.shown[claim.thread] = remaining
                 else:
                     del conversation.shown[claim.thread]
-            if claim.lease_until:
-                self.give_back([{"id": ident, "lease_until": claim.lease_until}], timeout=CONFIRM_SECONDS)
-            return
+            return self.bus.nack, ident, claim.lease_until
         if failed:
             log.warning("birdie: confirming pushed message %s after two failed retries", ident)
         conversation.remember(ident)
-        if claim.lease_until:
+        return self.bus.ack, ident, claim.lease_until
+
+    def settle_shown(self, conversation, settlements):
+        if settlements:
+            self.save_pending(conversation)
+        for settle, ident, lease in settlements:
+            if not lease:
+                continue
             try:
-                self.bus.ack(ident, lease_until=claim.lease_until, timeout=CONFIRM_SECONDS)
+                settle(ident, lease_until=lease, timeout=CONFIRM_SECONDS)
             except BusError as err:
-                log.debug("birdie: confirmation: %s", err)  # a re-claim can confirm it
+                log.debug("birdie: settling a shown claim: %s", err)
+                if err.timed_out:
+                    return False  # the leases end and the poller takes them again
+        return True
 
     def maintain_shown(self, conversation):
+        settlements, renewals = [], []
         with conversation.lock:
             stamp = time.monotonic()
             renew_by = (time.time() + RENEW_BEFORE_SECONDS) * 1000
             for ident, claim in list(conversation.unsettled.items()):
                 running = conversation.running_turns.get(claim.session_id)
                 if not conversation.turn_busy(running, stamp):
-                    self.finish_shown(conversation, ident, failed=not claim.reply_seen)
+                    settlements.append(self.finish_shown(conversation, ident, failed=not claim.reply_seen))
                 elif 0 < claim.lease_until <= renew_by:
-                    try:
-                        claim.lease_until = self.bus.renew(ident, claim.lease_until, LEASE_SECONDS)
-                    except BusError as err:
-                        del conversation.unsettled[ident]
-                        log.debug("birdie: renewal: %s", err)
+                    renewals.append((ident, claim, claim.lease_until))
+        if not self.settle_shown(conversation, settlements):
+            return
+        for ident, claim, lease in renewals:
+            try:
+                renewed = self.bus.renew(ident, lease, LEASE_SECONDS)
+            except BusError as err:
+                log.debug("birdie: renewal: %s", err)  # a re-claim can refresh it
+                if err.timed_out:
+                    break
+                continue
+            with conversation.lock:
+                if conversation.unsettled.get(ident) is claim and claim.lease_until == lease:
+                    claim.lease_until = renewed
 
     def confirm_shown(self, conversation, text, session_id="", turn_id=""):
         """Bind the pushed frames this turn shows to their delivery claims."""
@@ -1725,6 +1753,7 @@ class Network:
                     conversation.unsettled[ident] = ShownClaim(session_id, turn_id, ids[ident], lease)
                 else:
                     early.append(ident)
+        self.save_pending(conversation)
         # One this copy never put in: another copy put it in before a restart or
         # reload, and Hermes kept its turn. It counts only if the bus has it for this
         # conversation and the turn shows all of it, so a pasted tag confirms nothing.
@@ -1742,7 +1771,6 @@ class Network:
                 # Stopping here keeps a hung bus from holding the turn for each one.
                 log.debug("birdie: confirm: %s", err)
                 break
-        self.save_pending(conversation)
 
     def shows_in_full(self, conversation, text, ident, thread):
         """Whether a turn's text holds the whole frame of a message for this
@@ -1933,11 +1961,24 @@ class Network:
         note = args.get("note") or ""
         ident = args["message_id"]
         with conversation.lock:
-            if (claim := conversation.unsettled.get(ident)) is not None:
-                if claim.lease_until:
-                    self.bus.ack(ident, lease_until=claim.lease_until, timeout=CONFIRM_SECONDS)
-                del conversation.unsettled[ident]
-        self.bus.acknowledge(ident, session, note)
+            claim = conversation.unsettled.get(ident)
+        try:
+            self.bus.acknowledge(ident, session, note)
+        except BusError as err:
+            if claim is None or err.status != 403 or str(err) != "forbidden: this message hasn't been shown to you yet":
+                raise
+            with conversation.lock:
+                if conversation.unsettled.get(ident) is not claim:
+                    raise
+                lease = claim.lease_until
+            if lease:
+                self.bus.ack(ident, lease_until=lease, timeout=CONFIRM_SECONDS)
+            self.bus.acknowledge(ident, session, note)
+        if claim is not None:
+            with conversation.lock:
+                if conversation.unsettled.get(ident) is claim:
+                    del conversation.unsettled[ident]
+            self.save_pending(conversation)
         result = "Recorded. No message was sent and no one was woken."
         if note.strip():
             result += (" If you had acknowledged this message before, that first acknowledgement and its note stand, "

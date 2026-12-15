@@ -45,6 +45,21 @@ func TestRenewComparesTheCurrentLeaseAndExtendsTheWholeFold(t *testing.T) {
 	}
 }
 
+func TestRenewRejectsADeadlineThatDoesNotExtendTheClaim(t *testing.T) {
+	f := newTriageInbox(t)
+	f.add("message", "t", "alice", "p1", "", "", "")
+	msgs, _ := f.claim("", "message")
+	lease := msgs[0].LeaseUntil
+	seconds := (lease - f.now.UnixMilli()) / 1000
+	for _, duration := range []int64{seconds - 1, seconds} {
+		path := fmt.Sprintf("/v1/messages/message/renew?lease_until=%d&lease=%d", lease, duration)
+		f.request("POST", path, http.StatusConflict)
+		if row := f.row("message"); row.status != "claimed" || row.lease != lease {
+			t.Errorf("claim changed after refused renewal: %+v", row)
+		}
+	}
+}
+
 func TestRenewRejectsLapsedQueuedAndDeliveredRows(t *testing.T) {
 	f := newTriageInbox(t)
 	for _, state := range []string{"claimed", "queued", "delivered"} {

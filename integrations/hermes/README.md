@@ -35,6 +35,7 @@ reply on birdie, or an explicit acknowledgement confirms delivery. If a turn
 has no end event, the next turn or the silence limit confirms delivery when
 Hermes produced a reply and returns the message otherwise. On Hermes versions
 without an end hook, showing the message confirms delivery.
+An incoming message can interrupt a turn without an end event, so the interrupted push is shown again at most twice.
 
 The plugin gives an unshown push back after 10 minutes without a running turn or
 two hours after the push, whichever comes first. The conversation then reports as pull. With waking allowed,

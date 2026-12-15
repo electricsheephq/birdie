@@ -876,9 +876,9 @@ class PushRetryTest(PluginCase):
         self.turn(self.ctx, turn_id="owner", user_message="working")
         self.conversation = self.network.conversation("s1")
 
-    def push(self, priority="p3"):
+    def push(self, priority="p3", **fields):
         message = peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}",
-                                                "content": "an update", "priority": priority})
+                                                "content": "an update", "priority": priority, **fields})
         claim, = self.network.bus.inbox(self.conversation.id)
         self.network.deliver(self.conversation, claim)
         return message["id"]
@@ -973,6 +973,20 @@ class PushRetryTest(PluginCase):
             self.end_turn(failed=True)
         self.assertEqual(status(ident), "delivered")
 
+    def test_the_readme_documents_retries_when_an_incoming_message_interrupts_without_an_end_event(self):
+        readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        self.assertRegex(readme, r"An incoming message can interrupt a turn without an end event,[^\n]*at most twice\.")
+        ident = self.push()
+        for i in range(3):
+            self.show(f"push-{i}")
+            self.turn(self.ctx, turn_id=f"incoming-{i}", user_message="incoming message")
+            if i < 2:
+                self.assertEqual(status(ident), "queued")
+                claim, = self.network.bus.inbox(self.conversation.id)
+                self.network.deliver(self.conversation, claim)
+        self.assertEqual(status(ident), "delivered")
+        self.assertEqual(len(self.ctx.injected), 3)
+
     def test_ack_message_confirms_a_shown_push_before_recording_the_acknowledgement(self):
         ident = self.push()
         self.show()
@@ -982,6 +996,17 @@ class PushRetryTest(PluginCase):
         self.assertFalse(self.conversation.unsettled)
         self.end_turn(failed=True)
         self.assertEqual(status(ident), "delivered")
+
+    def test_a_rejected_deadline_note_leaves_delivery_unsettled_and_the_failed_turn_gives_it_back(self):
+        deadline = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        ident = self.push("p1", proceed_at=deadline)
+        self.show()
+        result = json.loads(self.call(self.ctx, "birdie_ack_message", {"message_id": ident, "note": "received"}))
+        self.assertIn("reply starting HOLD to object", result["error"])
+        self.assertEqual(status(ident), "claimed")
+        self.assertIn(ident, self.conversation.unsettled)
+        self.end_turn(failed=True)
+        self.assertEqual(status(ident), "queued")
 
     def test_a_reply_settles_the_claim_before_the_turn_fails(self):
         ident = self.push()
@@ -1009,17 +1034,81 @@ class PushRetryTest(PluginCase):
         self.end_turn(failed=True)
         self.assertEqual(status(ident), "queued")
 
-    def test_a_reclaimed_shown_push_only_refreshes_the_lease(self):
+    def test_a_renewal_conflict_and_reclaim_leave_the_push_unsettled_until_the_turn_ends(self):
         self.addCleanup(peer, "POST", "/test/clock?offset=0")
-        ident = self.push()
+        ident = self.push("p1")
         self.show()
-        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
-        claim, = self.network.bus.inbox(self.conversation.id)
+        bus = self.network.bus
+        elapsed = plugin.LEASE_SECONDS + 1
+        peer("POST", f"/test/clock?offset={elapsed}")
+        with mock.patch.object(plugin.time, "time", return_value=time.time() + elapsed), \
+                mock.patch.object(bus, "renew", wraps=bus.renew) as renew:
+            self.network.maintain_shown(self.conversation)
+            renew.assert_called_once()
+        claim, = bus.inbox(self.conversation.id, push=True)
         self.network.deliver(self.conversation, claim)
         self.assertEqual(len(self.ctx.injected), 1)
         self.assertEqual(status(ident), "claimed")
-        self.end_turn(failed=True)
-        self.assertEqual(status(ident), "queued")
+        with mock.patch.object(bus, "ack", wraps=bus.ack) as ack:
+            self.end_turn()
+            ack.assert_called_once_with(ident, lease_until=claim["lease_until"], timeout=plugin.CONFIRM_SECONDS)
+        self.assertEqual(status(ident), "delivered")
+
+    def test_a_renewal_timeout_and_failed_turn_allow_the_claim_to_be_pushed_again(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        ident = self.push("p1")
+        self.show()
+        bus = self.network.bus
+        timeout = plugin.BusError("timed out", timed_out=True)
+        with mock.patch.object(plugin.time, "time", return_value=time.time() + plugin.LEASE_SECONDS), \
+                mock.patch.object(bus, "renew", side_effect=timeout) as renew:
+            self.network.maintain_shown(self.conversation)
+            renew.assert_called_once()
+        with mock.patch.object(bus, "nack", side_effect=timeout):
+            self.end_turn(failed=True)
+        self.assertEqual(status(ident), "claimed")
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        claim, = bus.inbox(self.conversation.id, push=True)
+        self.network.deliver(self.conversation, claim)
+        self.assertEqual(len(self.ctx.injected), 2)
+
+    def test_a_blocked_settlement_leaves_the_hook_lock_available_and_timeout_stops_the_batch(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        ids = [self.push("p1") for _ in range(2)]
+        text = "\n\n".join(text for _, text in self.ctx.injected)
+        self.turn(self.ctx, turn_id="push", user_message=text)
+        entered, release, hook_done = threading.Event(), threading.Event(), threading.Event()
+
+        def blocked_ack(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            raise plugin.BusError("timed out", timed_out=True)
+
+        def other_hook():
+            self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+            hook_done.set()
+
+        bus = self.network.bus
+        with mock.patch.object(bus, "ack", side_effect=blocked_ack) as ack:
+            ending = threading.Thread(target=self.end_turn)
+            hook = threading.Thread(target=other_hook)
+            ending.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                hook.start()
+                self.assertTrue(hook_done.wait(2), "the bus call held the hook lock")
+            finally:
+                release.set()
+                ending.join(5)
+                if hook.ident is not None:
+                    hook.join(5)
+            ack.assert_called_once()
+
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        for claim in bus.inbox(self.conversation.id, push=True):
+            self.network.deliver(self.conversation, claim)
+        self.assertEqual([status(ident) for ident in ids], ["delivered", "delivered"])
+        self.assertEqual(len(self.ctx.injected), 2)
 
     def test_without_an_end_hook_a_shown_push_is_confirmed_immediately(self):
         register = Context.register_hook
@@ -3128,6 +3217,24 @@ class ReconnectTest(PluginCase):
         with mock.patch.object(network, "start_threads"):
             self.turn(ctx, session="unambiguous", platform="telegram", user_message=a)
         self.assertEqual(network.conversation("unambiguous").id, saved.id)
+
+    def test_a_push_shown_before_restart_is_confirmed_when_its_claim_comes_back(self):
+        ctx, old, saved = self.save_telegram()
+        message = self.claim(saved)
+        ident = message["id"]
+        old.deliver(saved, message)
+        with mock.patch.object(old, "start_threads"):
+            self.turn(ctx, platform="telegram", user_message=ctx.injected[0][1])
+        self.assertEqual(status(ident), "claimed")
+
+        ctx, network = self.restart(ctx, old)
+        self.restore_without_polling(ctx, network)
+        with sqlite3.connect(DB, timeout=10) as db:
+            db.execute("UPDATE messages SET lease_until = 1 WHERE id = ?", (ident,))
+        claim, = network.bus.inbox(saved.id, push=True)
+        network.deliver(network.conversation("s1"), claim)
+        self.assertEqual(ctx.injected, [])
+        self.assertEqual(status(ident), "delivered")
 
     def test_a_fifo_push_is_not_injected_again_after_its_claim_expires_during_restart(self):
         ctx, old, saved = self.save_telegram()
