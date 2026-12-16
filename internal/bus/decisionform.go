@@ -324,8 +324,11 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 	default:
 		return "", nil
 	}
-	if len(check.missing) != 0 && cfg.Mode == "enforce" {
-		return "", decisionFormError(check.teach(m.To, false))
+	refuse := len(check.missing) != 0 && cfg.Mode == "enforce"
+	// An urgent ask isn't held up by a resend: a p0 goes, warned, and is still recorded as incomplete.
+	urgent := refuse && m.Priority == "p0"
+	if refuse && !urgent {
+		return "", decisionFormError(check.teach(m.To, false, false))
 	}
 	if m.Meta == nil {
 		m.Meta = make(map[string]string)
@@ -344,7 +347,7 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 	}
 	var note []string
 	if len(check.missing) != 0 {
-		note = append(note, check.teach(m.To, true))
+		note = append(note, check.teach(m.To, true, urgent))
 	}
 	if len(check.lint) != 0 {
 		note = append(note, "form: "+strings.Join(formLintLabels(check.lint), " · "))
@@ -370,10 +373,13 @@ DOOR: one-way | two-way (<why>) · UNDO: <rollback, or "cannot be undone">
 WAIT: holding, nothing happens until you reply | by <time ICT>, else <safe default>
 CONFIDENCE: high | medium | low, resting on <claim>. GAPS: <unknowns>`
 
-func (check formCheck) teach(owner string, sent bool) string {
+func (check formCheck) teach(owner string, sent, urgent bool) string {
 	display := strings.ToUpper(owner[:1]) + owner[1:]
 	intro := "Not sent: a"
-	if sent {
+	switch {
+	case sent && urgent:
+		intro = "Sent because it is p0, but only p0 skips the form:\nA"
+	case sent:
 		intro = "Sent, but in enforce mode this would be refused:\nA"
 	}
 	note := fmt.Sprintf("%s decision for %s must start with the decision block (skill decision-memo).", intro, owner)

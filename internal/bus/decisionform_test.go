@@ -340,3 +340,23 @@ func TestALineNamedLikeASectionAboveTheBlockDoesNotEndIt(t *testing.T) {
 		}
 	}
 }
+
+func TestEnforceModeWarnsAndDeliversAP0DecisionWithoutTheForm(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	ctx := t.Context()
+	setFormState(t, st, `{"mode":"enforce","owners":["eva"]}`)
+	content := withoutFormLine(goodDecision, "WAIT")
+	m, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Priority: "p0", Content: content, KindAware: true})
+	if err != nil || m.Priority != "p0" || m.Meta["form"] != "incomplete" || m.Meta["form_missing"] == "" ||
+		!strings.Contains(m.Note, "Sent because it is p0, but only p0 skips the form:") {
+		t.Fatalf("p0 in enforce mode = %+v, %v; want delivered, warned and recorded incomplete", m, err)
+	}
+	for _, priority := range []string{"p1", "p3", ""} {
+		_, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Priority: priority, Content: content, KindAware: true})
+		if !bus.IsDecisionFormError(err) {
+			t.Errorf("%q in enforce mode: %v; want refused", priority, err)
+		}
+	}
+}

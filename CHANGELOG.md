@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- In decision-form enforce mode, a p0 decision without the form is delivered with a warning and recorded as incomplete instead of being returned; p1 and p3 are still returned.
 - A p3 held for an idle Hermes conversation goes out within an hour instead of up to 12 hours, and a message sent as `kind=question` goes at least as p1. Active conversations keep their digest.
 - The Hermes plugin shows decision-form badges on messages and long-message pointers, and its send tool explains the decision block required for owner decisions.
 - `birdie why` searches saved decision memos, owner replies, and local ADRs.
