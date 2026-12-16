@@ -324,11 +324,16 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 	default:
 		return "", nil
 	}
-	refuse := len(check.missing) != 0 && cfg.Mode == "enforce"
 	// An urgent ask isn't held up by a resend: a p0 goes, warned, and is still recorded as incomplete.
-	urgent := refuse && m.Priority == "p0"
-	if refuse && !urgent {
+	urgent := m.Priority == "p0"
+	if len(check.missing) != 0 && cfg.Mode == "enforce" && !urgent {
 		return "", decisionFormError(check.teach(m.To, false, false))
+	}
+	// A one-way decision waits for a reply, so a p0 that skips the refusal loses its deadline:
+	// silence must never count as consent to something that can't be undone.
+	dropped := cfg.Mode == "enforce" && urgent && slices.Contains(check.missing, noProceedAt) && m.Meta["proceed_at"] != ""
+	if dropped {
+		delete(m.Meta, "proceed_at")
 	}
 	if m.Meta == nil {
 		m.Meta = make(map[string]string)
@@ -348,6 +353,9 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 	var note []string
 	if len(check.missing) != 0 {
 		note = append(note, check.teach(m.To, true, urgent))
+	}
+	if dropped {
+		note = append(note, "proceed_at removed: a one-way decision waits for a reply.")
 	}
 	if len(check.lint) != 0 {
 		note = append(note, "form: "+strings.Join(formLintLabels(check.lint), " · "))
@@ -378,7 +386,7 @@ func (check formCheck) teach(owner string, sent, urgent bool) string {
 	intro := "Not sent: a"
 	switch {
 	case sent && urgent:
-		intro = "Sent because it is p0, but only p0 skips the form:\nA"
+		intro = "Sent (a p0 is never returned), but it needs the form:\nA"
 	case sent:
 		intro = "Sent, but in enforce mode this would be refused:\nA"
 	}
