@@ -972,11 +972,12 @@ func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now tim
 	return gate == "", err
 }
 
-func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (int, error) {
+func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (bus.InboxCounts, error) {
 	where, args := inboxWhere(f, now)
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages m WHERE`+where, args...).Scan(&n)
-	return n, err
+	var counts bus.InboxCounts
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END)
+		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent)
+	return counts, err
 }
 
 func (s *SQLite) CountSent(ctx context.Context, from, to, fromSession, toSession string, since time.Time) (int, error) {

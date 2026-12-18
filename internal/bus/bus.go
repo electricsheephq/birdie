@@ -1013,10 +1013,21 @@ func (b *Bus) SetPullOnly(ctx context.Context, addr string, on bool) (Session, e
 
 // Unread counts what the receiver would get from ReceiveFor right now.
 func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
+	counts, err := b.UnreadCounts(ctx, in)
+	return counts.Unread, err
+}
+
+type InboxCounts struct {
+	Unread int
+	Urgent int
+}
+
+// UnreadCounts also counts the ready mail within the same inbox: p0, p1 and unranked, which no digest holds.
+func (b *Bus) UnreadCounts(ctx context.Context, in ReceiveInput) (InboxCounts, error) {
 	now := b.now()
 	f, err := b.claimFilter(ctx, in, now)
 	if err != nil {
-		return 0, err
+		return InboxCounts{}, err
 	}
 	f.RespectHold = in.Session != ""
 	return b.store.CountInbox(ctx, f, now)

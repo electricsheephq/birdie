@@ -30,12 +30,13 @@ behind a turn already running. It never changes a turn in progress.
 with no restart. It then reads its messages with `birdie_check_inbox`.
 
 A pushed message counts as delivered once a turn shows it, not when Hermes says yes
-to it: Hermes can accept a push and still drop its turn. One that no turn shows
-within 10 minutes goes back to the inbox, and the conversation is reported as pull,
-so new senders are told it only gets messages when it checks. With waking on, its
-next turn turns waking back on, and the waiting messages are pushed again. A Hermes
-that doesn't pass the turn's user message to plugins still has a push count as
-delivered when it says yes.
+to it: Hermes can accept a push and still drop its turn. The plugin gives a push
+back after 10 minutes without a running turn, or after two hours from the push,
+whichever comes first. The conversation then reports as pull. With waking allowed,
+the next turn or a heartbeat after 10 minutes restarts delivery. If a heartbeat
+sees claimable p0 or p1 mail, it restarts delivery right away. A pull-only session
+keeps reading through `birdie_check_inbox`. A Hermes that doesn't pass the turn's
+user message to plugins counts a push as delivered when it says yes.
 
 Hermes keeps the agent's token itself, as its `BIRDIE_HERMES_TOKEN` secret. Setup
 doesn't read or write Hermes's `.env`, so if Hermes doesn't have the token yet, setup
