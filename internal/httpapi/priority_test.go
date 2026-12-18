@@ -213,6 +213,60 @@ func TestTheSessionsAPIOnlyCountsQueuedMailForTheAddressedSession(t *testing.T) 
 	checkHeld(map[string]float64{"bob/desk": 3, "alice/desk": 1})
 }
 
+func TestUrgentUnreadCountsOnlyClaimablePriorityMailForTheSession(t *testing.T) {
+	api, b := priorityAPI(t)
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	b.Now = func() time.Time { return now }
+	for _, session := range []string{"desk", "other"} {
+		if err := b.ReportSession(ctx, "bob", session, bus.SessionInput{Tier: bus.TierPull}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(to, priority string) bus.Message {
+		t.Helper()
+		m, err := b.Send(ctx, "alice", bus.SendInput{To: to, Content: "update", Priority: priority})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	claim := func(m bus.Message) {
+		t.Helper()
+		msgs, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "bob", Session: "desk", Thread: m.ThreadID, Lease: time.Minute})
+		if err != nil || len(msgs) != 1 || msgs[0].ID != m.ID {
+			t.Fatalf("claim = %+v, %v", msgs, err)
+		}
+	}
+	delivered := send("bob/desk", "p0")
+	claim(delivered)
+	if err := b.Ack(ctx, "bob", delivered.ID); err != nil {
+		t.Fatal(err)
+	}
+	claim(send("bob/desk", "p1"))
+	send("bob/desk", "p0")
+	send("bob/desk", "p1")
+	send("bob/desk", "p3")
+	send("bob/desk", "")
+	send("bob/other", "p0")
+	check := func(query string, want map[string]int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/unread?session=desk"+query, nil)
+		req.Header.Set("Authorization", "Bearer bob-tok")
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, req)
+		var got map[string]int
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil || !maps.Equal(got, want) {
+			t.Errorf("unread %q = HTTP %d %q, want %v", query, rec.Code, rec.Body, want)
+		}
+	}
+	check("", map[string]int{"unread": 4})
+	check("&urgent=1", map[string]int{"unread": 4, "urgent": 3})
+	now = now.Add(time.Minute)
+	check("&urgent=1", map[string]int{"unread": 5, "urgent": 4})
+	check("&urgent=1", map[string]int{"unread": 5, "urgent": 4})
+}
+
 type failedInboxWriter struct {
 	*httptest.ResponseRecorder
 	beforeFailure func()

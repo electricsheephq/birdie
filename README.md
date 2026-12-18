@@ -531,6 +531,8 @@ that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
 client shows `meta.proceed_at` to its model or user: without it, silence never
 counts as consent.
 
+Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
+
 ### Weekly inbox report
 
 `birdie report [--db PATH] [--to AGENT] [--since T] [--until T] [--json] [--out FILE]`

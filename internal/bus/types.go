@@ -427,7 +427,7 @@ type Store interface {
 	// duration means nothing was claimed and says when to check again.
 	ClaimInbox(ctx context.Context, f ClaimFilter, now time.Time) ([]Message, time.Duration, error)
 	// CountInbox counts what ClaimInbox would take.
-	CountInbox(ctx context.Context, f ClaimFilter, now time.Time) (int, error)
+	CountInbox(ctx context.Context, f ClaimFilter, now time.Time) (InboxCounts, error)
 	// InboxAllowsHeld checks the position gate without claiming or settling mail.
 	InboxAllowsHeld(ctx context.Context, f ClaimFilter, now time.Time) (bool, error)
 	// CountSent counts messages between the two agents since a time. The
