@@ -340,3 +340,46 @@ func TestALineNamedLikeASectionAboveTheBlockDoesNotEndIt(t *testing.T) {
 		}
 	}
 }
+
+func TestEnforceModeWarnsAndDeliversAP0DecisionWithoutTheForm(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	ctx := t.Context()
+	setFormState(t, st, `{"mode":"enforce","owners":["eva"]}`)
+	content := withoutFormLine(goodDecision, "WAIT")
+	m, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Priority: "p0", Content: content, KindAware: true})
+	if err != nil || m.Priority != "p0" || m.Meta["form"] != "incomplete" || m.Meta["form_missing"] == "" ||
+		!strings.Contains(m.Note, "Sent (a p0 is never returned), but it needs the form:") {
+		t.Fatalf("p0 in enforce mode = %+v, %v; want delivered, warned and recorded incomplete", m, err)
+	}
+	for _, priority := range []string{"p1", "p3", ""} {
+		_, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Priority: priority, Content: content, KindAware: true})
+		if !bus.IsDecisionFormError(err) {
+			t.Errorf("%q in enforce mode: %v; want refused", priority, err)
+		}
+	}
+}
+
+func TestAP0OneWayDecisionInEnforceModeLosesItsDeadline(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1
+	addAgent(t, st, "eva", nil)
+	ctx := t.Context()
+	oneWay := strings.Replace(goodDecision, "DOOR: two-way (bends the 75 GiB store-copy floor)", "DOOR: one-way (the copies can't be recalled)", 1)
+	at := time.Now().Add(time.Hour).Format(time.RFC3339)
+	setFormState(t, st, `{"mode":"enforce","owners":["eva"]}`)
+	m, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Priority: "p0", Content: oneWay, ProceedAt: at, KindAware: true})
+	if err != nil || m.Meta["proceed_at"] != "" || !m.ProceedAt().IsZero() || m.Meta["form"] != "incomplete" ||
+		!strings.Contains(m.Note, "proceed_at removed: a one-way decision waits for a reply.") {
+		t.Fatalf("one-way p0 with proceed_at in enforce mode = %+v, %v; want delivered without its deadline", m, err)
+	}
+	if _, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Priority: "p1", Content: oneWay, ProceedAt: at, KindAware: true}); !bus.IsDecisionFormError(err) {
+		t.Fatalf("one-way p1 with proceed_at in enforce mode: %v; want refused", err)
+	}
+	setFormState(t, st, `{"mode":"warn","owners":["eva"]}`)
+	w, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Priority: "p0", Content: withoutFormLine(goodDecision, "WAIT"), KindAware: true})
+	if err != nil || strings.Contains(w.Note, "would be refused") || !strings.Contains(w.Note, "a p0 is never returned") {
+		t.Fatalf("warn-mode p0 note = %q, %v", w.Note, err)
+	}
+}

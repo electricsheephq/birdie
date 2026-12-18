@@ -509,6 +509,8 @@ turn recording back on. Shadow is the default.
 - `birdie decisions mode [off|warn|enforce]` shows or changes the decision
   form mode. The default is `warn`. In `enforce`, incomplete decisions to
   configured owners are returned to the sender with the decision-memo template.
+  A p0 is never returned: it is delivered with the same warning and recorded as
+  incomplete, so an urgent ask doesn't wait for a resend.
 - `birdie decisions config [show|set KEY VALUE]` displays or changes the
   form rules. Use the names shown in the JSON output. List values accept
   comma-separated text or JSON arrays, for example `set owners eva,alex`.
