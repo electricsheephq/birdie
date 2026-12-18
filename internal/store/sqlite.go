@@ -1052,6 +1052,17 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
+func (s *SQLite) Renew(ctx context.Context, id, agent string, current, now, until int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE messages SET lease_until = ?5
+		WHERE recipient = ?2 AND status = 'claimed' AND (id = ?1 OR folded_into = ?1)
+		  AND lease_until = ?3 AND lease_until > ?4 AND lease_until < ?5`, id, agent, current, now, until)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func settledIDs(rows *sql.Rows, err error) ([]string, error) {
 	if err != nil {
 		return nil, err

@@ -482,8 +482,9 @@ RFC3339 time up to seven days away, and say the time in the message. The
 recipient can object by replying before then, starting `HOLD`, or let the
 sender go ahead sooner by calling `ack_message` without a note. At the
 deadline, read the thread once. A receipt that says delivered with no reply
-means Birdie handed the message to the recipient's host at least ten minutes
-before the deadline. The host may still be holding it for its user. That
+means the recipient's client confirmed delivery at least ten minutes before
+the deadline. Hermes typically confirms pushes at turn end. The recipient's
+user may still need to read the message. That
 receipt or an acknowledgement counts as consent only for actions inside your
 existing authority. Silence counts as consent only when the recipient's client
 said it shows deadlines. Silence or an ack never counts as consent for

@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,7 +376,20 @@ func TestHermesPlugin(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	b := bus.New(st, log)
 	b.LoopLimit = -1 // the tests send more than a loop allows
-	srv := httptest.NewServer(httpapi.New(b, log))
+	var clockOffset atomic.Int64
+	b.Now = func() time.Time { return time.Now().Add(time.Duration(clockOffset.Load()) * time.Second) }
+	mux := http.NewServeMux()
+	mux.Handle("/", httpapi.New(b, log))
+	mux.HandleFunc("POST /test/clock", func(w http.ResponseWriter, r *http.Request) {
+		seconds, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 32)
+		if err != nil {
+			http.Error(w, "expected clock offset in seconds", http.StatusBadRequest)
+			return
+		}
+		clockOffset.Store(seconds)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	cmd := exec.CommandContext(ctx, python, "-I", filepath.Join("..", "..", "integrations", "hermes", "test_plugin.py"))

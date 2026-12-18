@@ -37,6 +37,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /v1/unread", s.auth(s.unread))
 	mux.HandleFunc("POST /v1/messages/{id}/ack", s.auth(s.ack))
 	mux.HandleFunc("POST /v1/messages/{id}/nack", s.auth(s.nack))
+	mux.HandleFunc("POST /v1/messages/{id}/renew", s.auth(s.renew))
 	mux.HandleFunc("POST /v1/messages/{id}/acknowledge", s.auth(s.acknowledge))
 	mux.HandleFunc("PUT /v1/sessions/{id}", s.auth(s.reportSession))
 	mux.HandleFunc("PUT /v1/sessions/{id}/hold", s.auth(s.setHold))
@@ -169,6 +170,35 @@ func (s *server) ack(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 
 func (s *server) nack(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	s.settle(w, r, a, s.b.Nack)
+}
+
+func (s *server) renew(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	query := r.URL.Query()
+	current, err := strconv.ParseInt(query.Get("lease_until"), 10, 64)
+	if err != nil || current <= 0 {
+		s.fail(w, errors.Join(bus.ErrInvalid, errors.New("lease_until must be a positive timestamp")))
+		return
+	}
+	var seconds uint64
+	if v := query.Get("lease"); v != "" {
+		seconds, err = strconv.ParseUint(v, 10, 64)
+		if err != nil || seconds == 0 {
+			s.fail(w, errors.Join(bus.ErrInvalid, errors.New("lease must be a positive whole number of seconds")))
+			return
+		}
+	}
+	until, err := s.b.Renew(r.Context(), a.Name, r.PathValue("id"), current, seconds)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if until == 0 {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"code": "claim_changed", "error": "The claim changed or expired. Use the current claim to renew it.",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"lease_until": until})
 }
 
 func (s *server) settle(w http.ResponseWriter, r *http.Request, a bus.Agent, call func(context.Context, string, string, ...int64) error) {

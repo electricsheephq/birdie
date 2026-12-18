@@ -1120,9 +1120,29 @@ func (b *Bus) Ack(ctx context.Context, agent, id string, lease ...int64) error {
 	return b.settle(ctx, agent, id, true, lease)
 }
 
-// Nack returns a claimed message to the queue because it couldn't be shown.
+// Nack returns a claimed message to the queue for another delivery attempt.
 func (b *Bus) Nack(ctx context.Context, agent, id string, lease ...int64) error {
 	return b.settle(ctx, agent, id, false, lease)
+}
+
+// Renew extends a live claim and returns its new Unix millisecond deadline, or
+// zero if the caller no longer holds that version of the claim.
+func (b *Bus) Renew(ctx context.Context, agent, id string, current int64, seconds uint64) (int64, error) {
+	if seconds == 0 {
+		seconds = 120
+	}
+	// The conversion sits under the comparison, so code scanning sees the bound (it does not read min()).
+	ttl := 600 * time.Second
+	if seconds < 600 {
+		ttl = time.Duration(seconds) * time.Second
+	}
+	now := b.now()
+	until := now.Add(ttl).UnixMilli()
+	renewed, err := b.store.Renew(ctx, id, agent, current, now.UnixMilli(), until)
+	if err != nil || !renewed {
+		return 0, err
+	}
+	return until, nil
 }
 
 func (b *Bus) settle(ctx context.Context, agent, id string, ok bool, lease []int64) error {

@@ -29,10 +29,16 @@ behind a turn already running. It never changes a turn in progress.
 `birdie session pull-only hermes/NAME on` stops one conversation from being woken,
 with no restart. It then reads its messages with `birdie_check_inbox`.
 
-A pushed message counts as delivered once a turn shows it, not when Hermes says yes
-to it: Hermes can accept a push and still drop its turn. The plugin gives a push
-back after 10 minutes without a running turn, or after two hours from the push,
-whichever comes first. The conversation then reports as pull. With waking allowed,
+A pushed message normally counts as delivered when the turn that shows it finishes.
+A failed turn puts it back in the inbox for up to two retries. An interruption, a
+reply on birdie, or an explicit acknowledgement confirms delivery. If a turn
+has no end event, the next turn or the silence limit confirms delivery when
+Hermes produced a reply and returns the message otherwise. On Hermes versions
+without an end hook, showing the message confirms delivery.
+An incoming message can interrupt a turn without an end event, so the interrupted push is shown again at most twice.
+
+The plugin gives an unshown push back after 10 minutes without a running turn or
+two hours after the push, whichever comes first. The conversation then reports as pull. With waking allowed,
 the next turn or a heartbeat after 10 minutes restarts delivery. If a heartbeat
 sees claimable p0 or p1 mail, it restarts delivery right away. A pull-only session
 keeps reading through `birdie_check_inbox`. A Hermes that doesn't pass the turn's

@@ -444,6 +444,7 @@ type Store interface {
 	// back to queued. A nonzero leaseUntil identifies the claim to settle.
 	// It returns the IDs moved, including any rows folded into the lead.
 	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error)
+	Renew(ctx context.Context, id, agent string, current, now, until int64) (bool, error)
 	MarkAcked(ctx context.Context, id, agent, session, note string, at time.Time) error
 	// MarkReplied records that agent answered the message and reports whether
 	// the row changed. For claimed or queued messages, a nonempty session
