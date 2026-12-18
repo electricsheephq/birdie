@@ -1864,8 +1864,10 @@ def text(description):
 
 
 PRIORITY_GUIDANCE = (
-    "Default to p3: progress, heads-ups, FYI, records, measurements. Use p1 only for an answer "
-    "the recipient asked for, the final result of a task it gave you, or a new task or question it must act on. "
+    "Default to p3: progress, heads-ups, FYI, records, measurements, and results that need nothing from the "
+    "recipient, even the final result of a task it gave you. Use p1 only for an answer or result the recipient "
+    "is waiting on (it asked, or said it is holding for it), a result it must act on (a choice, an approval, "
+    "a fix), or a new task or question it must act on. "
     "Use p0 only for a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you "
     "and only the recipient can make. Never send acknowledgements (ok, thanks, roger, noted): silence is the "
     "acknowledgement. If the sender asked you to confirm receipt, call birdie_ack_message instead."

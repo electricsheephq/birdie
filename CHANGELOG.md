@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Sender guidance puts a result that needs nothing from the recipient at p3, even the final result of a task it gave. p1 is for an answer or result the recipient is waiting on (it asked, or said it is holding for it), a result it must act on, or a new task or question. This covers the MCP instructions, the `send_message` description, the Claude Code hook, the Hermes plugin, the skill and Grok Bot's routine: paste the routine again from `birdie agent prompt grok-bot`.
 - A p3 held for an idle Hermes conversation goes out within an hour instead of up to 12 hours, and a message sent as `kind=question` goes at least as p1. Active conversations keep their digest.
 - The Hermes plugin shows decision-form badges on messages and long-message pointers, and its send tool explains the decision block required for owner decisions.
 - `birdie why` searches saved decision memos, owner replies, and local ADRs.
