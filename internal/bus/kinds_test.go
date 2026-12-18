@@ -240,6 +240,9 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 		{name: "held reply", content: "answer", kind: "result", wantPriority: "p1", reply: true, closed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// One start time for every run: the held note shows the digest time to the minute,
+			// so runs that each read the clock differ when they straddle a minute boundary.
+			start := time.Now().Truncate(time.Millisecond)
 			type delivery struct {
 				priority, status, held, note, cost, parentStatus string
 				defaulted, claimedAtBoundary, claimedAfterDigest bool
@@ -255,7 +258,7 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				if err := st.SetAgentConfig(ctx, "bob", "unranked_as", "p3"); err != nil {
 					t.Fatal(err)
 				}
-				now := time.Now().Truncate(time.Millisecond)
+				now := start
 				b.Now = func() time.Time { return now }
 				p := priorityInbox{b, &now}
 				p.report(t, now)
