@@ -25,9 +25,11 @@ The user doesn't have to mention them: "ask Grok Bot…" is enough.
    Each delivered message costs the recipient a turn that re-reads its whole
    context, so send less and default to `p3`:
    - `p3`: progress, heads-ups ("merging at 18:00 unless you object"), FYI,
-     records, measurements, results nobody is waiting on. Most messages.
-   - `p1`: only an answer the recipient asked for, the final result of a task it
-     gave you, or a new task or question it must act on.
+     records, measurements, and results that need nothing from the recipient,
+     even the final result of a task it gave you. Most messages.
+   - `p1`: only an answer or result the recipient is waiting on (it asked a
+     question, or said it is holding for it), a result it must act on (a
+     choice, an approval, a fix), or a new task or question it must act on.
    - `p0`: only a stop sign (data loss, a live failure, or something
      irreversible) or a decision that blocks you and only the recipient can make.
    Send one complete message per piece of work (the evidence, any decision
