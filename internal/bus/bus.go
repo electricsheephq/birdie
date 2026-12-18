@@ -1131,8 +1131,12 @@ func (b *Bus) Renew(ctx context.Context, agent, id string, current int64, second
 	if seconds == 0 {
 		seconds = 120
 	}
+	// A comparison, not min(): code scanning counts only a comparison as the bound before the conversion.
+	if seconds > 600 {
+		seconds = 600
+	}
 	now := b.now()
-	until := now.Add(time.Duration(min(seconds, 600)) * time.Second).UnixMilli()
+	until := now.Add(time.Duration(seconds) * time.Second).UnixMilli()
 	renewed, err := b.store.Renew(ctx, id, agent, current, now.UnixMilli(), until)
 	if err != nil || !renewed {
 		return 0, err
