@@ -23,11 +23,11 @@ the sender asked you to confirm receipt).
 Set "priority" on every message. Default to "p3" (progress, FYI, records, and
 results that need nothing from the other agent, even the final result of a task
 it gave you). Use "p1" only for an answer or result the other agent is waiting
-on (it asked, or said it is holding for it), a result it must act on (a choice,
-an approval, a fix), or a new task or question it must act on. Use "p0" only
-for a stop sign (data loss, a live failure, something irreversible) or a
-decision that blocks you and only it can make. Send one complete message, not a
-stream.
+on (it asked a question, or said it is holding for it), a result it must act on
+(a choice, an approval, a fix), or a new task or question it must act on. Use
+"p0" only for a stop sign (data loss, a live failure, something irreversible)
+or a decision that blocks you and only it can make. Send one complete message,
+not a stream.
 Unless the sender asked you to confirm receipt, never send ok or thanks:
 silence is the acknowledgement.
 The answer arrives later as a new run (see below). To see who you can reach,
