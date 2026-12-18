@@ -6,6 +6,8 @@ Decisions that agents sent to an owner rarely said how to reply or how to undo t
 
 The check starts in warn mode: the message is delivered, the sender is told what is missing, and the owner sees a badge. Enforce mode refuses an incomplete message without waking the owner. Only the owner switches to it, once 80% of decisions pass for 2 days in `birdie decisions report`.
 
+Amended 2026-12-16 (Ref: birdie:msg_c62b79ac9103b5b1b23fd20a): enforce mode never returns a p0, so an urgent ask doesn't wait for a resend. A p0 without the form is delivered with the warning and recorded as incomplete. A one-way p0 loses its `proceed_at`, so it still never goes ahead on silence.
+
 A one-way door must say `WAIT: holding`, so it never goes ahead on silence. The reminder to use the block is in the `send_message` tool's description of `kind=decision`, not in the server instructions, which are near Claude Code's 4,096-character limit.
 
 Rejected:

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- In decision-form enforce mode, a p0 decision without the form is delivered with a warning and recorded as incomplete instead of being returned; a one-way one also loses its `proceed_at`, so silence can't count as consent. p1 and p3 are still returned.
 - Hermes: a push stays pending while the conversation runs a turn (until the turn ends, or has made no model request and run no tool for 30 minutes; two hours in all), and a conversation that fell back to pull retries push after 10 minutes, or on the next heartbeat when p0, p1 or unranked mail waits. `/v1/unread?urgent=1` counts that mail.
 - Sender guidance puts a result that needs nothing from the recipient at p3, even the final result of a task the recipient gave. p1 is for an answer or result the recipient is waiting on (it asked a question, or said it is holding for it), a result it must act on, or a new task or question it must act on. A recipient with reply lift on, the default, still gets a p3 reply raised to p1 when it goes back to the session that sent the message and is the first reply to it. This covers the MCP instructions, the `send_message` description, the Claude Code hook, the Hermes plugin, the skill, the README and Grok Bot's routine: paste the routine again from `birdie agent prompt grok-bot`.
 - A p3 held for an idle Hermes conversation goes out within an hour instead of up to 12 hours, and a message sent as `kind=question` goes at least as p1. Active conversations keep their digest.
