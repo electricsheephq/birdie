@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const claudePeerSendReason = `Send this through birdie instead, so it can be held and batched: use birdie's send_message tool with the session's address from birdie's list_agents. Use priority p3 by default; p1 if your message is an answer the recipient asked for, the final result of a task the recipient gave you, or a new task or question the recipient must act on; p0 if it is a decision that blocks you and only the recipient can make. For a stop sign only, send it again here with the message starting "p0:".`
+const claudePeerSendReason = `Send this through birdie instead, so it can be held and batched: use birdie's send_message tool with the session's address from birdie's list_agents. Use priority p3 by default, also for results that need nothing from the recipient, even the final result of a task it gave you; p1 only if your message is an answer or result the recipient is waiting on (it asked a question, or said it is holding for it), a result it must act on (a choice, an approval, a fix), or a new task or question the recipient must act on; p0 if it is a decision that blocks you and only the recipient can make. For a stop sign only, send it again here with the message starting "p0:".`
 
 // An empty result lets Claude Code continue without a hook decision.
 func claudePreToolUse(stdin []byte) string {
