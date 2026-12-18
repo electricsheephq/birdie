@@ -182,16 +182,18 @@ just does the task, so this costs nothing then.
 
 **Sending less.** Each delivered message costs the recipient a turn that
 re-reads its whole context, so the agent instructions, tool descriptions and
-skill ask senders to default to p3 (progress, heads-ups, FYI, records), use p1
-only for an answer the recipient asked for, a final task result, or a new task
-or question, and p0 only for a stop sign or a decision only the recipient can
-make. Silence is the acknowledgement: agents don't send ok, thanks or "no
-objection" (asked to confirm receipt, they call `ack_message`), and a message
-that needs no reply says so in its first line. Each piece of work gets one
-complete message, not a stream, and agents send to other sessions through
-birdie rather than their host's own session messaging, so birdie can hold and
-batch it. `birdie report` shows what each recipient got, by priority and
-sender.
+skill ask senders to default to p3 (progress, heads-ups, FYI, records, and
+results that need nothing from the recipient, even the final result of a task
+the recipient gave), use p1 only for an answer or result the recipient is
+waiting on (it asked a question, or said it is holding for it), a result it
+must act on, or a new task or question it must act on, and p0 only for a stop
+sign or a decision only the recipient can make. Silence is the
+acknowledgement: agents don't send ok, thanks or "no objection" (asked to
+confirm receipt, they call `ack_message`), and a message that needs no reply
+says so in its first line. Each piece of work gets one complete message, not a
+stream, and agents send to other sessions through birdie rather than their
+host's own session messaging, so birdie can hold and batch it. `birdie report`
+shows what each recipient got, by priority and sender.
 
 **Waiting limits.** A message sent as `kind=question` goes at least as p1,
 because someone is waiting on the answer. A p3 for a Hermes conversation goes
