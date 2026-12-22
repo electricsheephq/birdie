@@ -43,6 +43,13 @@ type Host interface {
 	Observe(meta json.RawMessage)
 }
 
+// claimHost can submit several messages as one frame at a known position.
+type claimHost interface {
+	Host
+	position() (string, error)
+	pushClaim(ctx context.Context, session, at string, msgs []bus.Message) (shown, returned []bus.Message, err error)
+}
+
 // ErrOtherConversation is Push refusing a message taken for a conversation
 // the host no longer serves.
 var ErrOtherConversation = errors.New("the session has moved to another conversation")
@@ -292,7 +299,7 @@ func (h *claudeHost) Push(ctx context.Context, session string, m bus.Message) er
 	return err
 }
 
-const claudeFrameSeparator = "\n\n"
+const frameSeparator = "\n\n"
 const digestHeader = "Digest: %d updates. Triage them: act only on what needs you"
 const digestNoReply = "; most need no reply"
 
@@ -345,6 +352,22 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	if len(shown) == 0 {
 		return nil, returned, nil
 	}
+	text = claimFrame(shown, text, bus.MaxPushFrameBytes)
+	returned = append(returned, shown[len(text):]...)
+	shown = shown[:len(text)]
+	frame, err := encodeClaudeFrame(text)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err = conn.Write(append(frame, '\n')); err != nil {
+		return nil, nil, err
+	}
+	return shown, returned, nil
+}
+
+// claimFrame takes a nonempty claim, limits its prefix to the transport budget
+// and counts only the digest entries that fit. It edits the rendered text in place.
+func claimFrame(shown []bus.Message, text []string, limit int) []string {
 	// Keep the claim in order. The first member always goes through,
 	// and PushText already replaces individually oversized bodies.
 	first := slices.IndexFunc(shown, func(m bus.Message) bool { return m.Digest })
@@ -353,9 +376,8 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 		size += len(fmt.Sprintf(digestHeader+digestNoReply+".\n", digestCount(shown[first:])))
 	}
 	for i := 1; i < len(text); i++ {
-		size += len(claudeFrameSeparator) + len(text[i])
-		if size > bus.MaxPushFrameBytes {
-			returned = append(returned, shown[i:]...)
+		size += len(frameSeparator) + len(text[i])
+		if size > limit {
 			shown, text = shown[:i], text[:i]
 			break
 		}
@@ -367,14 +389,7 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 		}
 		text[first] = header + ".\n" + text[first]
 	}
-	frame, err := encodeClaudeFrame(text)
-	if err != nil {
-		return nil, nil, err
-	}
-	if _, err = conn.Write(append(frame, '\n')); err != nil {
-		return nil, nil, err
-	}
-	return shown, returned, nil
+	return text
 }
 
 func digestCount(msgs []bus.Message) (count int) {
@@ -400,7 +415,7 @@ func (h *claudeHost) pushEntry(session string) (claudeEntry, error) {
 func encodeClaudeFrame(text []string) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"type":    "user",
-		"message": map[string]string{"role": "user", "content": strings.Join(text, claudeFrameSeparator)},
+		"message": map[string]string{"role": "user", "content": strings.Join(text, frameSeparator)},
 	})
 }
 
@@ -438,8 +453,12 @@ const maxPushBytes = 100 << 10
 
 // PushText is what a push puts into a conversation for m.
 func PushText(m bus.Message) string {
+	return pushTextLimit(m, maxPushBytes)
+}
+
+func pushTextLimit(m bus.Message, limit int) string {
 	text := MessageText(m)
-	if m.ContentBytes > 0 || len(text) > maxPushBytes {
+	if m.ContentBytes > 0 || len(text) > limit {
 		answer := ", and answer with"
 		if quiet := noReplyNeeded(m); quiet != "" {
 			answer = ". " + quiet + " To reply, use"
@@ -504,12 +523,40 @@ func (h *codexHost) Tier() string {
 	return bus.TierPush
 }
 
+// The CLI queues input behind the current turn, even for urgent messages.
+// Use the bus's turn policy so a stream of updates can share one wakeup.
+func (h *codexHost) position() (string, error) { return bus.Turn, nil }
+
+func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus.Message) (shown, returned []bus.Message, err error) {
+	limit := maxPushBytes
+	if runtime.GOOS == "windows" {
+		// Reserve room for UTF-16 command-line quoting, even for the first member.
+		limit = 14 << 10
+	}
+	text := make([]string, len(msgs))
+	for i, m := range msgs {
+		text[i] = pushTextLimit(m, limit)
+	}
+	text = claimFrame(msgs, text, limit)
+	if err := h.queue(ctx, session, strings.Join(text, frameSeparator)); err != nil {
+		return nil, nil, err
+	}
+	return msgs[:len(text)], msgs[len(text):], nil
+}
+
 func (h *codexHost) Push(ctx context.Context, session string, m bus.Message) error {
+	_, _, err := h.pushClaim(ctx, session, bus.Turn, []bus.Message{m})
+	return err
+}
+
+func (h *codexHost) queue(ctx context.Context, session, text string) error {
+	if h.noPush {
+		return errors.New("Codex push disabled")
+	}
 	thread := h.current()
 	if thread == "" || thread != session {
 		return ErrOtherConversation
 	}
-	text := PushText(m)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text)

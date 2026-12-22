@@ -324,9 +324,17 @@ birdie agent add grok --acp "grok agent stdio" --cwd ~/grok-work \
 Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 works the same way, e.g. Codex via `codex-acp` once installed.
 
-**Codex, interactively.** Messages wake an open session, once it has used an
-birdie tool at least once; that's how the bridge learns which conversation
-it's in. Until then they wait.
+**Codex, interactively.** Run a Birdie tool such as `check_inbox` once in an
+open thread so the bridge learns its ID. With `codex` on the bridge's PATH,
+Birdie uses `codex queue`. An idle thread can start a turn on its next queue
+check. A busy thread finishes its current turn first. Messages that fit in
+one delivery batch share a queue entry. Routine P3 updates can wait for a
+digest. Queue acceptance does not prove that a turn ran or that a closed
+thread reopened. The bridge does not launch a separate daemon.
+
+If you configured `--no-push`, remove it from the Birdie MCP arguments to
+enable this behavior when the bridge next starts. A session explicitly set
+to pull-only still waits for `check_inbox`.
 
 ```sh
 birdie setup codex
@@ -559,7 +567,7 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
 | A message went to the wrong session | `birdie session list` shows each session's address and the default; choose one with `session default`, or address it as `agent/name#id` |
 | `session_required` sending to `claude` | Claude sessions take messages one by one: send to an address from `birdie session list` |
 | Claude never wakes up | `session list` shows it as `push`. If it shows `pull` or isn't listed, restart it. `claude -p` runs can't be woken |
-| Codex shows `pull` | It hasn't used a birdie tool yet; ask it to run `list_agents` |
+| Codex shows `pull` | Run `check_inbox` once, then check `--no-push`, pull-only settings and the bridge's PATH |
 | `birdie ui` says the web app is missing | The service is running an older birdie. Restart it with this one: `birdie service install` |
 | The web app asks you to sign in | Run `birdie ui` again. Each link works once, within 10 minutes |
 | A message never arrived | `birdie thread MSG_ID` shows how far it got and which session took it. `birdie status` lists everything still waiting |

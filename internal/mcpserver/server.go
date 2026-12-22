@@ -496,22 +496,22 @@ func (s *Server) pump(ctx context.Context) {
 			continue
 		}
 		polled, pollConv := s.acting()
-		claude, _ := s.currentHost().(*claudeHost)
+		batchHost, _ := s.currentHost().(claimHost)
 		at, wait := "", pollWait
-		if claude != nil && claude.Tier() == bus.TierPush {
+		if batchHost != nil && batchHost.Tier() == bus.TierPush {
 			var err error
-			at, err = claude.position()
+			at, err = batchHost.position()
 			if err != nil {
 				pause(ctx, unsureRetry)
 				continue
 			}
-			if at != "" {
+			if at != "" && at != bus.Turn {
 				// Re-read the registry on the next poll, even when a turn
 				// ends or mail becomes due without waking this one.
 				wait = claudePollWait
 			}
 		} else {
-			claude = nil
+			batchHost = nil
 		}
 		// A turn change never cancels a poll that may already hold a claim.
 		msgs, err := s.c.PushInboxAt(ctx, wait, at)
@@ -558,7 +558,7 @@ func (s *Server) pump(ctx context.Context) {
 				continue
 			}
 			if s.wasPushed(m.ID) {
-				if claude != nil {
+				if batchHost != nil {
 					// A slow ack must not spend the ready frame's lease.
 					alreadyShown = append(alreadyShown, m)
 				} else {
@@ -580,7 +580,7 @@ func (s *Server) pump(ctx context.Context) {
 				relearn = true
 				continue
 			}
-			if claude != nil {
+			if batchHost != nil {
 				ready = append(ready, m)
 				continue
 			}
@@ -615,7 +615,7 @@ func (s *Server) pump(ctx context.Context) {
 				stop = s.check(polled, pollConv)
 			}
 			if stop == nil {
-				shown, returned, err = claude.pushClaim(ctx, polled, at, ready)
+				shown, returned, err = batchHost.pushClaim(ctx, polled, at, ready)
 				switch {
 				case errors.Is(err, ErrOtherConversation), errors.Is(err, errUnsure):
 					stop = err

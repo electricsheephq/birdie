@@ -151,7 +151,7 @@ func (c *Client) PushInbox(ctx context.Context, wait time.Duration) ([]bus.Messa
 	return c.PushInboxAt(ctx, wait, "")
 }
 
-// PushInboxAt supplies the position for the Claude socket host, which can render triage.
+// PushInboxAt supplies the delivery position for hosts that can render triage.
 func (c *Client) PushInboxAt(ctx context.Context, wait time.Duration, at string) ([]bus.Message, error) {
 	return c.inbox(ctx, "", wait, true, at, 0, true)
 }
