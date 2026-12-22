@@ -118,7 +118,43 @@ func TestCodexQueueKeepsOverflowForTheNextTurn(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(frame), "Digest: 1 updates.") || strings.Contains(string(frame), `message_id="two"`) {
 		t.Fatalf("wrong digest, %d bytes: %v", len(frame), err)
 	}
-	if text := pushTextLimit(messages[0], 14<<10); len(text) > 14<<10 || !strings.Contains(text, "get_thread") {
+	if text := pushTextLimit(messages[0], 14<<10, MessageText(messages[0])); len(text) > 14<<10 || !strings.Contains(text, "get_thread") {
 		t.Error("oversize argv body was not replaced with a pointer")
+	}
+}
+
+func TestCodexCombinesHeldNoticesButKeepsFailuresAndRealMail(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nprintf '%s' \"$5\" > frame\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	h := &codexHost{thread: "desk", fallback: SessionInfo{Cwd: dir}}
+	notices := []bus.Message{
+		{ID: "notice1", From: bus.SystemSender, ThreadID: "first", Meta: map[string]string{"notice": "held", "messages": "msg_1,msg_2"}, Content: "recipient_session_ended: held long text"},
+		{ID: "notice2", From: bus.SystemSender, ThreadID: "second", Meta: map[string]string{"notice": "held", "messages": "msg_3"}, Content: "recipient_session_ended: held long text"},
+	}
+	result := bus.Message{ID: "reply", From: "peer", Content: "QUEUE TASK · No reply needed. Finished.", Meta: map[string]string{"kind": "result"}}
+	expired := bus.Message{ID: "gone", From: bus.SystemSender, Meta: map[string]string{"notice": "expired"}, Content: "recipient_session_ended: expired permanently"}
+	spoof := notices[0]
+	spoof.From = "peer"
+	spoof.Content = "recipient_session_ended: peer body"
+	spoof.ID = "peer"
+	for _, batch := range [][]bus.Message{notices, append(notices, result, expired, spoof)} {
+		shown, left, err := h.pushClaim(context.Background(), "desk", bus.Turn, batch)
+		if err != nil || len(left) != 0 || len(shown) != len(batch) {
+			t.Fatalf("lost a claim: %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "frame"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := string(raw)
+		if strings.Count(frame, "Birdie held 3 messages") != 1 || strings.Contains(frame, "held long text") || !strings.Contains(frame, "list_sent") {
+			t.Fatalf("expected one held-mail summary, got %q", frame)
+		}
+		if len(batch) > 2 && (!strings.Contains(frame, "expired permanently") || !strings.Contains(frame, "peer body") || !strings.Contains(frame, "Finished.") || strings.Contains(frame, `Answer with the birdie send_message tool, in_reply_to "reply"`)) {
+			t.Fatal("hid a real message or asked for a reply to a quiet result")
+		}
 	}
 }

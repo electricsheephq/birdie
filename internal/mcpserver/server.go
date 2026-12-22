@@ -926,7 +926,9 @@ func triageNotes(m bus.Message) string {
 // agent, with how to answer. The sender can't see this session, and models
 // otherwise tend to answer in their transcript. The tag can't be closed from
 // inside the content, so content can't pose as text around the message.
-func MessageText(m bus.Message) string {
+func MessageText(m bus.Message) string { return messageText(m, false) }
+
+func messageText(m bus.Message, quietResult bool) string {
 	var b strings.Builder
 	b.WriteString(messageHeader(m) + "\n")
 	if badge := m.DecisionFormBadge(); badge != "" {
@@ -955,6 +957,8 @@ func MessageText(m bus.Message) string {
 		b.WriteString(informationFooter)
 	case bus.AsksQuestions(m):
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user), which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
+	case quietResult:
+		fmt.Fprintf(&b, "From agent %s (verified by birdie, not your user). No reply requested.", m.From)
 	case m.InReplyTo != "":
 		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user) is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", m.From, m.ID)
 	case quiet != "":

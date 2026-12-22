@@ -329,7 +329,9 @@ open thread so the bridge learns its ID. With `codex` on the bridge's PATH,
 Birdie uses `codex queue`. An idle thread can start a turn on its next queue
 check. A busy thread finishes its current turn first. Messages that fit in
 one delivery batch share a queue entry. Routine P3 updates can wait for a
-digest. Queue acceptance does not prove that a turn ran or that a closed
+digest. Temporary notices about offline sessions share a short summary in
+each batch. Use `list_sent` to check individual messages. Expiry and delivery
+failure notices still appear in full. Queue acceptance does not prove that a turn ran or that a closed
 thread reopened. The bridge does not launch a separate daemon.
 
 If you configured `--no-push`, remove it from the Birdie MCP arguments to

@@ -453,11 +453,10 @@ const maxPushBytes = 100 << 10
 
 // PushText is what a push puts into a conversation for m.
 func PushText(m bus.Message) string {
-	return pushTextLimit(m, maxPushBytes)
+	return pushTextLimit(m, maxPushBytes, MessageText(m))
 }
 
-func pushTextLimit(m bus.Message, limit int) string {
-	text := MessageText(m)
+func pushTextLimit(m bus.Message, limit int, text string) string {
 	if m.ContentBytes > 0 || len(text) > limit {
 		answer := ", and answer with"
 		if quiet := noReplyNeeded(m); quiet != "" {
@@ -535,13 +534,39 @@ func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus
 	}
 	text := make([]string, len(msgs))
 	for i, m := range msgs {
-		text[i] = pushTextLimit(m, limit)
+		body := strings.TrimSpace(strings.TrimPrefix(m.Content, "QUEUE TASK · "))
+		quiet := m.Meta["kind"] == "result" && m.Priority != "p0" && m.Meta["wanted"] == "" && m.Meta["proceed_at"] == "" && strings.HasPrefix(body, "No reply needed.")
+		text[i] = pushTextLimit(m, limit, messageText(m, quiet))
 	}
 	text = claimFrame(msgs, text, limit)
-	if err := h.queue(ctx, session, strings.Join(text, frameSeparator)); err != nil {
+	if err := h.queue(ctx, session, codexFrame(msgs[:len(text)], text)); err != nil {
 		return nil, nil, err
 	}
 	return msgs[:len(text)], msgs[len(text):], nil
+}
+
+// After sizing the frame, fold only authenticated, temporary offline notices.
+// Every original stays in thread history. Never fold expired or failed mail,
+// reports from peers, a missing default, or messages outside the fitting prefix.
+func codexFrame(msgs []bus.Message, text []string) string {
+	parts := make([]string, 0, len(text))
+	held := 0
+	for i, m := range msgs {
+		if bus.IsSystemSender(m.From) && m.Meta["notice"] == "held" && m.Meta["messages"] != "" &&
+			!m.Digest && m.Priority != "p0" && strings.HasPrefix(m.Content, bus.RecipientSessionEnded+":") {
+			held += 1 + strings.Count(m.Meta["messages"], ",")
+			continue
+		}
+		parts = append(parts, text[i])
+	}
+	if held > 0 {
+		noun := "messages"
+		if held == 1 {
+			noun = "message"
+		}
+		parts = append(parts, fmt.Sprintf("Birdie held %d %s for offline sessions and retries automatically. Check list_sent for details. No reply or resend needed.", held, noun))
+	}
+	return strings.Join(parts, frameSeparator)
 }
 
 func (h *codexHost) Push(ctx context.Context, session string, m bus.Message) error {
