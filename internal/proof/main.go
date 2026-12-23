@@ -52,7 +52,7 @@ func main() {
 
 // ---- the stand-in Claude Code conversation (its own process) ----
 
-type command struct{ Op, Tok, To string }
+type command struct{ Op, Tok, To, Priority, Status string }
 
 // outcome is what the sending conversation was told about one message.
 type outcome struct{ Tok, ID, Err string }
@@ -82,9 +82,14 @@ func standIn() {
 			}()
 		}
 	}()
-	entry, _ := json.Marshal(map[string]any{"sessionId": sid, "name": sid, "nameSource": "user", "cwd": dir,
-		"status": "idle", "statusUpdatedAt": time.Now().UnixMilli(), "messagingSocketPath": sock})
-	must(os.WriteFile(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", fmt.Sprintf("%d.json", os.Getpid())), entry, 0o600))
+	register := func(status string) {
+		entry, _ := json.Marshal(map[string]any{"sessionId": sid, "name": sid, "nameSource": "user", "cwd": dir,
+			"status": status, "statusUpdatedAt": time.Now().UnixMilli(), "messagingSocketPath": sock})
+		path := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", fmt.Sprintf("%d.json", os.Getpid()))
+		must(os.WriteFile(path+".new", entry, 0o600))
+		must(os.Rename(path+".new", path))
+	}
+	register("idle")
 
 	var out sync.Mutex
 	report := func(o outcome) {
@@ -102,13 +107,19 @@ func standIn() {
 		switch c.Op {
 		case "send":
 			b.send(c)
+		case "status":
+			register(c.Status)
 		case "kill-bridge":
-			b.kill()
+			b.kill("bridge died")
 			b = startBridge(report)
 		}
 	}
-	b.kill()
+	b.kill(senderGone)
 }
+
+// senderGone is the outcome of a send whose own conversation died with it:
+// nobody is left to tell.
+const senderGone = "the sending conversation is gone"
 
 type bridge struct {
 	cmd    *exec.Cmd
@@ -199,12 +210,12 @@ func (b *bridge) send(c command) {
 	b.calls[id] = c.Tok
 	b.mu.Unlock()
 	b.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{
-		"name": "send_message", "arguments": map[string]any{"to": c.To, "kind": "result", "priority": "p1", "content": "tok:" + c.Tok + ":"}}})
+		"name": "send_message", "arguments": map[string]any{"to": c.To, "kind": "result", "priority": c.Priority, "content": "tok:" + c.Tok + ":"}}})
 }
 
 // kill ends the bridge without a goodbye. Calls it hadn't answered fail, as
 // Claude Code reports them.
-func (b *bridge) kill() {
+func (b *bridge) kill(why string) {
 	b.cmd.Process.Kill()
 	b.in.Close()
 	<-b.gone
@@ -212,7 +223,7 @@ func (b *bridge) kill() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, tok := range b.calls {
-		b.report(outcome{Tok: tok, Err: "bridge died"})
+		b.report(outcome{Tok: tok, Err: why})
 	}
 	b.calls = map[int]string{}
 }
@@ -258,7 +269,7 @@ func freeAddr() string {
 }
 
 func (w *world) startDaemon() {
-	w.daemon = exec.Command(w.bin, "serve", "--addr", w.addr, "--db", w.db, "--loop-limit", "0")
+	w.daemon = exec.Command(w.bin, "serve", "--addr", w.addr, "--db", w.db, "--loop-limit", "0", "--hold-for", "30m")
 	w.daemon.Env, w.daemon.Dir = w.env(), w.dir
 	w.daemon.Stdout, w.daemon.Stderr = w.logs, w.logs
 	must(w.daemon.Start())
@@ -274,14 +285,23 @@ func (w *world) startDaemon() {
 
 func (w *world) killDaemon() { w.daemon.Process.Kill(); w.daemon.Wait() }
 
-// lapse makes every claim's lease run out, as two minutes passing would.
+// skip makes an hour pass, by moving every time in the database back: leases
+// run out, digests fall due, and mail for a session that is gone expires.
 // The daemon must be down.
-func (w *world) lapse() {
+func (w *world) skip() {
 	db, err := sql.Open("sqlite", "file:"+w.db+"?_pragma=busy_timeout(5000)")
 	must(err)
 	defer db.Close()
-	_, err = db.Exec(`UPDATE messages SET lease_until = 1 WHERE lease_until > 1 AND status = 'claimed'`)
-	must(err)
+	for table, columns := range map[string][]string{
+		"messages":       {"created_at", "next_attempt_at", "held_at", "lease_until"},
+		"inbox_releases": {"released_at"},
+		"sessions":       {"active_at", "last_seen", "ended_at", "hold_until"},
+	} {
+		for _, c := range columns {
+			_, err := db.Exec(fmt.Sprintf(`UPDATE %s SET %s = %s - 3600000 WHERE %s > 3600000`, table, c, c, c))
+			must(err)
+		}
+	}
 }
 
 // ServeHTTP stands between the bridges and the daemon and loses requests, or
@@ -390,7 +410,8 @@ func run() {
 	told := map[string]outcome{}
 	var toldMu sync.Mutex
 	self, _ := os.Executable()
-	sids := []string{"s0", "s1", "s2"}
+	// The last one dies for good halfway through.
+	sids := []string{"s0", "s1", "s2", "s3"}
 	var ins []io.WriteCloser
 	for _, sid := range sids {
 		c := exec.Command(self, "stand-in")
@@ -422,12 +443,21 @@ func run() {
 	w.faults.Store(true)
 	pick := rand.New(rand.NewSource(*seed + 1))
 	from, to := map[string]string{}, map[string]string{}
+	senders := len(sids)
 	for i := range *n {
-		a := pick.Intn(len(sids))
+		if i == *n/2 {
+			senders--
+			ins[senders].Close()
+			w.count("conversations gone for good")
+		}
+		if i%10 == 9 {
+			order(pick.Intn(senders), command{Op: "status", Status: []string{"idle", "busy"}[pick.Intn(2)]})
+		}
+		a := pick.Intn(senders)
 		b := (a + 1 + pick.Intn(len(sids)-1)) % len(sids)
 		t := fmt.Sprintf("%d-%d", *seed, i)
 		from[t], to[t] = sids[a], sids[b]
-		order(a, command{Op: "send", Tok: t, To: "claude/" + sids[b]})
+		order(a, command{Op: "send", Tok: t, To: "claude/" + sids[b], Priority: []string{"p0", "p1", "p1", "p3"}[pick.Intn(4)]})
 		time.Sleep(*pace)
 		if *every > 0 && i%*every == *every-1 {
 			if *crash == "daemon" || *crash == "both" && pick.Intn(2) == 0 {
@@ -436,12 +466,16 @@ func run() {
 				w.startDaemon()
 			} else {
 				w.count("bridge crashes")
-				order(pick.Intn(len(sids)), command{Op: "kill-bridge"})
+				order(pick.Intn(senders), command{Op: "kill-bridge"})
 			}
 		}
 	}
-	// Calm: no more faults, every lease runs out, and what is left arrives.
+	// Calm: no more faults, everyone idle, time passes, and what is left
+	// arrives or expires.
 	w.faults.Store(false)
+	for i := range senders {
+		order(i, command{Op: "status", Status: "idle"})
+	}
 	time.Sleep(5 * time.Second)
 	db, err := sql.Open("sqlite", "file:"+w.db+"?mode=ro&_pragma=busy_timeout(5000)")
 	must(err)
@@ -450,10 +484,11 @@ func run() {
 		must(db.QueryRow(`SELECT COUNT(*) FROM messages WHERE status IN ('queued','claimed')`).Scan(&k))
 		return k
 	}
-	for try := 0; open() > 0 && try < 90; try++ {
-		if try%15 == 0 {
+	for try := 0; open() > 0 && try < 480; try++ {
+		// The daemon listens for 90 s after a start before it calls a session gone.
+		if try%160 == 0 {
 			w.killDaemon()
-			w.lapse()
+			w.skip()
 			w.startDaemon()
 		}
 		time.Sleep(time.Second)
@@ -505,6 +540,8 @@ func (w *world) judge(plant string, seed int64, n int, sids []string, from, to m
 	for t := range from {
 		o, answered := told[t]
 		switch k := shown[t]; {
+		case o.Err == senderGone && k <= 1:
+			add("sender gone too", t)
 		case !answered:
 			add("no answer", t)
 		case k > 1:
