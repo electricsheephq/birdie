@@ -58,7 +58,7 @@ func hermes(t *testing.T, part string) {
 	c := exec.Command(python[0], append(python[1:], "-W", "ignore::ResourceWarning", "hermes_proof.py", part)...)
 	// No part of the caller's environment: a real token or home must not reach the plugin.
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "PROOF_DIR=" + dir, "PYTHONDONTWRITEBYTECODE=1",
-		"UV_CACHE_DIR=" + os.Getenv("UV_CACHE_DIR"), "PLANT=" + os.Getenv("PLANT"), "PROOF_EXAMPLES=" + os.Getenv("PROOF_EXAMPLES"),
+		"UV_CACHE_DIR=" + os.Getenv("UV_CACHE_DIR"), "PLANT=" + os.Getenv("PLANT"), "PROOF_DEPTH=" + os.Getenv("PROOF_DEPTH"), "PROOF_PART=" + os.Getenv("PROOF_PART"), "PROOF_EXAMPLES=" + os.Getenv("PROOF_EXAMPLES"),
 		"BIRDIE_TEST_URL=" + srv.URL, "BIRDIE_TEST_DB=" + filepath.Join(dir, "bus.db"),
 		"BIRDIE_TEST_TOKEN_FILE=" + filepath.Join(tokens, "hermes"), "BIRDIE_TEST_PEER_TOKEN_FILE=" + filepath.Join(tokens, "peer")}
 	if os.Getenv("PROOF_EXAMPLES") == "" {
@@ -73,3 +73,4 @@ func hermes(t *testing.T, part string) {
 
 func TestHermesSequences(t *testing.T)   { hermes(t, "Search") }
 func TestHermesKnownBreaks(t *testing.T) { hermes(t, "KnownBreaks") }
+func TestHermesEveryOrder(t *testing.T)  { hermes(t, "EveryOrder") }

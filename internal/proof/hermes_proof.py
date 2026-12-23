@@ -224,6 +224,28 @@ class World:
         return {i: base.status(i) for i in self.sent if not self.read.get(i) and i not in told}
 
 
+    def judge(self):
+        self.calm()
+        unread = self.unread()
+        assert not unread, f"lost in silence: {unread}"
+        again = {i: n for i, n in self.read.items() if n > 1}
+        assert not again, f"shown more than once: {again}"
+        wrong = [i for i in self.notices if self.read.get(i)]
+        assert not wrong, f"answered, but the sender was told it wasn't: {wrong}"
+        assert len(self.notices) == len(set(self.notices)), f"told twice: {self.notices}"
+
+    def later(self, seconds):
+        # An idle Hermes runs what it has queued; it doesn't sit on it for long.
+        while seconds > 150 and not self.running and self.hermes.queue:
+            self.next_turn()
+        # A turn that works keeps calling the model. The plugin takes 30 silent minutes for its end.
+        while seconds > 0:
+            Clock.forward(min(seconds, 600))
+            seconds -= 600
+            if self.running:
+                self.hermes.hooks["pre_api_request"](session_id=self.session, turn_id=self.running[0])
+
+
 class Sequences(RuleBasedStateMachine):
     @initialize()
     def begin(self):
@@ -263,15 +285,7 @@ class Sequences(RuleBasedStateMachine):
 
     @rule(seconds=st.sampled_from([10, 150, 11 * 60, 40 * 60]))
     def time(self, seconds):
-        # An idle Hermes runs what it has queued; it doesn't sit on it for long.
-        while seconds > 150 and not self.w.running and self.w.hermes.queue:
-            self.w.next_turn()
-        # A turn that works keeps calling the model. The plugin takes 30 silent minutes for its end.
-        while seconds > 0:
-            Clock.forward(min(seconds, 600))
-            seconds -= 600
-            if self.w.running:
-                self.w.hermes.hooks["pre_api_request"](session_id=self.w.session, turn_id=self.w.running[0])
+        self.w.later(seconds)
 
     @rule(what=st.sampled_from(["request", "answer"]))
     def lose_a_call(self, what):
@@ -283,14 +297,7 @@ class Sequences(RuleBasedStateMachine):
         if w is None:
             return
         try:
-            w.calm()
-            unread = w.unread()
-            assert not unread, f"lost in silence: {unread}"
-            again = {i: n for i, n in w.read.items() if n > 1}
-            assert not again, f"shown more than once: {again}"
-            wrong = [i for i in w.notices if w.read.get(i)]
-            assert not wrong, f"answered, but the sender was told it wasn't: {wrong}"
-            assert len(w.notices) == len(set(w.notices)), f"told twice: {w.notices}"
+            w.judge()
         finally:
             w.close()
 
@@ -380,6 +387,71 @@ class Search(unittest.TestCase):
             database=None, suppress_health_check=list(HealthCheck), print_blob=False,
             # A planted bug only has to be found, not shortened.
             phases=[Phase.generate] if PLANT else [Phase.generate, Phase.shrink]))
+
+
+def idle(w):
+    return not w.running
+
+
+def step_poll(mode):
+    def do(w):
+        w.hermes.mode = mode
+        w.poll()
+    return do
+
+
+def step_lose(what):
+    return lambda w: setattr(w, "fault", what)
+
+
+# name -> (what it does, when it can happen)
+STEPS = {
+    "poll": (step_poll("take"), None), "poll, refused": (step_poll("refuse"), None),
+    "poll, dropped": (step_poll("drop"), None),
+    "turn shows the push": (lambda w: w.start(w.hermes.queue.pop(0)), lambda w: idle(w) and w.hermes.queue),
+    "the user's turn": (lambda w: w.start("something the user typed"), idle),
+    **{f"turn ends: {how}": (lambda w, how=how: w.finish(how), lambda w: w.running)
+       for how in ("ok", "failed", "interrupted", "vanished", "cut off", "blocked")},
+    "gateway dies": (World.crash, None), "beat": (World.beat, None),
+    "150 s": (lambda w: w.later(150), None), "11 min": (lambda w: w.later(660), None),
+    "next call: request lost": (step_lose("request"), None), "next call: answer lost": (step_lose("answer"), None),
+}
+
+
+class EveryOrder(unittest.TestCase):
+    def test_every_order_of_steps_for_one_message(self):
+        """Every sequence of up to PROOF_DEPTH steps after one p1, not a sample. PROOF_PART=k/n takes a share."""
+        depth = int(os.environ.get("PROOF_DEPTH") or 2)
+        part, parts = map(int, (os.environ.get("PROOF_PART") or "0/1").split("/"))
+        names, bad, ran = list(STEPS), {}, 0
+        stack = [(a,) for a in names] if depth == 1 else [(a, b) for a in names for b in names]
+        level = [seq for i, seq in enumerate(stack) if i % parts == part]
+        while level:
+            deeper = []
+            for seq in level:
+                w = World()
+                try:
+                    w.send("p1")
+                    for name in seq:
+                        do, can = STEPS[name]
+                        if can is not None and not can(w):
+                            break
+                        do(w)
+                    else:
+                        ran += 1
+                        if len(seq) < depth:
+                            deeper.extend((*seq, name) for name in names)
+                        try:
+                            w.judge()
+                        except AssertionError as err:
+                            bad.setdefault(str(err).split(":")[0], []).append(seq)
+                finally:
+                    w.close()
+            level = deeper
+        print(f"EVERY ORDER: {ran} sequences of up to {depth} steps; " + ("none broke" if not bad else ""))
+        for what, seqs in bad.items():
+            print(f"  {what}: {len(seqs)}, shortest: {'; '.join(seqs[0])}")
+        self.assertFalse(bad)
 
 
 if __name__ == "__main__":
