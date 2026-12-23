@@ -361,6 +361,7 @@ func run() {
 	seed := flag.Int64("seed", 1, "seed for the faults")
 	lose := flag.Float64("lose", 0.03, "share of requests lost, and of answers lost")
 	pace := flag.Duration("pace", 40*time.Millisecond, "time between sends")
+	crash := flag.String("crash", "both", "what crashes: daemon, bridge or both")
 	keep := flag.Bool("keep", false, "keep the run's folder")
 	flag.Parse()
 
@@ -429,7 +430,7 @@ func run() {
 		order(a, command{Op: "send", Tok: t, To: "claude/" + sids[b]})
 		time.Sleep(*pace)
 		if *every > 0 && i%*every == *every-1 {
-			if pick.Intn(2) == 0 {
+			if *crash == "daemon" || *crash == "both" && pick.Intn(2) == 0 {
 				w.count("daemon crashes")
 				w.killDaemon()
 				w.startDaemon()
@@ -459,6 +460,18 @@ func run() {
 	}
 	time.Sleep(2 * time.Second)
 	w.judge(*plant, *seed, *n, sids, from, to, told, &toldMu, open())
+}
+
+// toldLater reports whether a notice on the sender's screen says message id
+// won't arrive. A notice that it is held doesn't: it promises more news.
+func toldLater(screen, id string) bool {
+	for _, frame := range strings.Split(screen, "<birdie-message ") {
+		if strings.Contains(frame, `from=\"birdie\"`) && strings.Contains(frame, "essage "+id) &&
+			(strings.Contains(frame, " expired. ") || strings.Contains(frame, "could not be delivered")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *world) judge(plant string, seed int64, n int, sids []string, from, to map[string]string, told map[string]outcome, mu *sync.Mutex, open int) {
@@ -491,7 +504,7 @@ func (w *world) judge(plant string, seed int64, n int, sids []string, from, to m
 			add("arrived once", t)
 		case o.Err != "":
 			add("not sent, sender told", t)
-		case o.ID != "" && strings.Contains(screen[from[t]], o.ID):
+		case o.ID != "" && toldLater(screen[from[t]], o.ID):
 			add("not delivered, sender told later", t)
 		default:
 			add("LOST IN SILENCE", t)
