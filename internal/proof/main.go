@@ -462,11 +462,22 @@ func run() {
 	w.judge(*plant, *seed, *n, sids, from, to, told, &toldMu, open())
 }
 
+// decode is what the frames in b put on the conversation's screen.
+func decode(b []byte) string {
+	var out strings.Builder
+	for line := range bytes.Lines(b) {
+		var f struct{ Message struct{ Content string } }
+		must(json.Unmarshal(line, &f))
+		out.WriteString(f.Message.Content + "\n")
+	}
+	return out.String()
+}
+
 // toldLater reports whether a notice on the sender's screen says message id
 // won't arrive. A notice that it is held doesn't: it promises more news.
 func toldLater(screen, id string) bool {
 	for _, frame := range strings.Split(screen, "<birdie-message ") {
-		if strings.Contains(frame, `from=\"birdie\"`) && strings.Contains(frame, "essage "+id) &&
+		if strings.Contains(frame, `from="birdie"`) && strings.Contains(frame, "essage "+id) &&
 			(strings.Contains(frame, " expired. ") || strings.Contains(frame, "could not be delivered")) {
 			return true
 		}
@@ -479,8 +490,8 @@ func (w *world) judge(plant string, seed int64, n int, sids []string, from, to m
 	for _, sid := range sids {
 		b, err := os.ReadFile(filepath.Join(w.dir, sid+".seen"))
 		must(err)
-		screen[sid] = string(b)
-		for _, m := range token.FindAllStringSubmatch(string(b), -1) {
+		screen[sid] = decode(b)
+		for _, m := range token.FindAllStringSubmatch(screen[sid], -1) {
 			shown[m[1]]++
 			if to[m[1]] != sid {
 				wrong++

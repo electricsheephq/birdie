@@ -1,0 +1,30 @@
+name: delivery proof
+
+# Breaks a separate birdie on purpose and accounts for every message. Runs only
+# on the proof branch: it takes minutes and isn't a merge check.
+
+on:
+  push:
+    branches: [test/delivery-proof]
+    paths: [internal/proof/**, .github/workflows/proof.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go test -tags proof ./internal/proof
+      - run: go run -tags proof ./internal/proof -messages 5000 -crash-every 100 -lose 0.01 -seed ${{ matrix.seed }}
