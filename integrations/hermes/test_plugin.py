@@ -1068,6 +1068,22 @@ class PushRetryTest(PluginCase):
                 self.assertEqual([(i in first, i in again) for i in idents], [(True, False)] * 2)
                 self.assertEqual([status(i) for i in idents], ["delivered"] * 2)
 
+    def test_an_inbox_check_stops_confirming_when_the_bus_hangs_and_looks_past_mail_already_shown(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        self.conversation.wake = False
+        send = lambda: peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "content": "x",
+                                                     "priority": "p1"})["id"]
+        shown = [send() for _ in range(60)]  # more than one batch
+        with mock.patch.object(self.network.bus, "ack", side_effect=plugin.BusError("timed out", timed_out=True)) as ack:
+            first = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual(ack.call_count, 1)
+        batch = [i for i in shown if i in first]
+        self.assertEqual(len(batch), 50)
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        again = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual([i for i in shown if i in again], shown[50:])
+        self.assertEqual({status(i) for i in shown}, {"delivered"})
+
     def test_a_push_made_just_before_the_one_shown_stays_pending(self):
         ident = self.push()
         self.clock += plugin.DROPPED_SECONDS - 1
