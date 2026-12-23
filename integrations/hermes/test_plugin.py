@@ -3542,7 +3542,8 @@ class ReconnectTest(PluginCase):
             report.assert_not_called()
             ctx._manager.has_gateway_message_injector = True
             self.assertTrue(wait_until(lambda: network.conversations.get(saved.id)
-                                      and network.conversations[saved.id].poller))
+                                      and network.conversations[saved.id].poller
+                                      and network.conversations[saved.id].poller.is_alive()))
             restored = network.conversation("s1")
             self.assertEqual(restored.active_at, self.EPOCH)
             self.assertTrue(restored.poller.is_alive())
