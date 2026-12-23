@@ -1125,6 +1125,75 @@ func (b *Bus) Nack(ctx context.Context, agent, id string, lease ...int64) error 
 	return b.settle(ctx, agent, id, false, lease)
 }
 
+// AckUnanswered confirms a claimed message like Ack, for one that a turn showed
+// and never answered, and tells its sender. The turn isn't run again: it may
+// have acted already, and a message that asks for a restart would loop.
+func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease ...int64) error {
+	what, ok := unanswered[reason]
+	if !ok {
+		return fmt.Errorf("%w: unanswered must be cut_off, blocked or failed", ErrInvalid)
+	}
+	var until int64
+	if len(lease) > 0 {
+		until = lease[0]
+	}
+	name := agent
+	if a, err := b.store.GetAgent(ctx, agent); err == nil {
+		name = a.DisplayName()
+	}
+	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, func(settled []Message) []Message {
+		var out []Message
+		for _, m := range settled {
+			if IsSystemSender(m.From) {
+				continue
+			}
+			n := Message{
+				ID:        "msg_" + randHex(12),
+				ThreadID:  m.ThreadID,
+				InReplyTo: m.ID,
+				From:      SystemSender,
+				To:        m.From,
+				ToSession: m.FromSession,
+				Content:   fmt.Sprintf("Your message %s reached %s, but %s, so it was probably not answered. It won't be shown again. If you still need an answer, send it again; part of it may already be done.", m.ID, name, what),
+				Meta:      map[string]string{noticeKey: "unanswered", "messages": m.ID},
+				Status:    StatusQueued,
+				CreatedAt: b.now().UTC(),
+			}
+			if m.Priority == "p3" {
+				n.Priority = "p3" // it can wait for a digest, as the message could
+			}
+			out = append(out, n)
+		}
+		return out
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if m, err := b.store.GetMessage(ctx, id); err == nil {
+			b.emitMessage(StatusDelivered, m, "", "")
+		}
+	}
+	for _, n := range notices {
+		b.emitMessage(StatusQueued, n, "", "")
+		b.notify(n.To)
+	}
+	if len(notices) > 0 {
+		select {
+		case b.kick <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// unanswered says what stopped the turn that showed a message.
+var unanswered = map[string]string{
+	"cut_off": "its turn was cut off before it ended",
+	"blocked": "a plugin there stopped the turn before it started",
+	"failed":  "three turns failed on it",
+}
+
 // Renew extends a live claim and returns its new Unix millisecond deadline, or
 // zero if the caller no longer holds that version of the claim.
 func (b *Bus) Renew(ctx context.Context, agent, id string, current int64, seconds uint64) (int64, error) {

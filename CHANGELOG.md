@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Hermes: birdie tells a message's sender when the turn that showed it was cut off by a restart, crash or timeout, was blocked by another plugin, or failed three times. Before, the message only counted as delivered. It still isn't shown again. This needs both the daemon and the plugin of this version; either one works with an older other.
+- Hermes: a push that Hermes accepted and then dropped comes back when a later one is shown, instead of after 10 idle minutes or two hours.
 - Hermes keeps a shown push claimed until its turn ends. Failed turns put it back in the inbox up to twice, and long turns renew the claim. So a Hermes recipient's delivery receipt now comes when the turn ends, not when it starts: a `proceed_at` sender sees "delivered" later, which makes the 10-minute consent rule more conservative.
 - In decision-form enforce mode, a p0 decision without the form is delivered with a warning and recorded as incomplete instead of being returned; a one-way one also loses its `proceed_at`, so silence can't count as consent. p1 and p3 are still returned.
 - Hermes: a push stays pending while the conversation runs a turn (until the turn ends, or has made no model request and run no tool for 30 minutes; two hours in all), and a conversation that fell back to pull retries push after 10 minutes, or on the next heartbeat when p0, p1 or unranked mail waits. `/v1/unread?urgent=1` counts that mail.

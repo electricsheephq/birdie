@@ -35,9 +35,15 @@ reply on birdie, or an explicit acknowledgement confirms delivery. If a turn
 has no end event, the next turn or the silence limit confirms delivery when
 Hermes produced a reply and returns the message otherwise. On Hermes versions
 without an end hook, showing the message confirms delivery.
+When a restart, a crash or a timeout cuts the turn off before an answer, when another
+plugin blocks it, or when three turns fail on a message, the message counts as delivered
+and birdie tells its sender that it was probably not answered. It isn't shown again: the
+turn may have acted already, and a message that asks for a restart would loop.
 An incoming message can interrupt a turn without an end event, so the interrupted push is shown again at most twice.
 
-The plugin gives an unshown push back after 10 minutes without a running turn or
+When a turn shows a push made at least a minute after one still waiting, Hermes dropped
+the earlier one, and the plugin puts it back in the inbox at once. Otherwise,
+the plugin gives an unshown push back after 10 minutes without a running turn or
 two hours after the push, whichever comes first. The conversation then reports as pull. With waking allowed,
 the next turn or a heartbeat after 10 minutes restarts delivery. If a heartbeat
 sees claimable p0 or p1 mail, it restarts delivery right away. A pull-only session

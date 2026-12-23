@@ -7,6 +7,7 @@ another credential or calls a model; a woken turn goes through Hermes's own inpu
 from __future__ import annotations
 
 import collections
+import functools
 import hashlib
 import http.client
 import json
@@ -63,6 +64,12 @@ DIGEST_HEADING = DIGEST_INTRO + "; most need no reply."
 PENDING_SECONDS = 600
 MAX_PENDING_SECONDS = 2 * 60 * 60
 PULL_RETRY_SECONDS = 600
+# Hermes queues pushes in order, but each is admitted by a task of its own, so two made close
+# together can swap. One pushed at least this long before a push that a turn shows was dropped.
+DROPPED_SECONDS = 60
+# Hermes names what cut a turn off unless it was the user, with Stop or a new message.
+SYSTEM_INTERRUPT = re.compile(r"interrupted_(by_system|during_api_call)\(")
+BLOCKED_EXIT = "blocked_by_plugin_pre_llm_call"
 # Hermes can hold a plugin turn up to 120 s for background work after the turn before it ends.
 TURN_GAP_SECONDS = 180
 # A turn that has made no model request and runs no tool for this long counts as over: one that
@@ -225,10 +232,13 @@ class Bus:
         path = "/v1/inbox?" + urllib.parse.urlencode(query)
         return self.call("GET", path, timeout=wait + 30).get("messages") or []
 
-    def ack(self, message_id, timeout=10, *, lease_until=0):
+    def ack(self, message_id, timeout=10, *, lease_until=0, unanswered=""):
+        """unanswered says why the turn that showed the message ended without an answer, and
+        has the bus tell the sender. An older birdie ignores it."""
         path = f"/v1/messages/{urllib.parse.quote(message_id, safe='')}/ack"
-        if lease_until:
-            path += "?" + urllib.parse.urlencode({"lease_until": lease_until})
+        query = {k: v for k, v in (("lease_until", lease_until), ("unanswered", unanswered)) if v}
+        if query:
+            path += "?" + urllib.parse.urlencode(query)
         self.call("POST", path, timeout=timeout)
 
     def acknowledge(self, message_id, session, note):
@@ -681,6 +691,7 @@ class Conversation:
         # comes back (its confirmation was lost and its lease ran out) is
         # confirmed, not put in again.
         self.delivered = collections.OrderedDict()
+        self.cut_off = set()  # restored: shown before a restart by a turn that never ended
         # Pushed and accepted by Hermes, but no turn has shown them yet:
         # message id -> (message, initial idle deadline). Still claimed.
         self.pending = {}
@@ -1073,6 +1084,7 @@ class Network:
                 with conversation.lock:
                     for mid in record.get("unsettled", []):
                         conversation.remember(mid)
+                        conversation.cut_off.add(mid)
                 self.sees_turn_text = True
                 self.conversations[ident] = conversation
                 self.sessions[session_id] = ident
@@ -1255,7 +1267,7 @@ class Network:
                     if claim.matches(session_id, turn_id):
                         claim.reply_seen = True
 
-    def session_end(self, session_id="", turn_id="", failed=False, interrupted=False, **_):
+    def session_end(self, session_id="", turn_id="", failed=False, interrupted=False, turn_exit_reason="", **_):
         with self.lock:
             conversation = self.conversations.get(self.sessions.get(session_id))
         if conversation is not None:
@@ -1272,7 +1284,16 @@ class Network:
                         conversation.owner_at = int(time.time() * 1000)
                 for ident, claim in list(conversation.unsettled.items()):
                     if claim.matches(session_id, turn_id):
-                        settlements.append(self.finish_shown(conversation, ident, failed=failed and not interrupted))
+                        # Hermes doesn't run a cut-off turn again, and neither does birdie: it may have
+                        # acted already, and a message that asks for a restart would loop. The sender is told.
+                        unanswered = ""
+                        if turn_exit_reason == BLOCKED_EXIT:
+                            unanswered = "blocked"
+                        elif interrupted and not claim.reply_seen and SYSTEM_INTERRUPT.match(turn_exit_reason or ""):
+                            unanswered = "cut_off"
+                        settlements.append(self.finish_shown(
+                            conversation, ident, failed=failed and not interrupted and not unanswered,
+                            unanswered=unanswered))
             self.settle_shown(conversation, settlements)
 
     def turn_activity(self, session_id="", turn_id="", tools=0, **_):
@@ -1603,7 +1624,7 @@ class Network:
                         if reserved:
                             conversation.pending[ident] = (m, time.monotonic() + PENDING_SECONDS)
             for m in seen:
-                self.confirm_delivery(m["id"])
+                self.confirm_delivery(m["id"], "cut_off" if m["id"] in conversation.cut_off else "")
             if quiet:
                 self.give_back(ready)
                 return
@@ -1651,9 +1672,9 @@ class Network:
         except BusError as err:
             log.debug("birdie: delivery: %s", err)  # its lease ends and it comes back
 
-    def confirm_delivery(self, ident):
+    def confirm_delivery(self, ident, unanswered=""):
         try:
-            self.bus.ack(ident)
+            self.bus.ack(ident, **({"unanswered": unanswered} if unanswered else {}))
         except BusError as err:
             log.debug("birdie: confirmation: %s", err)  # the lease ends and it comes back
 
@@ -1670,7 +1691,7 @@ class Network:
             except BusError as err:
                 log.debug("birdie: give back: %s", err)  # the lease ends and it comes back
 
-    def finish_shown(self, conversation, ident, *, failed):
+    def finish_shown(self, conversation, ident, *, failed, unanswered=""):
         # Snapshot the current lease and update local state before any bus call.
         claim = conversation.unsettled.pop(ident)
         tries = conversation.give_backs.get(ident, 0)
@@ -1688,8 +1709,10 @@ class Network:
             return self.bus.nack, ident, claim.lease_until
         if failed:
             log.warning("birdie: confirming pushed message %s after two failed retries", ident)
+            unanswered = "failed"
         conversation.remember(ident)
-        return self.bus.ack, ident, claim.lease_until
+        settle = functools.partial(self.bus.ack, unanswered=unanswered) if unanswered else self.bus.ack
+        return settle, ident, claim.lease_until
 
     def settle_shown(self, conversation, settlements):
         if settlements:
@@ -1735,11 +1758,12 @@ class Network:
         ids = shown_ids(text)
         if not ids:
             return
-        early = []
+        early, dropped = [], []
         with conversation.lock:
             new = [ident for ident in ids
                    if ident not in conversation.delivered and ident not in conversation.unsettled]
             ours = [ident for ident in new if ident in conversation.pending or ident in conversation.expired]
+            shown_at = max((conversation.pending[i][1] for i in ours if i in conversation.pending), default=0)
             for ident in ours:
                 entry = conversation.pending.pop(ident, None)
                 if entry is not None and "_frame" not in entry[0]:
@@ -1753,6 +1777,15 @@ class Network:
                     conversation.unsettled[ident] = ShownClaim(session_id, turn_id, ids[ident], lease)
                 else:
                     early.append(ident)
+            for ident, (message, deadline) in list(conversation.pending.items()):
+                if deadline <= shown_at - DROPPED_SECONDS:
+                    del conversation.pending[ident]
+                    conversation.expired[ident] = True
+                    dropped.append(message)
+        if dropped:
+            log.warning("birdie: Hermes dropped %d pushed message(s): a later one was shown first; "
+                        "they're back in the inbox", len(dropped))
+            self.give_back(dropped, timeout=CONFIRM_SECONDS)
         self.save_pending(conversation)
         # One this copy never put in: another copy put it in before a restart or
         # reload, and Hermes kept its turn. It counts only if the bus has it for this

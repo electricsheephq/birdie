@@ -972,6 +972,66 @@ class PushRetryTest(PluginCase):
         with self.assertLogs(plugin.log, level="WARNING"):
             self.end_turn(failed=True)
         self.assertEqual(status(ident), "delivered")
+        self.assertIn("three turns failed on it", self.told(ident)[0])
+
+    def told(self, ident):
+        """What birdie told the sender about this message."""
+        return [m["content"] for m in peer_inbox() if m["from"] == "birdie" and ident in m["content"]]
+
+    def test_a_turn_a_restart_cut_off_tells_the_sender_and_is_not_run_again(self):
+        for reason in ("interrupted_by_system(gateway_shutdown)", "interrupted_during_api_call(gateway_shutdown)"):
+            with self.subTest(reason=reason):
+                ident = self.push()
+                self.show()
+                self.end_turn(interrupted=True, turn_exit_reason=reason)
+                self.assertEqual(status(ident), "delivered")
+                notice, = self.told(ident)
+                self.assertIn("cut off", notice)
+                self.assertEqual(self.network.bus.inbox(self.conversation.id), [])
+
+    def test_a_users_stop_or_new_message_confirms_without_a_notice(self):
+        for reason in ("interrupted_by_user", "interrupted_during_api_call"):
+            with self.subTest(reason=reason):
+                ident = self.push()
+                self.show()
+                self.end_turn(interrupted=True, turn_exit_reason=reason)
+                self.assertEqual(status(ident), "delivered")
+                self.assertEqual(self.told(ident), [])
+
+    def test_a_turn_another_plugin_blocked_tells_the_sender(self):
+        ident = self.push()
+        self.show()
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")  # Hermes calls it with the block message
+        self.end_turn(completed=True, turn_exit_reason="blocked_by_plugin_pre_llm_call")
+        self.assertEqual(status(ident), "delivered")
+        self.assertIn("a plugin there stopped the turn", self.told(ident)[0])
+
+    def test_a_turn_that_finished_tells_the_sender_nothing(self):
+        ident = self.push()
+        self.show()
+        self.end_turn(completed=True, turn_exit_reason="text_response(finish_reason=stop)")
+        self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+
+    def test_a_push_hermes_dropped_comes_back_when_a_later_one_is_shown(self):
+        dropped = self.push()
+        self.clock += plugin.DROPPED_SECONDS
+        later = self.push()
+        self.show()
+        self.assertEqual((status(dropped), status(later)), ("queued", "claimed"))
+        claim, = self.network.bus.inbox(self.conversation.id)
+        self.network.deliver(self.conversation, claim)
+        self.show("again")
+        self.end_turn("again", completed=True)
+        self.assertEqual(status(dropped), "delivered")
+        self.assertTrue(self.conversation.wake)
+
+    def test_a_push_made_just_before_the_one_shown_stays_pending(self):
+        ident = self.push()
+        self.clock += plugin.DROPPED_SECONDS - 1
+        self.push()
+        self.show()
+        self.assertIn(ident, self.conversation.pending)
+        self.assertEqual(status(ident), "claimed")
 
     def test_the_readme_documents_retries_when_an_incoming_message_interrupts_without_an_end_event(self):
         readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
@@ -2969,6 +3029,25 @@ class ReconnectTest(PluginCase):
                 network.beat_loop()
         self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
         self.assertIn(conversation.id, [s["id"] for s in self.sessions() if s["live"]])
+
+    def test_a_crash_during_the_turn_tells_the_sender_and_does_not_show_the_message_again(self):
+        ctx, old, saved = self.save_telegram()
+        with mock.patch.object(old, "start_threads"):
+            old.sees_turn_text = True
+            message = self.claim(saved)
+            old.deliver(saved, message)
+            self.turn(ctx, turn_id="push", platform="telegram", user_message=ctx.injected[-1][1])
+        self.assertIn(message["id"], saved.restart_record["unsettled"])
+        ctx, network = self.restart(ctx, old)  # no end hook ran
+        self.restore_without_polling(ctx, network)
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        for again in network.bus.inbox(saved.id, push=True):
+            network.deliver(network.conversations[saved.id], again)
+        self.assertEqual(ctx.injected, [])
+        self.assertEqual(status(message["id"]), "delivered")
+        notice, = [m for m in peer_inbox() if m["from"] == "birdie" and message["id"] in m["content"]]
+        self.assertIn("cut off", notice["content"])
 
     def test_session_reports_warn_once_and_log_recovery_without_revealing_the_token(self):
         ctx, old, saved = self.save_telegram()
