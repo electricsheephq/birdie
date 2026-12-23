@@ -1314,7 +1314,7 @@ class Network:
                             unanswered = "blocked"
                         elif CUT_OFF_EXIT.match(turn_exit_reason or "") and (
                                 not claim.reply_seen or turn_exit_reason == SHUTDOWN_EXIT):
-                            unanswered = "cut_off"
+                            unanswered = "interrupted" if turn_exit_reason == "interrupted" else "cut_off"
                         settlements.append(self.finish_shown(
                             conversation, ident, failed=failed and not interrupted and not unanswered,
                             unanswered=unanswered))
