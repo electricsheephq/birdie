@@ -430,7 +430,7 @@ class TriageTest(unittest.TestCase):
         # The same cases as TestAMessageForInformationDoesNotAskForAnAnswer in the MCP bridge.
         quiet, asks, neither = "quiet", "asks", "neither"
         for name, fields, want in (
-                ("fyi", {"kind": "fyi"}, quiet),
+                ("fyi", {"meta": {"kind": "fyi"}}, quiet),
                 ("p1 fyi", {"priority": "p1", "meta": {"kind": "fyi"}}, quiet),
                 ("status", {"meta": {"kind": "status", "state": "running"}}, quiet),
                 ("question", {"meta": {"kind": "question"}}, asks),
