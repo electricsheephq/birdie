@@ -56,6 +56,7 @@ const (
 
 	noticeKey        = "notice"
 	noticeUnanswered = "unanswered"
+	noticeSilent     = "not_answered" // shown in a turn that ended normally: silence still counts at a deadline
 )
 
 const (
@@ -1132,7 +1133,21 @@ func (b *Bus) Nack(ctx context.Context, agent, id string, lease ...int64) error 
 func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease ...int64) error {
 	what, ok := unanswered[reason]
 	if !ok {
-		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, blocked or failed", ErrInvalid)
+		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, blocked, failed, silent or cannot_reply", ErrInvalid)
+	}
+	if reason == reasonSilent || reason == reasonCannotReply {
+		m, err := b.store.GetMessage(ctx, id)
+		if err != nil {
+			return err
+		}
+		open, err := b.awaitsAnswer(ctx, m)
+		if err != nil {
+			return err
+		}
+		// A deadline runs out on its own, and its receipt says that nobody replied.
+		if !open || (reason == reasonSilent && !b.asks(ctx, m)) {
+			return b.Ack(ctx, agent, id, lease...)
+		}
 	}
 	var until int64
 	if len(lease) > 0 {
@@ -1142,7 +1157,7 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 	if a, err := b.store.GetAgent(ctx, agent); err == nil {
 		name = a.DisplayName()
 	}
-	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, func(settled []Message) []Message {
+	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, reason == reasonSilent, func(settled []Message) []Message {
 		var out []Message
 		for _, m := range settled {
 			// Nobody needs to send an ordinary fyi or status again, if its sender chose that kind.
@@ -1166,6 +1181,15 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 			}
 			if m.Priority == "p3" {
 				n.Priority = "p3" // it can wait for a digest, as the message could
+			}
+			switch reason {
+			case reasonSilent:
+				n.Meta[noticeKey] = noticeSilent
+				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, and the turn ended without an answer. One may still come. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)
+				n.Priority = "p3"
+			case reasonCannotReply:
+				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, which can't send an answer right now, for example because a plan is open there. Silence is not consent. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)
+				n.Priority = "p3"
 			}
 			out = append(out, n)
 		}
@@ -1198,7 +1222,15 @@ var unanswered = map[string]string{
 	"interrupted": "its turn was cut off before it ended", // Hermes didn't say by whom
 	"blocked":     "a plugin there stopped the turn before it started",
 	"failed":      "three turns failed on it",
+	// The turn ended, and nothing answered the message.
+	reasonSilent:      "",
+	reasonCannotReply: "",
 }
+
+const (
+	reasonSilent      = "silent"
+	reasonCannotReply = "cannot_reply" // something there blocks sending, such as an open plan
+)
 
 // Renew extends a live claim and returns its new Unix millisecond deadline, or
 // zero if the caller no longer holds that version of the claim.

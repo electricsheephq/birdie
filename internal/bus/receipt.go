@@ -81,6 +81,36 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 	return r
 }
 
+// asks reports whether m asks its recipient for an answer: a question, or a decision. One that an owner
+// sends is the owner's answer.
+func (b *Bus) asks(ctx context.Context, m Message) bool {
+	if IsSystemSender(m.From) {
+		return false
+	}
+	if m.Meta["kind"] == "decision" {
+		cfg, _ := b.DecisionFormConfig(ctx)
+		return !slices.Contains(cfg.Owners, m.From)
+	}
+	return m.Meta["kind"] == "question" || AsksQuestions(m)
+}
+
+// awaitsAnswer reports whether m asks something or has a deadline, and its recipient has neither
+// acknowledged it nor written back in its thread.
+func (b *Bus) awaitsAnswer(ctx context.Context, m Message) (bool, error) {
+	if IsSystemSender(m.From) || m.Status == StatusReplied || (m.ProceedAt().IsZero() && !b.asks(ctx, m)) {
+		return false, nil
+	}
+	thread, err := b.store.Thread(ctx, m.ThreadID, m.From)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(thread, func(x Message) bool { return x.ID == m.ID })
+	if i < 0 || (thread[i].Trace != nil && !thread[i].Trace.AckedAt.IsZero()) {
+		return false, nil
+	}
+	return !slices.ContainsFunc(thread[i+1:], func(x Message) bool { return x.From == m.To && x.To == m.From }), nil
+}
+
 func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agent, recipientUnknown bool, now time.Time) (string, error) {
 	at := m.ProceedAt()
 	clock := func(t time.Time) string { return t.Local().Format("15:04") }
