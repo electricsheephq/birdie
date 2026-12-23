@@ -3000,6 +3000,40 @@ class ReconnectTest(PluginCase):
             network.beat_loop()
         return [(r.levelname, r.getMessage().removeprefix("birdie: ")) for r in logs.records if r.levelname != "DEBUG"]
 
+    def test_late_answers_in_a_row_do_not_make_a_running_session_look_stopped(self):
+        """The bus calls a session stopped after 90 seconds without a report (bus.SessionTTL)."""
+        _, network, conversation = self.save_telegram()
+        for late in (1, 2, 5):
+            clock, heard = [0.0], []
+
+            def wait(seconds):
+                clock[0] += seconds
+                return len(heard) == 2
+
+            def report(_):
+                if heard and late_left[0]:
+                    late_left[0] -= 1
+                    clock[0] += 3  # report() gives up after 3 seconds
+                    raise plugin.BusError("no answer", timed_out=True)
+                heard.append(clock[0])
+                return True
+
+            late_left = [late]
+            with self.subTest(late=late), mock.patch.object(network, "report", side_effect=report), \
+                    mock.patch.object(network.closed, "wait", side_effect=wait):
+                network.beat_loop()
+                self.assertLess(heard[1] - heard[0], 90)
+
+    def test_a_beat_is_only_early_after_a_late_answer(self):
+        _, network, _ = self.save_telegram()
+        late = plugin.BusError("no answer", timed_out=True)
+        down = plugin.BusError("can't reach birdie")
+        with mock.patch.object(network, "report", side_effect=[True, late, late, True, down, True]), \
+                mock.patch.object(network.closed, "wait", side_effect=[False] * 6 + [True]) as wait:
+            network.beat_loop()
+        beat, soon = plugin.BEAT_SECONDS, plugin.RETRY_SECONDS
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [beat, beat, soon, soon, beat, beat, beat])
+
     def test_one_slow_heartbeat_is_not_a_warning_but_two_in_a_row_are(self):
         _, network, _ = self.save_telegram()
         late = plugin.BusError("no answer", timed_out=True)
@@ -3508,7 +3542,8 @@ class ReconnectTest(PluginCase):
             report.assert_not_called()
             ctx._manager.has_gateway_message_injector = True
             self.assertTrue(wait_until(lambda: network.conversations.get(saved.id)
-                                      and network.conversations[saved.id].poller))
+                                      and network.conversations[saved.id].poller
+                                      and network.conversations[saved.id].poller.is_alive()))
             restored = network.conversation("s1")
             self.assertEqual(restored.active_at, self.EPOCH)
             self.assertTrue(restored.poller.is_alive())
