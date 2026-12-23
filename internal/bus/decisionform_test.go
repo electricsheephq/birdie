@@ -209,6 +209,7 @@ func TestDecisionFormLintNeverRefusesAndEachLintCanBeDisabled(t *testing.T) {
 
 func TestAOneWayDecisionNamesItsPlanOrSaysWhyThereIsNone(t *testing.T) {
 	b, st := newBus(t)
+	b.LoopLimit = -1 // it sends more than the guard allows
 	ctx := t.Context()
 	addAgent(t, st, "eva", nil)
 	oneWay := strings.Replace(goodDecision, "DOOR: two-way", "DOOR: one-way", 1)
