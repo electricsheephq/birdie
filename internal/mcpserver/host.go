@@ -596,6 +596,14 @@ func (h *codexHost) queue(ctx context.Context, session, text string) error {
 }
 
 func (h *codexHost) Observe(meta json.RawMessage) {
+	if id := codexConversation(meta); id != "" {
+		h.mu.Lock()
+		h.thread = id
+		h.mu.Unlock()
+	}
+}
+
+func codexConversation(meta json.RawMessage) string {
 	var m struct {
 		Turn struct {
 			SessionID string `json:"session_id"`
@@ -605,17 +613,15 @@ func (h *codexHost) Observe(meta json.RawMessage) {
 		ThreadID  string `json:"threadId"`
 	}
 	if json.Unmarshal(meta, &m) != nil {
-		return
+		return ""
 	}
 	// The session id is the root conversation; a subagent's thread id differs.
 	for _, id := range []string{m.Turn.SessionID, m.SessionID, m.Turn.ThreadID, m.ThreadID} {
 		if id != "" {
-			h.mu.Lock()
-			h.thread = id
-			h.mu.Unlock()
-			return
+			return id
 		}
 	}
+	return ""
 }
 
 // GrokHooksPath is where `birdie setup grok` puts its hooks.

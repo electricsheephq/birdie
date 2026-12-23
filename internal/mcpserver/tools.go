@@ -135,6 +135,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{-32602, "invalid params"}
 	}
+	if p.Name == "register_session" {
+		return s.registerCodex(ctx, p), nil
+	}
 	var sessionID string
 	syncSession := s.syncSession
 	if p.Name == "hold_inbox" {

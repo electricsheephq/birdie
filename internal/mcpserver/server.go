@@ -88,6 +88,7 @@ type Server struct {
 	// move to the real one the bus hasn't confirmed yet.
 	syncMu   sync.Mutex
 	replaces string
+	reported bool // the bus accepted the latest session report, guarded by syncMu
 }
 
 func New(c *client.Client, name, version string, channel bool, logger *log.Logger) *Server {
@@ -245,7 +246,11 @@ func (s *Server) handle(ctx context.Context, req request) {
 	case "ping":
 		result = struct{}{}
 	case "tools/list":
-		result = map[string]any{"tools": tools}
+		catalog := tools
+		if _, ok := s.currentHost().(*codexHost); ok {
+			catalog = append(slices.Clip(tools), codexRegisterTool)
+		}
+		result = map[string]any{"tools": catalog}
 	case "tools/call":
 		result, rerr = s.callTool(ctx, req.Params, &taken, &shownIn)
 	default:
@@ -445,6 +450,7 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 		Name: info.Name, Cwd: info.Cwd, Branch: gitBranch(info.Cwd), Tier: s.canTier(), State: info.State, ActiveAt: info.ActiveAt,
 		Replaces: s.replaces,
 	})
+	s.reported = err == nil
 	if err == nil {
 		s.pullOnly.Store(session.PullOnly)
 		session.ID = info.ID
