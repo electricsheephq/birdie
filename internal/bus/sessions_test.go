@@ -331,8 +331,14 @@ func TestAnAnswerWithoutAReturnAddressSaysThatNoOneGetsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(a.Note, "no open session gets this by itself") {
+	if !strings.Contains(a.Note, "no open session gets this by itself") || !strings.Contains(a.Note, "wait_for_reply on this thread") {
 		t.Errorf("note = %q", a.Note)
+	}
+	if got := take(t, b, "claude", "one"); len(got) != 0 {
+		t.Errorf("an inbox check got %+v", got)
+	}
+	if got, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "claude", Session: "one", Thread: q.ThreadID, Lease: time.Minute}); err != nil || len(got) != 1 {
+		t.Errorf("a wait on the thread got %+v, %v", got, err)
 	}
 }
 

@@ -1180,7 +1180,7 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 			switch reason {
 			case reasonSilent:
 				n.Meta[noticeKey] = noticeSilent
-				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, and the turn ended without an answer. One may still come. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)
+				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, and the turn ended without an answer on its thread. One may still come. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)
 				if m.Meta["proceed_at"] != "" {
 					n.Content += " At its deadline, go by its receipt in the thread."
 				}
@@ -1408,7 +1408,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 				labelSession(ctx, to, m.ToSession), days(b.holdFor()), to.DisplayName()), "waits", due
 		}
 		if len(live) > 0 {
-			return fmt.Sprintf("queued, but no open session gets this by itself: it names none of %s's sessions. If it answers a message, that came from a session without birdie or from the command line. It waits until one checks its inbox. To reach an open session, send to its address (list_agents shows them)", to.DisplayName()), "waits", due
+			return fmt.Sprintf("queued, but no open session gets this by itself: it names none of %s's sessions. If it answers a message, that came from a session without birdie or from the command line. It waits for a wait_for_reply on this thread, or a check from the command line. To reach an open session, send to its address (list_agents shows them)", to.DisplayName()), "waits", due
 		}
 		return fmt.Sprintf("queued: %s has no open session; it gets this when it next checks or starts", to.DisplayName()), "waits", due
 	}

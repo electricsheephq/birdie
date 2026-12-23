@@ -1,5 +1,6 @@
 """Tests the Hermes plugin against a real bus and a stand-in for Hermes's plugin
 context. `go test ./cmd/birdie` runs this; no Hermes or model is needed."""
+import contextlib
 import copy
 import http.client
 import importlib.util
@@ -65,6 +66,12 @@ def pull_only(on):
     """What `birdie session pull-only hermes/... on|off` does, from another process."""
     with sqlite3.connect(DB, timeout=10) as db:
         db.execute("UPDATE sessions SET pull_only = ? WHERE agent = 'hermes'", (int(on),))
+
+
+def deadline_shown(message_id):
+    """Whether silence on the message can still count as consent."""
+    with contextlib.closing(sqlite3.connect(f"file:{DB}?mode=ro", uri=True)) as db:
+        return db.execute("SELECT deadline_shown FROM messages WHERE id = ?", (message_id,)).fetchone()[0]
 
 
 def status(message_id):
@@ -151,6 +158,21 @@ class State:
 class PluginCase(unittest.TestCase):
     """The setup the plugin's tests share. It has no tests, so subclasses don't
     run the same tests again."""
+
+    def plan(self, state):
+        """Hermes' own check before a tool runs, as another plugin such as an open plan answers it."""
+        calls = []
+
+        def directive(tool, args, **ids):
+            calls.append((tool, args, ids))
+            return ("block", "a plan is open") if state["open"] else (None, None)
+
+        hermes = types.ModuleType("hermes_cli.plugins")
+        hermes.get_pre_tool_call_directive = directive
+        patch = mock.patch.dict(sys.modules, {"hermes_cli": types.ModuleType("hermes_cli"), "hermes_cli.plugins": hermes})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -1055,21 +1077,6 @@ class PushRetryTest(PluginCase):
         self.end_turn(completed=True, turn_exit_reason="text_response(finish_reason=stop)")
         self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
 
-    def plan(self, state):
-        """Hermes' own check before a tool runs, as another plugin such as an open plan answers it."""
-        calls = []
-
-        def directive(tool, args, **ids):
-            calls.append((tool, args, ids))
-            return ("block", "a plan is open") if state["open"] else (None, None)
-
-        hermes = types.ModuleType("hermes_cli.plugins")
-        hermes.get_pre_tool_call_directive = directive
-        patch = mock.patch.dict(sys.modules, {"hermes_cli": types.ModuleType("hermes_cli"), "hermes_cli.plugins": hermes})
-        patch.start()
-        self.addCleanup(patch.stop)
-        return calls
-
     ASKS = ({"kind": "question"}, {"kind": "decision"}, {"content": plugin.CLARIFY + " 1. Which?"},
             {"kind": "fyi", "proceed_at": IN_AN_HOUR})
 
@@ -1125,7 +1132,9 @@ class PushRetryTest(PluginCase):
                     self.assertEqual(status(ident), "delivered")
                     self.assertIn("Silence is not consent", notice)
         # The ids of a real call would let a plugin count this as an attempt to send.
-        self.assertEqual({(tool, str(args), str(ids)) for tool, args, ids in calls}, {("birdie_send_message", "{}", "{}")})
+        self.assertEqual({(tool, str(args), tuple(ids)) for tool, args, ids in calls},
+                         {("birdie_send_message", "{}", ("turn_id",))})
+        self.assertEqual(len({ids["turn_id"] for _, _, ids in calls}), len(calls))  # two at once aren't mixed up
 
     def test_a_plan_closed_before_the_turn_ends_leaves_room_to_reply(self):
         state = {"open": True}
@@ -1150,6 +1159,23 @@ class PushRetryTest(PluginCase):
             self.end_turn(completed=True)
         self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
         self.assertEqual(self.network.bus.inbox(self.conversation.id), [])
+
+    def test_a_bus_that_does_not_know_a_plan_still_denies_consent(self):
+        self.plan({"open": True})
+        call = self.network.bus.call
+        reasons = []
+
+        def older(method, path, *args, **kwargs):
+            reasons.extend(re.findall(r"unanswered=(\w+)", path))
+            if "cannot_reply" in path:
+                raise plugin.BusError("invalid request", status=400)
+            return call(method, path, *args, **kwargs)
+
+        ident = self.push(kind="question")
+        self.show()
+        with mock.patch.object(self.network.bus, "call", side_effect=older):
+            self.end_turn(completed=True)
+        self.assertEqual((status(ident), reasons), ("delivered", ["cannot_reply", "stopped"]))
 
     def test_a_push_hermes_dropped_comes_back_when_a_later_one_is_shown(self):
         dropped = self.push()
@@ -2331,6 +2357,19 @@ class PluginTest(PluginCase):
         # Delivered now, so when the old claim runs out it isn't taken and put in again.
         self.assertTrue(wait_until(lambda: status(sent["id"]) == "delivered"), "the new copy didn't confirm it")
 
+    def test_a_push_put_in_before_a_reload_and_shown_under_a_plan_is_not_consent(self):
+        self.plan({"open": True})
+        self.write_config(True)
+        old_ctx, old = self.load()
+        self.turn(old_ctx, user_message="hello")
+        sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "I merge then", "proceed_at": IN_AN_HOUR})
+        self.assertTrue(wait_until(lambda: old_ctx.injected))
+        old.close()
+        ctx, _ = self.load()
+        self.turn(ctx, user_message=old_ctx.injected[0][1])
+        self.assertTrue(wait_until(lambda: status(sent["id"]) == "delivered"), "the new copy didn't confirm it")
+        self.assertEqual(deadline_shown(sent["id"]), 0)
+
     def test_an_oversized_digest_frame_matches_its_thread_copy_and_confirms_after_reload(self):
         self.write_config(True)
         old_ctx, old = self.load()
@@ -3271,6 +3310,8 @@ class ReconnectTest(PluginCase):
             network.deliver(conversation, again)
         self.assertEqual((ctx.injected, status(message["id"])), ([], "delivered"))
         self.assertEqual(self.told(message), [])
+        # This copy can't see how the turn ends, so silence at a deadline isn't consent.
+        self.assertEqual(deadline_shown(message["id"]), 0)
 
     def test_a_wait_that_takes_a_cut_off_message_tells_its_sender(self):
         ctx, network, conversation, message = self.shown_when_the_plugin_stops(crash=True)

@@ -250,7 +250,9 @@ class Bus:
         except BusError as err:
             if not unanswered or err.status != 400:
                 raise
-            self.ack(message_id, timeout, lease_until=lease_until)  # a birdie that doesn't know this reason
+            # A birdie that doesn't know this reason. It may know the next best one.
+            self.ack(message_id, timeout, lease_until=lease_until,
+                     unanswered="stopped" if unanswered == "cannot_reply" else "")
 
     def acknowledge(self, message_id, session, note):
         path = f"/v1/messages/{urllib.parse.quote(message_id, safe='')}/acknowledge"
@@ -663,10 +665,11 @@ def wants_answer(message):
 
 def reply_blocked():
     """Whether another plugin, such as an open plan, blocks a reply in the turn that calls this. It asks as
-    Hermes does before a tool runs, but without the ids of a real call, since nothing is sent."""
+    Hermes does before a tool runs, but without the session and tool call of a real one, since nothing is
+    sent. Hermes blocks a call that it can't tell from one still being checked, so each gets its own id."""
     try:
         from hermes_cli.plugins import get_pre_tool_call_directive
-        return get_pre_tool_call_directive("birdie_send_message", {})[0] == "block"
+        return get_pre_tool_call_directive("birdie_send_message", {}, turn_id=f"birdie-{uuid.uuid4().hex}")[0] == "block"
     except Exception:  # noqa: BLE001 - a Hermes without it
         log.debug("birdie: can't tell whether a reply is possible", exc_info=True)
         return False
@@ -1137,7 +1140,8 @@ class Network:
                     conversation.restored_frames[mid] = fingerprint
                 with conversation.lock:
                     # After a reload in the same process the turn may still be running.
-                    ended = "cut_off" if record.get("process") != PROCESS else ""
+                    # Nobody will see how it ends, so silence isn't consent.
+                    ended = "cut_off" if record.get("process") != PROCESS else "stopped"
                     for mid in record.get("unsettled", []):
                         conversation.remember(mid)
                         conversation.unconfirmed[mid] = ended
@@ -1889,9 +1893,10 @@ class Network:
             with conversation.lock:
                 for ident in others:
                     conversation.remember(ident)
+        blocked = {"unanswered": "cannot_reply"} if (early or others) and reply_blocked() else {}
         for ident in early + others:
             try:
-                self.bus.ack(ident, timeout=CONFIRM_SECONDS)
+                self.bus.ack(ident, timeout=CONFIRM_SECONDS, **blocked)
             except BusError as err:
                 # The rest are remembered too: each comes back and is confirmed then.
                 # Stopping here keeps a hung bus from holding the turn for each one.
