@@ -22,6 +22,7 @@ type DecisionFormConfig struct {
 	BlockChars         int      `json:"block_chars"`
 	NotUrgentPhrases   []string `json:"not_urgent_phrases"`
 	OneWayNeedsHolding bool     `json:"one_way_needs_holding"`
+	OneWayNeedsPlan    bool     `json:"one_way_needs_plan"`
 	LintBlockChars     bool     `json:"lint_block_chars"`
 	LintOneWaySections bool     `json:"lint_one_way_sections"`
 	LintTargetPin      bool     `json:"lint_target_pin"`
@@ -35,8 +36,8 @@ func DefaultDecisionFormConfig() DecisionFormConfig {
 		Mode: "warn", Owners: []string{"eva"},
 		Required:   []string{"DECISION", "RECOMMEND", "TARGET", "DOOR", "UNDO", "WAIT", "CONFIDENCE"},
 		BlockChars: 1500, NotUrgentPhrases: []string{"no hurry", "not urgent", "whenever", "for your digest"},
-		OneWayNeedsHolding: true,
-		LintBlockChars:     true, LintOneWaySections: true, LintTargetPin: true,
+		OneWayNeedsHolding: true, OneWayNeedsPlan: true,
+		LintBlockChars: true, LintOneWaySections: true, LintTargetPin: true,
 		LintBundled: true, LintNotUrgent: true, LintWrongKind: true,
 	}
 }
@@ -61,6 +62,8 @@ var (
 	replyCue        = regexp.MustCompile(`(?i)\breply:\s*\S`)
 	doorType        = regexp.MustCompile(`(?i)^(one-way|two-way)\b`)
 	confidenceLevel = regexp.MustCompile(`(?i)^(high|medium|low)\b`)
+	planLink        = regexp.MustCompile(`(?:^|[^\w./~-])(?:~?/|https?://)\w`)
+	noPlan          = regexp.MustCompile(`(?i)^none\b\W*because\s+\S`)
 	undoOnDoor      = regexp.MustCompile(`(?i)\bUNDO\s*:\s*(\S.*)`)
 )
 
@@ -238,6 +241,8 @@ func (block decisionBlock) has(field string) bool {
 		return doorType.MatchString(value)
 	case "CONFIDENCE":
 		return confidenceLevel.MatchString(value)
+	case "PLAN":
+		return planLink.MatchString(value) || noPlan.MatchString(value)
 	default:
 		return value != ""
 	}
@@ -269,6 +274,9 @@ func (cfg DecisionFormConfig) checkBlock(m Message, block decisionBlock) formChe
 		if !strings.HasPrefix(strings.ToLower(block.fields["WAIT"]), "holding") {
 			check.missing = append(check.missing, needsHolding)
 		}
+	}
+	if oneWay && cfg.OneWayNeedsPlan && !block.has("PLAN") && !slices.Contains(check.missing, "PLAN") {
+		check.missing = append(check.missing, "PLAN")
 	}
 	if cfg.LintBlockChars && block.chars > cfg.BlockChars {
 		check.lint = append(check.lint, fmt.Sprintf("block_chars=%d", block.chars))
@@ -379,7 +387,8 @@ RECOMMEND: <answer>, because <why>
 TARGET: <repo@sha | PR # | card | version>, as of <HH:MM ICT>
 DOOR: one-way | two-way (<why>) · UNDO: <rollback, or "cannot be undone">
 WAIT: holding, nothing happens until you reply | by <time ICT>, else <safe default>
-CONFIDENCE: high | medium | low, resting on <claim>. GAPS: <unknowns>`
+CONFIDENCE: high | medium | low, resting on <claim>. GAPS: <unknowns>
+PLAN: <full path of the plan file> | none, because <why> (a one-way door needs this line)`
 
 func (check formCheck) teach(owner string, sent, urgent bool) string {
 	display := strings.ToUpper(owner[:1]) + owner[1:]
@@ -400,6 +409,9 @@ func (check formCheck) teach(owner string, sent, urgent bool) string {
 	note += fmt.Sprintf("\nNot asking %s to decide (an answer, a result, an approval you pass on)? Send it as kind=result or fyi.", owner)
 	if slices.Contains(check.missing, noProceedAt) || slices.Contains(check.missing, needsHolding) {
 		note += "\nFor a one-way door, omit proceed_at and start WAIT with holding."
+	}
+	if slices.Contains(check.missing, "PLAN") {
+		note += "\nPLAN links your plan file by its full path, or says \"none, because\" and why. It goes in the block, above PROBLEM."
 	}
 	return note + "\n" + decisionTemplate
 }
