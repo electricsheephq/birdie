@@ -404,6 +404,50 @@ class KnownBreaks(unittest.TestCase):
         self.assertTrue(ident in self.w.told() or base.status(ident) != "delivered", "it counts as delivered and the sender heard nothing")
 
 
+class OldIssues(unittest.TestCase):
+    """Doubts from earlier reviews, each played through."""
+
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(lambda: self.w.close())
+
+    def check_inbox(self):
+        return self.w.network.tool(self.w.network.check_inbox, {}, self.w.session)
+
+    def test_a_pull_that_loses_the_answer_to_its_confirmation_still_shows_the_message(self):
+        """#26, on the Hermes side: the conversation reads its inbox by itself."""
+        for fault in ("request", "answer"):
+            with self.subTest(lost=fault):
+                self.w.conversation.wake = False
+                ident = self.w.send("p1")
+                self.w.fault = fault
+                shown = self.check_inbox().count(ident)
+                Clock.forward(plugin.LEASE_SECONDS + 1)
+                self.w.fault = None
+                self.w.conversation.wake = False
+                shown += self.check_inbox().count(ident)
+                self.assertGreaterEqual(shown, 1, "never shown, and it counts as " + base.status(ident))
+
+    def test_a_turn_before_the_restore_does_not_show_a_message_again(self):
+        """#125, item 2: a person writes before birdie has restored the conversation."""
+        ident = self.w.send("p1")
+        self.w.poll()
+        self.w.start(self.w.hermes.queue.pop(0))
+        restore = plugin.Network.restore
+        with mock.patch.object(plugin.Network, "restore", lambda n, settle=True, **kw: restore(n, settle, **kw) if kw else None):
+            try:
+                self.w.crash()
+            except KeyError:  # not restored yet
+                pass
+            self.w.start("something the user typed")
+        self.w.conversation = self.w.network.conversation(self.w.session)
+        self.w.finish("ok")
+        self.w.network.restore(False)
+        self.w.calm()
+        self.assertEqual(self.w.read.get(ident, 0), 0, "it was shown again")
+        self.assertIn(ident, self.w.told(), "nobody was told; it counts as " + base.status(ident))
+
+
 class Search(unittest.TestCase):
     def test_no_sequence_loses_or_repeats_a_message(self):
         run_state_machine_as_test(Sequences, settings=settings(

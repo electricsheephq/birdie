@@ -78,3 +78,4 @@ func hermes(t *testing.T, part string) {
 func TestHermesSequences(t *testing.T)   { hermes(t, "Search") }
 func TestHermesKnownBreaks(t *testing.T) { hermes(t, "KnownBreaks") }
 func TestHermesEveryOrder(t *testing.T)  { hermes(t, "EveryOrder") }
+func TestHermesOldIssues(t *testing.T)   { hermes(t, "OldIssues") }
