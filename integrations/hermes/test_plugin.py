@@ -1094,6 +1094,18 @@ class PushRetryTest(PluginCase):
         self.assertEqual([i for i in shown if i in again], shown[50:])
         self.assertEqual({status(i) for i in shown}, {"delivered"})
 
+    def test_an_inbox_check_that_can_push_stops_confirming_too_when_the_bus_hangs(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        idents = [peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "content": "x",
+                                                "priority": "p1"})["id"] for _ in range(3)]
+        self.assertTrue(self.network.pushing(self.conversation))
+        with mock.patch.object(self.network.bus, "ack", side_effect=plugin.BusError("timed out", timed_out=True)) as ack:
+            first = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual((ack.call_count, [i in first for i in idents]), (1, [True] * 3))
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        again = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual([(i in again, status(i)) for i in idents], [(False, "delivered")] * 3)
+
     def test_a_push_made_just_before_the_one_shown_stays_pending(self):
         ident = self.push()
         self.clock += plugin.DROPPED_SECONDS - 1
@@ -3406,6 +3418,23 @@ class ReconnectTest(PluginCase):
         network.deliver(network.conversation("s1"), claim)
         self.assertEqual(ctx.injected, [])
         self.assertEqual(status(ident), "delivered")
+
+    def test_a_message_an_inbox_check_showed_is_not_shown_again_after_a_restart(self):
+        for wake in (True, False):
+            with self.subTest(wake=wake):
+                ctx, old, saved = self.save_telegram()
+                saved.wake = wake
+                ident = peer("POST", "/v1/messages", {"to": f"hermes/{saved.id}", "content": "x", "priority": "p1"})["id"]
+                with mock.patch.object(old.bus, "ack", side_effect=plugin.BusError("timed out", timed_out=True)):
+                    self.assertIn(ident, self.call(ctx, "birdie_check_inbox"))
+                ctx, network = self.restart(ctx, old)
+                self.restore_without_polling(ctx, network)
+                with sqlite3.connect(DB, timeout=10) as db:
+                    db.execute("UPDATE messages SET lease_until = 1 WHERE id = ?", (ident,))
+                claim, = network.bus.inbox(saved.id, push=True)
+                network.deliver(network.conversation("s1"), claim)
+                self.assertEqual((ctx.injected, status(ident)), ([], "delivered"))
+                network.close()
 
     def test_a_fifo_push_is_not_injected_again_after_its_claim_expires_during_restart(self):
         ctx, old, saved = self.save_telegram()
