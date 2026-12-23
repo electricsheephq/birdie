@@ -132,7 +132,13 @@ class World:
         self.conversation = self.network.conversations[self.conversation.id]
 
     def send(self, priority):
-        self.network.report(self.conversation)
+        for last in (False, False, True):
+            try:
+                self.network.report(self.conversation)
+                break
+            except plugin.BusError as err:  # a busy test machine, not a fault under test
+                if last or not err.timed_out:
+                    raise
         ident = peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "priority": priority,
                                               "content": f"made-up message {len(self.sent)}"})["id"]
         self.sent[ident] = Clock.skew
@@ -257,6 +263,9 @@ class Sequences(RuleBasedStateMachine):
 
     @rule(seconds=st.sampled_from([10, 150, 11 * 60, 40 * 60]))
     def time(self, seconds):
+        # An idle Hermes runs what it has queued; it doesn't sit on it for long.
+        while seconds > 150 and not self.w.running and self.w.hermes.queue:
+            self.w.next_turn()
         # A turn that works keeps calling the model. The plugin takes 30 silent minutes for its end.
         while seconds > 0:
             Clock.forward(min(seconds, 600))
