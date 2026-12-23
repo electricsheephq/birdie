@@ -656,6 +656,11 @@ class ShownClaim:
         self.lease_until = lease_until
         self.reply_seen = False
 
+    def stopped(self):
+        """The reason to confirm with after the user stopped the turn or wrote a new message. The sender
+        isn't told, but a turn that hadn't finished its reply couldn't object, so silence isn't consent."""
+        return "" if self.reply_seen else "stopped"
+
     def matches(self, session_id, turn_id):
         return self.session_id == session_id and (not turn_id or not self.turn_id or self.turn_id == turn_id)
 
@@ -874,8 +879,8 @@ class Network:
             with conversation.lock:
                 conversation.owner_turns.clear()
                 if conversation.route == session_key:
-                    for ident in list(conversation.unsettled):
-                        settlements.append(self.finish_shown(conversation, ident, failed=False))
+                    for ident, claim in list(conversation.unsettled.items()):
+                        settlements.append(self.finish_shown(conversation, ident, failed=False, unanswered=claim.stopped()))
                     if conversation.running_turns:
                         conversation.running_turns.clear()
                         conversation.last_turn_end = time.monotonic()
@@ -1315,6 +1320,8 @@ class Network:
                         elif CUT_OFF_EXIT.match(turn_exit_reason or "") and (
                                 not claim.reply_seen or turn_exit_reason == SHUTDOWN_EXIT):
                             unanswered = "interrupted" if turn_exit_reason == "interrupted" else "cut_off"
+                        elif interrupted:
+                            unanswered = claim.stopped()
                         settlements.append(self.finish_shown(
                             conversation, ident, failed=failed and not interrupted and not unanswered,
                             unanswered=unanswered))
@@ -1720,6 +1727,8 @@ class Network:
                 self.bus.nack(m["id"], lease_until=m.get("lease_until", 0), timeout=timeout)
             except BusError as err:
                 log.debug("birdie: give back: %s", err)  # the lease ends and it comes back
+                if err.timed_out:
+                    break
 
     def finish_shown(self, conversation, ident, *, failed, unanswered=""):
         # Snapshot the current lease and update local state before any bus call.

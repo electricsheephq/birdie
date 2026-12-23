@@ -661,6 +661,7 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 		ack, deadlineShown      bool
 		unanswered              bool
 		silent                  bool // the sender gets no notice about it
+		stopped                 bool // by the recipient's user
 		want                    func(time.Time) string
 	}{
 		{name: "open", readAt: -30 * time.Minute, want: func(at time.Time) string { return "open until " + clock(at) }},
@@ -674,6 +675,8 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 		{name: "delivered fifteen minutes early to a turn that never answered", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true,
 			want: func(time.Time) string { return "passed, the turn that showed it ended without an answer: not consent" }},
 		{name: "delivered fifteen minutes early to a turn that never answered, with no notice", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true, silent: true,
+			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
+		{name: "delivered fifteen minutes early to a turn the user stopped", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true, stopped: true,
 			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
 		// Red check: use Before instead of !After at the notice boundary.
 		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, deadlineShown: true, want: func(at time.Time) string {
@@ -697,6 +700,9 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			priority, reason := "p1", "blocked"
 			if tc.silent {
 				priority, reason = "p3", "interrupted"
+			}
+			if tc.stopped {
+				reason = "stopped"
 			}
 			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: priority,
 				ProceedAt: at.Format(time.RFC3339)})
