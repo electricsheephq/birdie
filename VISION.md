@@ -10,8 +10,8 @@ for its session with the sender told, or refused with a reason the sender can
 act on.
 
 This fork follows upstream [birdie](https://github.com/koshikraj/birdie). It
-adds fixes found while running birdie as the always-on bus between several
-agents and many sessions on one machine.
+adds the fixes and features that turned out to be needed while running birdie
+as the always-on bus between several agents and many sessions on one machine.
 
 ## Users
 
@@ -60,6 +60,8 @@ main README's "How messages reach sessions" section covers them.
   decide what to do with them.
 - **Telemetry or third-party calls.** birdie and the Hermes plugin talk only to
   each other on 127.0.0.1, and to the webhook agents you add.
-- **Upstream's feature plans.** Features belong to upstream. This fork's
-  roadmap ([issue #40](https://github.com/electricsheephq/birdie/issues/40))
-  tracks only its own fixes.
+- **Upstream's feature plans.** This fork doesn't carry out upstream's roadmap.
+  It builds its own fixes, and the features its agents need to work together
+  every day, such as priorities, digests and the decision form. Its roadmap
+  ([issue #40](https://github.com/electricsheephq/birdie/issues/40)) tracks
+  both.
