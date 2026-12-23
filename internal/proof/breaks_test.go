@@ -196,3 +196,64 @@ func TestASendRetriedAfterALostAnswerArrivesOnce(t *testing.T) {
 		t.Errorf("shown %d times", n)
 	}
 }
+
+// receiver is a webhook that takes a message just as the daemon stops.
+type receiver struct {
+	got  atomic.Int64
+	then func()
+}
+
+func (r *receiver) Kind() string { return "webhook" }
+func (r *receiver) Deliver(context.Context, bus.Agent, bus.Message) error {
+	r.got.Add(1)
+	r.then()
+	return nil
+}
+
+// 1. The daemon posts a message to a webhook, which accepts it. 2. The daemon
+// stops before noting that. 3. It starts again and posts the message again.
+func TestAWebhookThatAcceptedAMessageAsTheDaemonStoppedGetsItOnce(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "bus.db"))
+	must(err)
+	defer st.Close()
+	for n, d := range map[string]string{"peer": bus.DeliveryPull, "hook": "webhook"} {
+		must(st.CreateAgent(context.Background(), bus.Agent{Name: n, TokenHash: bus.HashToken(n), Delivery: d, CreatedAt: time.Now()}))
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	r := &receiver{}
+	for life := range 2 {
+		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		r.then = stop
+		b := bus.New(st, quiet, r)
+		if life == 0 {
+			_, err := b.Send(ctx, "peer", bus.SendInput{To: "hook", Content: "once"})
+			must(err)
+		}
+		b.RunDelivery(ctx)
+		stop()
+	}
+	if n := r.got.Load(); n != 1 {
+		t.Errorf("posted %d times", n)
+	}
+}
+
+// 1. A message is handed to the conversation and confirmed. 2. The
+// conversation dies before its model reads it. 3. It comes back without it.
+// The sender should hear that, and the receipt shouldn't say delivered.
+func TestAMessageAConversationDiedBeforeReadingIsntCalledDelivered(t *testing.T) {
+	w, h := newSmall(t), &screen{shown: map[string]int{}}
+	_, err := w.b.Send(context.Background(), "peer", bus.SendInput{To: "claude/s1", Content: "unread", Priority: "p1"})
+	must(err)
+	stop := w.bridge(h)
+	eventually(t, "handed over", func() bool { return h.total() == 1 && confirmed(w) })
+	stop() // the conversation and its bridge die together, with the frame unread
+	back := &screen{shown: map[string]int{}}
+	w.skip.Store(int64(client.Lease + time.Second))
+	defer w.bridge(back)()
+	time.Sleep(time.Second)
+	notices, err := w.b.Receive(context.Background(), "peer", "", 0)
+	must(err)
+	if back.total() == 0 && len(notices) == 0 && confirmed(w) {
+		t.Error("the message is marked delivered, nobody read it, and the sender wasn't told")
+	}
+}
