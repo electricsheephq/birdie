@@ -89,6 +89,30 @@ jobs:
           run() { go test -tags proof -count=1 -v -timeout 55m -run TestHermesSequences ./internal/proof; }
           if [ -z "$PLANT" ]; then run; elif run; then echo "the planted bug was missed"; exit 1; else echo "the planted bug was caught"; fi
 
+  every-order:
+    # Not a sample: every order of up to 6 steps for one message on the real Hermes plugin.
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q hypothesis==6.177.3
+      - name: Every order
+        env:
+          PROOF_DEPTH: 6
+          PROOF_PART: ${{ matrix.part }}/60
+        run: |
+          export PROOF_PYTHON="$RUNNER_TEMP/v/bin/python"
+          go test -tags proof -count=1 -v -timeout 85m -run TestHermesEveryOrder ./internal/proof
+
   proof:
     runs-on: ubuntu-latest
     timeout-minutes: 60
