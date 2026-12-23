@@ -691,7 +691,11 @@ class Conversation:
         # comes back (its confirmation was lost and its lease ran out) is
         # confirmed, not put in again.
         self.delivered = collections.OrderedDict()
-        self.cut_off = set()  # restored: shown before a restart by a turn that never ended
+        # Shown and settled, but the bus may not have heard: message id -> why it went unanswered,
+        # or "". It survives a restart, so a lost confirmation neither shows the message again nor
+        # loses the reason. An id with a reason stays while delivered remembers it, since a
+        # confirmation of a claim that had run out changes nothing and still succeeds.
+        self.unconfirmed = {}
         # Pushed and accepted by Hermes, but no turn has shown them yet:
         # message id -> (message, initial idle deadline). Still claimed.
         self.pending = {}
@@ -720,7 +724,13 @@ class Conversation:
         """mark_delivered, for a caller that holds the lock."""
         self.delivered[message_id] = True
         while len(self.delivered) > MAX_DELIVERED:
-            self.delivered.popitem(last=False)
+            ident, _ = self.delivered.popitem(last=False)
+            self.unconfirmed.pop(ident, None)
+
+    def confirmed(self, message_id):
+        with self.lock:
+            if not self.unconfirmed.get(message_id):
+                self.unconfirmed.pop(message_id, None)
 
     def refresh_shown_claim(self, message):
         # A re-claim can race renewal or the turn's end. Keep the current lease
@@ -986,8 +996,10 @@ class Network:
                                       frame_fingerprint(push_frame(message, show_pointer_badge=False)),
                                       message.get("lease_until", 0))
             unsettled = list(conversation.unsettled)
-            if pending != record.get("pending", {}) or unsettled != record.get("unsettled", []):
-                self.update_record(conversation, pending=pending, unsettled=unsettled)
+            unconfirmed = dict(conversation.unconfirmed)
+            if (pending != record.get("pending", {}) or unsettled != record.get("unsettled", [])
+                    or unconfirmed != record.get("unconfirmed", {})):
+                self.update_record(conversation, pending=pending, unsettled=unsettled, unconfirmed=unconfirmed)
 
     def match_restored(self, surface, text):
         frames = {(m[1], frame_fingerprint(m[0])) for m in SHOWN_FRAME.finditer(text)}
@@ -1084,7 +1096,10 @@ class Network:
                 with conversation.lock:
                     for mid in record.get("unsettled", []):
                         conversation.remember(mid)
-                        conversation.cut_off.add(mid)
+                        conversation.unconfirmed[mid] = "cut_off"
+                    for mid, reason in record.get("unconfirmed", {}).items():
+                        conversation.remember(mid)
+                        conversation.unconfirmed[mid] = reason
                 self.sees_turn_text = True
                 self.conversations[ident] = conversation
                 self.sessions[session_id] = ident
@@ -1624,7 +1639,7 @@ class Network:
                         if reserved:
                             conversation.pending[ident] = (m, time.monotonic() + PENDING_SECONDS)
             for m in seen:
-                self.confirm_delivery(m["id"], "cut_off" if m["id"] in conversation.cut_off else "")
+                self.confirm_delivery(m["id"], conversation)
             if quiet:
                 self.give_back(ready)
                 return
@@ -1672,9 +1687,12 @@ class Network:
         except BusError as err:
             log.debug("birdie: delivery: %s", err)  # its lease ends and it comes back
 
-    def confirm_delivery(self, ident, unanswered=""):
+    def confirm_delivery(self, ident, conversation=None):
+        unanswered = conversation.unconfirmed.get(ident) if conversation else ""
         try:
             self.bus.ack(ident, **({"unanswered": unanswered} if unanswered else {}))
+            if conversation:
+                conversation.confirmed(ident)
         except BusError as err:
             log.debug("birdie: confirmation: %s", err)  # the lease ends and it comes back
 
@@ -1711,6 +1729,7 @@ class Network:
             log.warning("birdie: confirming pushed message %s after two failed retries", ident)
             unanswered = "failed"
         conversation.remember(ident)
+        conversation.unconfirmed[ident] = unanswered
         settle = functools.partial(self.bus.ack, unanswered=unanswered) if unanswered else self.bus.ack
         return settle, ident, claim.lease_until
 
@@ -1722,6 +1741,7 @@ class Network:
                 continue
             try:
                 settle(ident, lease_until=lease, timeout=CONFIRM_SECONDS)
+                conversation.confirmed(ident)
             except BusError as err:
                 log.debug("birdie: settling a shown claim: %s", err)
                 if err.timed_out:
