@@ -659,6 +659,7 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 		name                    string
 		notice, replyAt, readAt time.Duration
 		ack, deadlineShown      bool
+		unanswered              bool
 		want                    func(time.Time) string
 	}{
 		{name: "open", readAt: -30 * time.Minute, want: func(at time.Time) string { return "open until " + clock(at) }},
@@ -669,6 +670,8 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 		}},
 		{name: "delivered fifteen minutes early without showing the deadline", notice: 15 * time.Minute, readAt: time.Minute,
 			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
+		{name: "delivered fifteen minutes early to a turn that never answered", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true,
+			want: func(time.Time) string { return "passed, the turn that showed it ended without an answer: not consent" }},
 		// Red check: use Before instead of !After at the notice boundary.
 		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, deadlineShown: true, want: func(at time.Time) string {
 			return "passed, delivered " + clock(at.Add(-bus.MinNotice)) + ", no reply"
@@ -693,7 +696,14 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			if tc.notice > 0 {
 				*p.now = at.Add(-tc.notice)
 				p.report(t, *p.now)
-				p.ack(t, []bus.Message{claimDeadlineMessage(t, p, m, tc.deadlineShown)})
+				claimed := claimDeadlineMessage(t, p, m, tc.deadlineShown)
+				if tc.unanswered {
+					if err := p.AckUnanswered(t.Context(), "bob", m.ID, "blocked", claimed.LeaseUntil); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					p.ack(t, []bus.Message{claimed})
+				}
 			}
 			if tc.ack {
 				*p.now = p.now.Add(time.Minute)

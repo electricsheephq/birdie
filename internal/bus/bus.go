@@ -54,7 +54,8 @@ const (
 	DefaultLoopLimit = 12
 	LoopWindow       = 10 * time.Minute
 
-	noticeKey = "notice"
+	noticeKey        = "notice"
+	noticeUnanswered = "unanswered"
 )
 
 const (
@@ -1155,7 +1156,7 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 				To:        m.From,
 				ToSession: m.FromSession,
 				Content:   fmt.Sprintf("Your message %s reached %s, but %s, so it was probably not answered. It won't be shown again. If you still need an answer, send it again; part of it may already be done.", m.ID, name, what),
-				Meta:      map[string]string{noticeKey: "unanswered", "messages": m.ID},
+				Meta:      map[string]string{noticeKey: noticeUnanswered, "messages": m.ID},
 				Status:    StatusQueued,
 				CreatedAt: b.now().UTC(),
 			}

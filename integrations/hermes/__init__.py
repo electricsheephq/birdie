@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from contextvars import copy_context
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,8 +68,12 @@ PULL_RETRY_SECONDS = 600
 # Hermes queues pushes in order, but each is admitted by a task of its own, so two made close
 # together can swap. One pushed at least this long before a push that a turn shows was dropped.
 DROPPED_SECONDS = 60
-# Hermes names what cut a turn off unless it was the user, with Stop or a new message.
-SYSTEM_INTERRUPT = re.compile(r"interrupted_(by_system|during_api_call)\(")
+# This run of Hermes. Kept on sys, because a plugin reload loads this module again; a process id
+# can be the same after a restart.
+PROCESS = sys.__dict__.setdefault("_birdie_process", uuid.uuid4().hex)
+# How Hermes ends a turn that was cut off. It names the cause unless that was the user, with Stop
+# or a new message, except on its early exits, which only say "interrupted".
+CUT_OFF_EXIT = re.compile(r"interrupted$|interrupted_(by_system|during_api_call)\(|interpreter_shutdown$")
 BLOCKED_EXIT = "blocked_by_plugin_pre_llm_call"
 # Hermes can hold a plugin turn up to 120 s for background work after the turn before it ends.
 TURN_GAP_SECONDS = 180
@@ -970,7 +975,7 @@ class Network:
 
     def update_record(self, conversation, **changes):
         # The caller holds the Network lock, including across the state read and write.
-        record = {**(conversation.restart_record or {}), **changes}
+        record = {**(conversation.restart_record or {}), **changes, "process": PROCESS}
         fresh = time.time() - record.get("saved_at", 0) < RESTART_REFRESH
         if self.closed.is_set() or conversation.closed.is_set() or (conversation.restart_record == record and fresh):
             return
@@ -1094,9 +1099,11 @@ class Network:
                     conversation.pending[mid] = (stub, deadline + offset)
                     conversation.restored_frames[mid] = fingerprint
                 with conversation.lock:
+                    # After a reload in the same process the turn may still be running.
+                    ended = "cut_off" if record.get("process") != PROCESS else ""
                     for mid in record.get("unsettled", []):
                         conversation.remember(mid)
-                        conversation.unconfirmed[mid] = "cut_off"
+                        conversation.unconfirmed[mid] = ended
                     for mid, reason in record.get("unconfirmed", {}).items():
                         conversation.remember(mid)
                         conversation.unconfirmed[mid] = reason
@@ -1304,7 +1311,7 @@ class Network:
                         unanswered = ""
                         if turn_exit_reason == BLOCKED_EXIT:
                             unanswered = "blocked"
-                        elif interrupted and not claim.reply_seen and SYSTEM_INTERRUPT.match(turn_exit_reason or ""):
+                        elif not claim.reply_seen and CUT_OFF_EXIT.match(turn_exit_reason or ""):
                             unanswered = "cut_off"
                         settlements.append(self.finish_shown(
                             conversation, ident, failed=failed and not interrupted and not unanswered,
@@ -1676,7 +1683,7 @@ class Network:
                         conversation.shown.setdefault(m.get("thread_id", ""), []).append(m)
                         conversation.remember(m["id"])
                 for m in ready:
-                    self.confirm_delivery(m["id"])
+                    self.confirm_delivery(m["id"], conversation)
                 return showed_digest
             self.return_unshown(conversation, ready, reserved)
             with conversation.lock:
@@ -1783,7 +1790,9 @@ class Network:
             new = [ident for ident in ids
                    if ident not in conversation.delivered and ident not in conversation.unsettled]
             ours = [ident for ident in new if ident in conversation.pending or ident in conversation.expired]
-            shown_at = max((conversation.pending[i][1] for i in ours if i in conversation.pending), default=0)
+            # One given back and pushed again may be shown by its first copy, so its time says nothing.
+            shown_at = max((conversation.pending[i][1] for i in ours
+                            if i in conversation.pending and i not in conversation.expired), default=0)
             for ident in ours:
                 entry = conversation.pending.pop(ident, None)
                 if entry is not None and "_frame" not in entry[0]:
@@ -1939,7 +1948,7 @@ class Network:
                 for message in messages:
                     if conversation.mark_delivered(message["id"]):
                         fresh.append(message)
-                    self.confirm_delivery(message["id"])
+                    self.confirm_delivery(message["id"], conversation)
                 self.save_pending(conversation, taken=messages)
                 if fresh:
                     return fresh, False
@@ -2058,7 +2067,7 @@ class Network:
                     if ident not in conversation.delivered:
                         conversation.remember(ident)
                         messages.append(message)
-                self.confirm_delivery(ident)
+                self.confirm_delivery(ident, conversation)
             self.save_pending(conversation)
         else:
             wait = max(0, min(float(args.get("wait_seconds") or 0), MAX_CHECK_SECONDS))
