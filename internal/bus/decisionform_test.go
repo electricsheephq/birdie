@@ -229,6 +229,10 @@ func TestAOneWayDecisionNamesItsPlanOrSaysWhyThereIsNone(t *testing.T) {
 		withPlan("PLAN: /srv/plans/backup.md"):                  true,
 		withPlan("- **PLAN:** `~/plans/backup.md` (section 2)"): true,
 		withPlan("PLAN: [the plan](/srv/plans/backup.md)"):      true,
+		withPlan("PLAN: ~/.claude/plans/backup.md"):             true,
+		withPlan("PLAN: \"none, because\" it is one step."):     true,
+		withPlan("PLAN: no plan, because it is one step."):      true,
+		withPlan("PLAN: \"none, because\""):                     false,
 		withPlan("PLAN: https://example.com/plans/7"):           true,
 		withPlan("PLAN: none, because it is one step."):         true,
 		withPlan("PLAN: None - because it is one step."):        true,
@@ -241,6 +245,11 @@ func TestAOneWayDecisionNamesItsPlanOrSaysWhyThereIsNone(t *testing.T) {
 	}
 	if m, err := send(`{"mode":"warn"}`, oneWay); err != nil || m.Meta["form_missing"] != "PLAN" || m.DecisionFormBadge() != "form: missing or invalid PLAN" {
 		t.Errorf("warn: %+v, %v", m, err)
+	}
+	setFormState(t, st, `{"mode":"enforce"}`)
+	if m, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Content: oneWay, Priority: "p0", KindAware: true}); err != nil ||
+		m.Meta["form_missing"] != "PLAN" || !strings.Contains(m.Note, "a p0 is never returned") {
+		t.Errorf("p0: %+v, %v", m, err)
 	}
 	if m, err := send(`{"mode":"enforce","one_way_needs_plan":false}`, oneWay); err != nil || m.Meta["form"] != "ok" {
 		t.Errorf("switched off: %+v, %v", m, err)

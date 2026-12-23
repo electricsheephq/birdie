@@ -62,8 +62,8 @@ var (
 	replyCue        = regexp.MustCompile(`(?i)\breply:\s*\S`)
 	doorType        = regexp.MustCompile(`(?i)^(one-way|two-way)\b`)
 	confidenceLevel = regexp.MustCompile(`(?i)^(high|medium|low)\b`)
-	planLink        = regexp.MustCompile(`(?:^|[^\w./~-])(?:~?/|https?://)\w`)
-	noPlan          = regexp.MustCompile(`(?i)^none\b\W*because\s+\S`)
+	planLink        = regexp.MustCompile(`(?:^|[^\w./~-])(?:~?/|https?://)\.?\w`)
+	noPlan          = regexp.MustCompile(`(?i)^\W*(?:none|no plan)\b\W*because\b\W*\w`)
 	undoOnDoor      = regexp.MustCompile(`(?i)\bUNDO\s*:\s*(\S.*)`)
 )
 
@@ -411,7 +411,7 @@ func (check formCheck) teach(owner string, sent, urgent bool) string {
 		note += "\nFor a one-way door, omit proceed_at and start WAIT with holding."
 	}
 	if slices.Contains(check.missing, "PLAN") {
-		note += "\nPLAN links your plan file by its full path, or says \"none, because\" and why. It goes in the block, above PROBLEM."
+		note += "\nPLAN links your plan file by its full path, or says \"none, because\" and why. Put it on one line, directly under CONFIDENCE."
 	}
 	return note + "\n" + decisionTemplate
 }
