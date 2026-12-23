@@ -430,7 +430,7 @@ class TriageTest(unittest.TestCase):
         # The same cases as TestAMessageForInformationDoesNotAskForAnAnswer in the MCP bridge.
         quiet, asks, neither = "quiet", "asks", "neither"
         for name, fields, want in (
-                ("fyi", {"meta": {"kind": "fyi"}}, quiet),
+                ("fyi", {"kind": "fyi"}, quiet),
                 ("p1 fyi", {"priority": "p1", "meta": {"kind": "fyi"}}, quiet),
                 ("status", {"meta": {"kind": "status", "state": "running"}}, quiet),
                 ("question", {"meta": {"kind": "question"}}, asks),
@@ -972,7 +972,8 @@ class PushRetryTest(PluginCase):
         with self.assertLogs(plugin.log, level="WARNING"):
             self.end_turn(failed=True)
         self.assertEqual(status(ident), "delivered")
-        self.assertIn("three turns failed on it", self.told(ident)[0])
+        notice, = self.told(ident)  # one for the message, not one for each try
+        self.assertIn("three turns failed on it", notice)
 
     def told(self, ident):
         """What birdie told the sender about this message."""
@@ -983,7 +984,7 @@ class PushRetryTest(PluginCase):
                                 ("interrupted_during_api_call(gateway_shutdown)", {"interrupted": True}),
                                 ("interrupted", {"interrupted": True}), ("interpreter_shutdown", {"failed": True})):
             with self.subTest(reason=reason):
-                ident = self.push()
+                ident = self.push("p1")
                 self.show()
                 if reason == plugin.SHUTDOWN_EXIT:
                     self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
@@ -1001,6 +1002,15 @@ class PushRetryTest(PluginCase):
                 self.end_turn(interrupted=True, turn_exit_reason=reason)
                 self.assertEqual(status(ident), "delivered")
                 self.assertEqual(self.told(ident), [])
+
+    def test_mail_nobody_would_send_again_gets_no_notice(self):
+        for reason, fields in (("interrupted", {}), ("interrupted_by_system(gateway_shutdown)", {"kind": "fyi"}),
+                               ("interrupted_by_system(gateway_shutdown)", {"kind": "status"})):
+            with self.subTest(reason=reason, **fields):
+                ident = self.push(**fields)
+                self.show()
+                self.end_turn(interrupted=True, turn_exit_reason=reason)
+                self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
 
     def test_a_turn_another_plugin_blocked_tells_the_sender(self):
         ident = self.push()

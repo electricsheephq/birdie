@@ -660,6 +660,7 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 		notice, replyAt, readAt time.Duration
 		ack, deadlineShown      bool
 		unanswered              bool
+		kind                    string
 		want                    func(time.Time) string
 	}{
 		{name: "open", readAt: -30 * time.Minute, want: func(at time.Time) string { return "open until " + clock(at) }},
@@ -672,6 +673,8 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
 		{name: "delivered fifteen minutes early to a turn that never answered", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true,
 			want: func(time.Time) string { return "passed, the turn that showed it ended without an answer: not consent" }},
+		{name: "an fyi to a turn that never answered, with no notice", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true, kind: "fyi",
+			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
 		// Red check: use Before instead of !After at the notice boundary.
 		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, deadlineShown: true, want: func(at time.Time) string {
 			return "passed, delivered " + clock(at.Add(-bus.MinNotice)) + ", no reply"
@@ -692,7 +695,7 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			p := newDeadlineInbox(t)
 			at := p.now.Add(time.Hour)
 			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p1",
-				ProceedAt: at.Format(time.RFC3339)})
+				Kind: tc.kind, ProceedAt: at.Format(time.RFC3339)})
 			if tc.notice > 0 {
 				*p.now = at.Add(-tc.notice)
 				p.report(t, *p.now)

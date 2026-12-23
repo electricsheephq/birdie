@@ -1044,14 +1044,12 @@ const settleLead = `WITH claim AS MATERIALIZED (SELECT lease_until FROM messages
 const settleMembers = ` WHERE recipient = ?2 AND status = 'claimed'
 	AND (id = ?1 OR folded_into = ?1) AND lease_until = (SELECT lease_until FROM claim)`
 
-const settleDelivered = settleLead + `UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0` +
-	settleMembers + ` RETURNING id`
-
 func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error) {
 	if !ok {
 		return s.returnClaim(ctx, id, agent, leaseUntil)
 	}
-	return settledIDs(s.db.QueryContext(ctx, settleDelivered, id, agent, leaseUntil, at.UnixMilli()))
+	return settledIDs(s.db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
 func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
@@ -1060,7 +1058,9 @@ func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Ti
 		return nil, nil, err
 	}
 	defer tx.Rollback()
-	ids, err := settledIDs(tx.QueryContext(ctx, settleDelivered, id, agent, leaseUntil, at.UnixMilli()))
+	// No turn answered, so silence on a deadline in it isn't consent, whether or not a notice says so.
+	ids, err := settledIDs(tx.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0, deadline_shown = 0`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 	if err != nil || len(ids) == 0 {
 		return nil, nil, err
 	}

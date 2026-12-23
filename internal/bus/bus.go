@@ -1132,7 +1132,7 @@ func (b *Bus) Nack(ctx context.Context, agent, id string, lease ...int64) error 
 func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease ...int64) error {
 	what, ok := unanswered[reason]
 	if !ok {
-		return fmt.Errorf("%w: unanswered must be cut_off, blocked or failed", ErrInvalid)
+		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, blocked or failed", ErrInvalid)
 	}
 	var until int64
 	if len(lease) > 0 {
@@ -1145,7 +1145,10 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, func(settled []Message) []Message {
 		var out []Message
 		for _, m := range settled {
-			if IsSystemSender(m.From) {
+			// Nobody needs to send an fyi or a status again. An interruption without a known
+			// cause may be the recipient's own user, so for a p3 it isn't worth a notice.
+			if kind := m.Meta["kind"]; IsSystemSender(m.From) || kind == "fyi" || kind == "status" ||
+				(reason == "interrupted" && m.Priority == "p3") {
 				continue
 			}
 			n := Message{
@@ -1190,9 +1193,10 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 
 // unanswered says what stopped the turn that showed a message.
 var unanswered = map[string]string{
-	"cut_off": "its turn was cut off before it ended",
-	"blocked": "a plugin there stopped the turn before it started",
-	"failed":  "three turns failed on it",
+	"cut_off":     "its turn was cut off before it ended",
+	"interrupted": "its turn was cut off before it ended", // Hermes didn't say by whom
+	"blocked":     "a plugin there stopped the turn before it started",
+	"failed":      "three turns failed on it",
 }
 
 // Renew extends a live claim and returns its new Unix millisecond deadline, or
