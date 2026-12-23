@@ -257,3 +257,21 @@ func TestAMessageAConversationDiedBeforeReadingIsntCalledDelivered(t *testing.T)
 		t.Error("the message is marked delivered, nobody read it, and the sender wasn't told")
 	}
 }
+
+// 1. A conversation sends itself a message. 2. Before that arrives, it follows
+// up on it. 3. The first message counts as answered and is never shown.
+func TestANoteToSelfIsShownEvenAfterAFollowUp(t *testing.T) {
+	w, h := newSmall(t), &screen{shown: map[string]int{}}
+	first, err := w.b.Send(context.Background(), "claude", bus.SendInput{To: "claude/s1", FromSession: "s1", Content: "first", Priority: "p1"})
+	must(err)
+	_, err = w.b.Send(context.Background(), "claude", bus.SendInput{To: "claude/s1", FromSession: "s1", Content: "second", Priority: "p1", InReplyTo: first.ID})
+	must(err)
+	defer w.bridge(h)()
+	eventually(t, "the follow-up shown", func() bool { return h.total() > 0 })
+	time.Sleep(500 * time.Millisecond)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.shown["first"] != 1 {
+		t.Errorf("the first message was shown %d times", h.shown["first"])
+	}
+}

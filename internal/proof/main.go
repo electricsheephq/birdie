@@ -484,9 +484,16 @@ func run() {
 		must(db.QueryRow(`SELECT COUNT(*) FROM messages WHERE status IN ('queued','claimed')`).Scan(&k))
 		return k
 	}
-	for try := 0; open() > 0 && try < 480; try++ {
-		// The daemon listens for 90 s after a start before it calls a session gone.
-		if try%160 == 0 {
+	// Hours pass until the last digest is out. Once the live conversations have
+	// theirs, only mail for the one that is gone is left, and that expires when
+	// the daemon has listened for 90 s after a start.
+	theirs := func() (k int) {
+		must(db.QueryRow(`SELECT COUNT(*) FROM messages WHERE status IN ('queued','claimed') AND to_session != ?`, sids[senders]).Scan(&k))
+		return k
+	}
+	for try, since := 0, 1000; open() > 0 && try < 900; try, since = try+1, since+1 {
+		if since >= 170 || since >= 20 && theirs() > 0 {
+			since = 0
 			w.killDaemon()
 			w.skip()
 			w.startDaemon()
@@ -521,6 +528,21 @@ func toldLater(screen, id string) bool {
 }
 
 func (w *world) judge(plant string, seed int64, n int, sids []string, from, to map[string]string, told map[string]outcome, mu *sync.Mutex, open int) {
+	// Mail that is still on its way when the rig stops waiting isn't lost.
+	db, err := sql.Open("sqlite", "file:"+w.db+"?mode=ro&_pragma=busy_timeout(5000)")
+	must(err)
+	defer db.Close()
+	waiting := map[string]bool{}
+	rows, err := db.Query(`SELECT content FROM messages WHERE status IN ('queued','claimed')`)
+	must(err)
+	for rows.Next() {
+		var c string
+		must(rows.Scan(&c))
+		if m := token.FindStringSubmatch(c); m != nil {
+			waiting[m[1]] = true
+		}
+	}
+	must(rows.Err())
 	shown, wrong, screen := map[string]int{}, 0, map[string]string{}
 	for _, sid := range sids {
 		b, err := os.ReadFile(filepath.Join(w.dir, sid+".seen"))
@@ -554,6 +576,8 @@ func (w *world) judge(plant string, seed int64, n int, sids []string, from, to m
 			add("not sent, sender told", t)
 		case o.ID != "" && toldLater(screen[from[t]], o.ID):
 			add("not delivered, sender told later", t)
+		case waiting[t]:
+			add("still on its way", t)
 		default:
 			add("LOST IN SILENCE", t)
 		}

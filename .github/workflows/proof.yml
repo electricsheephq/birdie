@@ -12,6 +12,42 @@ permissions:
   contents: read
 
 jobs:
+  sequences:
+    # Random sequences on the real bus and store. The plants must be caught.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        plant: ["", loss, repeat, silence]
+        seed: [1, 2, 3, 4, 5]
+        exclude:
+          - {plant: loss, seed: 2}
+          - {plant: loss, seed: 3}
+          - {plant: loss, seed: 4}
+          - {plant: loss, seed: 5}
+          - {plant: repeat, seed: 2}
+          - {plant: repeat, seed: 3}
+          - {plant: repeat, seed: 4}
+          - {plant: repeat, seed: 5}
+          - {plant: silence, seed: 2}
+          - {plant: silence, seed: 3}
+          - {plant: silence, seed: 4}
+          - {plant: silence, seed: 5}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Explore
+        env:
+          PLANT: ${{ matrix.plant }}
+        run: |
+          run() { go test -tags proof -timeout 50m -run TestNoSequence ./internal/proof -rapid.checks=10000 -rapid.seed=${{ matrix.seed }} -rapid.shrinktime=120s -rapid.nofailfile; }
+          if [ -z "$PLANT" ]; then run; elif run; then echo "the planted bug was missed"; exit 1; else echo "the planted bug was caught"; fi
+
   proof:
     runs-on: ubuntu-latest
     timeout-minutes: 30
