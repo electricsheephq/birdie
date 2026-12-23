@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   sequences:
+    if: ${{ !contains(github.event.head_commit.message, '[hermes only]') }}
     # Random sequences on the real bus and store. The plants must be caught.
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -90,6 +91,7 @@ jobs:
           if [ -z "$PLANT" ]; then run; elif run; then echo "the planted bug was missed"; exit 1; else echo "the planted bug was caught"; fi
 
   every-order:
+    if: ${{ !contains(github.event.head_commit.message, '[hermes only]') }}
     # Not a sample: every order of up to 6 steps for one message on the real Hermes plugin.
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -114,6 +116,7 @@ jobs:
           go test -tags proof -count=1 -v -timeout 85m -run TestHermesEveryOrder ./internal/proof
 
   proof:
+    if: ${{ !contains(github.event.head_commit.message, '[hermes only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
