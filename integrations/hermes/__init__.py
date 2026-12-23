@@ -1440,7 +1440,10 @@ class Network:
                 conversation.poller.start()
 
     def beat_loop(self):
-        while not self.closed.wait(BEAT_SECONDS):
+        # The bus drops a session after three beats. Two late answers and the waits between them take
+        # longer than that, so a late report is tried again soon, or senders hear that this
+        # session stopped.
+        while not self.closed.wait(RETRY_SECONDS if self.beat_late else BEAT_SECONDS):
             with self.lock:
                 conversations = [c for c in self.conversations.values() if c.is_session]
             if conversations and not self.bus.token:
@@ -1458,7 +1461,7 @@ class Network:
                     late = late or err.timed_out
                     if err.status == 401:
                         self.bus.seed(self.home, refused=True)  # the profile may have a new one
-                    # The bus keeps a session for three beats, so one slow answer costs nothing.
+                    # One slow answer costs nothing: the next beat comes soon.
                     if self.beat_report_failed or (err.timed_out and not self.beat_late):
                         log.debug("birdie: couldn't report a session: %s", err)
                     else:
