@@ -430,6 +430,7 @@ def step_lose(what):
 
 # name -> (what it does, when it can happen)
 STEPS = {
+    "a second message": (lambda w: w.send("p1"), lambda w: len(w.sent) < 2),
     "poll": (step_poll("take"), None), "poll, refused": (step_poll("refuse"), None),
     "poll, dropped": (step_poll("drop"), None),
     "turn shows the push": (lambda w: w.start(w.hermes.queue.pop(0)), lambda w: idle(w) and w.hermes.queue),
@@ -443,8 +444,8 @@ STEPS = {
 
 
 class EveryOrder(unittest.TestCase):
-    def test_every_order_of_steps_for_one_message(self):
-        """Every sequence of up to PROOF_DEPTH steps after one p1, not a sample. PROOF_PART=k/n takes a share."""
+    def test_every_order_of_steps(self):
+        """Every sequence of up to PROOF_DEPTH steps after one p1, with a second one among the steps, not a sample. PROOF_PART=k/n takes a share."""
         depth = int(os.environ.get("PROOF_DEPTH") or 2)
         part, parts = map(int, (os.environ.get("PROOF_PART") or "0/1").split("/"))
         names, bad, ran = list(STEPS), {}, 0
