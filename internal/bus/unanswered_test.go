@@ -155,3 +155,36 @@ func TestAckUnansweredIsSilentAfterAReplyOnTheThread(t *testing.T) {
 		t.Errorf("told about %v, want only %s, which came after the reply", told, third.ID)
 	}
 }
+
+// A reply to an older message can cross a newer one on the thread, which it doesn't answer.
+func TestAReplyToAnOlderMessageDoesNotAnswerANewerOne(t *testing.T) {
+	ctx := t.Context()
+	b, st := newBus(t)
+	addAgent(t, st, "alice", nil)
+	addAgent(t, st, "bob", nil)
+	send := func(from string, in bus.SendInput) bus.Message {
+		t.Helper()
+		in.Content = "x"
+		m, err := b.Send(ctx, from, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	one := send("alice", bus.SendInput{To: "bob"})
+	two := send("alice", bus.SendInput{To: "bob", ThreadID: one.ThreadID})
+	send("bob", bus.SendInput{InReplyTo: one.ID})
+	if err := st.MarkClaimed(ctx, two.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AckUnanswered(ctx, "bob", two.ID, "cut_off"); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := b.Thread(ctx, one.ThreadID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := thread[len(thread)-1]; last.From != bus.SystemSender || last.InReplyTo != two.ID {
+		t.Errorf("thread ends with %+v, want a notice about %s", last, two.ID)
+	}
+}
