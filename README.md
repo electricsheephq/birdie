@@ -324,9 +324,9 @@ birdie agent add grok --acp "grok agent stdio" --cwd ~/grok-work \
 Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 works the same way, e.g. Codex via `codex-acp` once installed.
 
-**Codex, interactively.** Run a Birdie tool such as `list_sent` once in an
-open thread so its bridge learns the thread ID. With `codex` on that
-bridge's PATH, **Notify** is the default. Once mail is due, the bridge
+**Codex, interactively.** With `codex` on the bridge's PATH, **Notify**
+is the default. Register a chat by calling `list_sent` once, or enable
+automatic registration below. Once mail is due, the bridge
 queues one reminder with `codex queue`. An idle thread can wake at its
 next queue check. A busy thread finishes its current turn first.
 
@@ -344,8 +344,25 @@ for a later reminder. The bridge does not reopen closed threads.
 
 Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
 inline batches instead. With `--no-push` or a pull-only session, check
-manually. After a config change, refresh the Birdie connection and use a
-Birdie tool again.
+manually. After changing the bridge configuration, refresh the Birdie
+connection at a safe checkpoint.
+
+**Automatic registration for Codex.** If your version of Codex supports
+[MCP tool hooks](https://developers.openai.com/codex/hooks/), install
+the bridge first, then add the two entries from
+[hooks.json](integrations/codex/hooks.json) to `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). If that file already exists, append the
+entries to the matching event arrays and keep your other hooks. Review
+and trust just these two Birdie hooks in Settings → Hooks or `/hooks`.
+
+On the first turn of a new or resumed chat, `SessionStart` calls
+`birdie.register_session`. Opening a transcript alone can leave it
+unregistered. `UserPromptSubmit` covers late connections and bridge
+restarts. Both calls use Codex's thread metadata, send no prompt text
+and leave the inbox unread. Repeating a successful registration skips
+the extra bus request. The hooks never start turns or reopen closed chats.
+If Birdie isn't connected yet, the next prompt can retry. To opt out,
+remove both entries. `birdie setup codex` leaves the hooks file alone.
 
 ```sh
 birdie setup codex
@@ -578,7 +595,7 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
 | A message went to the wrong session | `birdie session list` shows each session's address and the default; choose one with `session default`, or address it as `agent/name#id` |
 | `session_required` sending to `claude` | Claude sessions take messages one by one: send to an address from `birdie session list` |
 | Claude never wakes up | `session list` shows it as `push`. If it shows `pull` or isn't listed, restart it. `claude -p` runs can't be woken |
-| Codex shows `pull` | Run `check_inbox` once, then check `--no-push`, pull-only settings and the bridge's PATH |
+| Codex shows `pull` | Check hook trust or call `list_sent` once, then check `--no-push`, pull-only settings and the bridge's PATH |
 | `birdie ui` says the web app is missing | The service is running an older birdie. Restart it with this one: `birdie service install` |
 | The web app asks you to sign in | Run `birdie ui` again. Each link works once, within 10 minutes |
 | A message never arrived | `birdie thread MSG_ID` shows how far it got and which session took it. `birdie status` lists everything still waiting |
