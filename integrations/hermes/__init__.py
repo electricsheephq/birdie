@@ -1697,6 +1697,7 @@ class Network:
             log.debug("birdie: delivery: %s", err)  # its lease ends and it comes back
 
     def confirm_delivery(self, ident, conversation=None):
+        """Returns False if the bus didn't answer in time."""
         unanswered = conversation.unconfirmed.get(ident) if conversation else ""
         try:
             self.bus.ack(ident, **({"unanswered": unanswered} if unanswered else {}))
@@ -1704,6 +1705,8 @@ class Network:
                 conversation.confirmed(ident)
         except BusError as err:
             log.debug("birdie: confirmation: %s", err)  # the lease ends and it comes back
+            return not err.timed_out
+        return True
 
     def return_unshown(self, conversation, messages, reserved):
         if reserved:
@@ -1888,17 +1891,20 @@ class Network:
             if messages and self.interrupted(conversation):
                 self.give_back(messages)  # nobody would see them; they come back for a later turn
                 raise InterruptedError
-            fresh = []
+            fresh, answering = [], True
             for message in messages:
                 if conversation.mark_delivered(message["id"]):
                     fresh.append(message)
                 # The bus may have taken a confirmation that seems to fail, so the message is shown
-                # either way. If it comes back, it is confirmed and not shown again.
-                self.confirm_delivery(message["id"], conversation)
+                # either way. If it comes back, it is confirmed and not shown again. A bus that
+                # hangs gets no more of them now, or the tool could be stopped before it returns.
+                answering = answering and self.confirm_delivery(message["id"], conversation)
             if messages:
                 self.save_pending(conversation, taken=messages)
             if fresh:
                 return fresh
+            if messages and answering:
+                continue  # all of these were shown before; newer ones may wait behind them
             if time.monotonic() >= deadline:
                 return []
             if self.interrupted(conversation):
