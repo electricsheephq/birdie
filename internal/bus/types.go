@@ -444,6 +444,9 @@ type Store interface {
 	// back to queued. A nonzero leaseUntil identifies the claim to settle.
 	// It returns the IDs moved, including any rows folded into the lead.
 	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error)
+	// SettleTelling moves a claim to delivered as Settle does, and stores the
+	// notices build makes for its messages in the same transaction.
+	SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, build func([]Message) []Message) (ids []string, notices []Message, err error)
 	Renew(ctx context.Context, id, agent string, current, now, until int64) (bool, error)
 	MarkAcked(ctx context.Context, id, agent, session, note string, at time.Time) error
 	// MarkReplied records that agent answered the message and reports whether

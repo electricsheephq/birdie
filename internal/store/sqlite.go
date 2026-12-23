@@ -1044,12 +1044,44 @@ const settleLead = `WITH claim AS MATERIALIZED (SELECT lease_until FROM messages
 const settleMembers = ` WHERE recipient = ?2 AND status = 'claimed'
 	AND (id = ?1 OR folded_into = ?1) AND lease_until = (SELECT lease_until FROM claim)`
 
+const settleDelivered = settleLead + `UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0` +
+	settleMembers + ` RETURNING id`
+
 func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error) {
 	if !ok {
 		return s.returnClaim(ctx, id, agent, leaseUntil)
 	}
-	return settledIDs(s.db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
-		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
+	return settledIDs(s.db.QueryContext(ctx, settleDelivered, id, agent, leaseUntil, at.UnixMilli()))
+}
+
+func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	ids, err := settledIDs(tx.QueryContext(ctx, settleDelivered, id, agent, leaseUntil, at.UnixMilli()))
+	if err != nil || len(ids) == 0 {
+		return nil, nil, err
+	}
+	settled := make([]bus.Message, 0, len(ids))
+	for _, id := range ids {
+		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ?`, id))
+		if err != nil {
+			return nil, nil, err
+		}
+		settled = append(settled, m)
+	}
+	notices := build(settled)
+	for _, n := range notices {
+		if err := insertMessage(ctx, tx, n); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return ids, notices, nil
 }
 
 func (s *SQLite) Renew(ctx context.Context, id, agent string, current, now, until int64) (bool, error) {
