@@ -62,8 +62,8 @@ var (
 	replyCue        = regexp.MustCompile(`(?i)\breply:\s*\S`)
 	doorType        = regexp.MustCompile(`(?i)^(one-way|two-way)\b`)
 	confidenceLevel = regexp.MustCompile(`(?i)^(high|medium|low)\b`)
-	planLink        = regexp.MustCompile(`(?:^|[^\w./~-])(?:~?/|https?://)\.?\w`)
-	noPlan          = regexp.MustCompile(`(?i)^\W*(?:none|no plan)\b\W*because\b\W*\w`)
+	planLink        = regexp.MustCompile(`(?:^|[^\w./~-])(?:~?/|https?://)\.?[\pL\pN_]`)
+	noPlan          = regexp.MustCompile(`(?i)^\W*(?:none|no plan)\b\W*because\b.*[\pL\pN]`)
 	undoOnDoor      = regexp.MustCompile(`(?i)\bUNDO\s*:\s*(\S.*)`)
 )
 
