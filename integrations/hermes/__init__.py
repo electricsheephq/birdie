@@ -686,6 +686,12 @@ class ShownClaim:
         """The reason to confirm with after a turn that wasn't cut off. The bus drops it if a reply was sent."""
         return "" if not self.asks else "cannot_reply" if self.reply_blocked else "silent"
 
+    def stopped(self):
+        """The reason to confirm with after the user stopped the turn or wrote a new message. The sender
+        isn't told, but a turn that hadn't finished its reply couldn't object, so silence isn't consent.
+        An open plan is worth telling, as after any other turn."""
+        return "cannot_reply" if self.reply_blocked else "" if self.reply_seen else "stopped"
+
     def matches(self, session_id, turn_id):
         return self.session_id == session_id and (not turn_id or not self.turn_id or self.turn_id == turn_id)
 
@@ -905,9 +911,7 @@ class Network:
                 conversation.owner_turns.clear()
                 if conversation.route == session_key:
                     for ident, claim in list(conversation.unsettled.items()):
-                        settlements.append(self.finish_shown(
-                            conversation, ident, failed=False,
-                            unanswered="cannot_reply" if claim.reply_blocked else ""))
+                        settlements.append(self.finish_shown(conversation, ident, failed=False, unanswered=claim.stopped()))
                     if conversation.running_turns:
                         conversation.running_turns.clear()
                         conversation.last_turn_end = time.monotonic()
@@ -1361,8 +1365,8 @@ class Network:
                         elif CUT_OFF_EXIT.match(turn_exit_reason or "") and (
                                 not claim.reply_seen or turn_exit_reason == SHUTDOWN_EXIT):
                             unanswered = "interrupted" if turn_exit_reason == "interrupted" else "cut_off"
-                        elif interrupted:  # by the user
-                            unanswered = "cannot_reply" if claim.reply_blocked else ""
+                        elif interrupted:
+                            unanswered = claim.stopped()
                         elif not failed:
                             unanswered = claim.silence()
                         settlements.append(self.finish_shown(
@@ -1770,6 +1774,8 @@ class Network:
                 self.bus.nack(m["id"], lease_until=m.get("lease_until", 0), timeout=timeout)
             except BusError as err:
                 log.debug("birdie: give back: %s", err)  # the lease ends and it comes back
+                if err.timed_out:
+                    break
 
     def finish_shown(self, conversation, ident, *, failed, unanswered=""):
         # Snapshot the current lease and update local state before any bus call.

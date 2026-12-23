@@ -392,14 +392,6 @@ type Outbound struct {
 	Agent   Agent
 }
 
-// Telling is how SettleTelling treats messages that a turn showed and didn't answer.
-type Telling struct {
-	// Consent keeps silence at a deadline as consent: the recipient could have objected.
-	Consent bool
-	// SkipAnswered leaves out messages that the recipient answered later in their thread.
-	SkipAnswered bool
-}
-
 type Store interface {
 	GetState(ctx context.Context, key string) (string, error)
 	CreateAgent(ctx context.Context, a Agent) error
@@ -453,9 +445,10 @@ type Store interface {
 	// It returns the IDs moved, including any rows folded into the lead.
 	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error)
 	// SettleTelling moves a claim to delivered as Settle does, and stores the
-	// notices build makes for its messages in the same transaction.
-	// how says which of them build gets, and whether silence on them may count.
-	SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, how Telling, build func([]Message) []Message) (ids []string, notices []Message, err error)
+	// notices build makes for its messages in the same transaction. build doesn't get
+	// those that agent answered: it wrote to their sender later in the thread. Without
+	// consent, silence at a deadline of these messages doesn't count.
+	SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, consent bool, build func([]Message) []Message) (ids []string, notices []Message, err error)
 	Renew(ctx context.Context, id, agent string, current, now, until int64) (bool, error)
 	MarkAcked(ctx context.Context, id, agent, session, note string, at time.Time) error
 	// MarkReplied records that agent answered the message and reports whether

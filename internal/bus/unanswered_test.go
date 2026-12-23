@@ -80,6 +80,7 @@ func TestAckUnansweredIsSilentOnlyAboutMailThatNeedsNoAnswer(t *testing.T) {
 		{"guessed status", "cut_off", bus.SendInput{Content: "Status: deploy is broken, can you roll back?"}, true},
 		{"p3 result without a known cause", "interrupted", bus.SendInput{Kind: "result"}, false},
 		{"p1 without a known cause", "interrupted", bus.SendInput{Kind: "result", Priority: "p1"}, true},
+		{"p0 whose turn the user stopped", "stopped", bus.SendInput{Kind: "question", Priority: "p0"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -244,5 +245,46 @@ func TestAFoldedMessageIsJudgedByItself(t *testing.T) {
 	thread, err := b.Thread(t.Context(), first.ThreadID, "alice")
 	if err != nil || len(thread) != 2 || thread[0].Status != bus.StatusDelivered || thread[1].Status != bus.StatusDelivered {
 		t.Fatalf("thread = %+v, %v, want both delivered and no notice", thread, err)
+	}
+}
+
+// A turn can answer and then be cut off. One reply can also answer several messages of a thread.
+func TestAckUnansweredIsSilentAfterAReplyOnTheThread(t *testing.T) {
+	ctx := t.Context()
+	b, st := newBus(t)
+	addAgent(t, st, "alice", nil)
+	addAgent(t, st, "bob", nil)
+	send := func(from, to, thread string) bus.Message {
+		t.Helper()
+		m, err := b.Send(ctx, from, bus.SendInput{To: to, Content: "x", Priority: "p1", ThreadID: thread})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	first := send("alice", "bob", "")
+	second := send("alice", "bob", first.ThreadID)
+	send("bob", "alice", first.ThreadID)
+	third := send("alice", "bob", first.ThreadID)
+	for _, m := range []bus.Message{first, second, third} {
+		if err := st.MarkClaimed(ctx, m.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.AckUnanswered(ctx, "bob", m.ID, "cut_off"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	thread, err := b.Thread(ctx, first.ThreadID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, m := range thread {
+		if m.From == bus.SystemSender {
+			told = append(told, m.InReplyTo)
+		}
+	}
+	if len(told) != 1 || told[0] != third.ID {
+		t.Errorf("told about %v, want only %s, which came after the reply", told, third.ID)
 	}
 }

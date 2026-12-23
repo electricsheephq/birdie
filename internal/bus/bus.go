@@ -1133,7 +1133,7 @@ func (b *Bus) Nack(ctx context.Context, agent, id string, lease ...int64) error 
 func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease ...int64) error {
 	what, ok := unanswered[reason]
 	if !ok {
-		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, blocked, failed, silent or cannot_reply", ErrInvalid)
+		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, stopped, blocked, failed, silent or cannot_reply", ErrInvalid)
 	}
 	var until int64
 	if len(lease) > 0 {
@@ -1144,13 +1144,12 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 		name = a.DisplayName()
 	}
 	ended := reason == reasonSilent || reason == reasonCannotReply
-	how := Telling{Consent: reason == reasonSilent, SkipAnswered: ended}
 	var owners []string
 	if ended {
 		raw, err := b.store.GetState(ctx, DecisionFormKey)
 		owners = ReadDecisionFormConfig(raw, err, b.log).Owners
 	}
-	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, how, func(settled []Message) []Message {
+	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, reason == reasonSilent, func(settled []Message) []Message {
 		var out []Message
 		for _, m := range settled {
 			if ended && !WantsAnswer(m, owners) {
@@ -1160,7 +1159,7 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 			// An interruption without a known cause may be the recipient's own user, so for a p3 it
 			// isn't worth a notice.
 			if IsSystemSender(m.From) || (NeedsNoReply(m) && m.Meta["kind_source"] != "prefix") ||
-				(reason == "interrupted" && m.Priority == "p3") {
+				(reason == "interrupted" && m.Priority == "p3") || reason == "stopped" {
 				continue
 			}
 			n := Message{
@@ -1170,7 +1169,7 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 				From:      SystemSender,
 				To:        m.From,
 				ToSession: m.FromSession,
-				Content:   fmt.Sprintf("Your message %s reached %s, but %s, so it was probably not answered. It won't be shown again. If you still need an answer, send it again; part of it may already be done.", m.ID, name, what),
+				Content:   fmt.Sprintf("Your message %s reached %s, but %s, so it was probably not answered. It won't be shown again. If you still need an answer, check what is already done, then send it again.", m.ID, name, what),
 				Meta:      map[string]string{noticeKey: noticeUnanswered, "messages": m.ID},
 				Status:    StatusQueued,
 				CreatedAt: b.now().UTC(),
@@ -1221,6 +1220,7 @@ var unanswered = map[string]string{
 	"interrupted": "its turn was cut off before it ended", // Hermes didn't say by whom
 	"blocked":     "a plugin there stopped the turn before it started",
 	"failed":      "three turns failed on it",
+	"stopped":     "", // by the recipient's own user: no notice, but silence isn't consent
 	// The turn ended, and nothing answered the message.
 	reasonSilent:      "",
 	reasonCannotReply: "",

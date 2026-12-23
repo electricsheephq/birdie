@@ -1005,6 +1005,33 @@ class PushRetryTest(PluginCase):
                 self.assertEqual(status(ident), "delivered")
                 self.assertEqual(self.told(ident), [])
 
+    def test_silence_after_a_users_stop_or_new_message_is_not_consent(self):
+        for stop in ("interrupted_by_user", "interrupted_during_api_call", "hook"):
+            for reply_seen in (False, True):
+                with self.subTest(stop=stop, reply_seen=reply_seen):
+                    ident = self.push("p1", proceed_at=IN_AN_HOUR)
+                    self.show()
+                    if reply_seen:
+                        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+                    with mock.patch.object(self.network.bus, "ack", wraps=self.network.bus.ack) as ack:
+                        if stop == "hook":
+                            self.ctx.hooks["agent_loop_stopped"](session_key=self.conversation.route)
+                        else:
+                            self.end_turn(interrupted=True, turn_exit_reason=stop)
+                    self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+                    # A turn that had finished its reply could have objected.
+                    self.assertEqual([c.kwargs.get("unanswered", "") for c in ack.call_args_list],
+                                     ["" if reply_seen else "stopped"])
+
+    def test_a_hung_bus_costs_dropped_pushes_one_timeout(self):
+        for _ in range(3):
+            self.push()
+        self.clock += plugin.DROPPED_SECONDS
+        self.push()
+        with mock.patch.object(self.network.bus, "nack", side_effect=plugin.BusError("timed out", timed_out=True)) as nack:
+            self.show()
+        self.assertEqual(nack.call_count, 1)
+
     def test_mail_nobody_would_send_again_gets_no_notice(self):
         for reason, fields in (("interrupted", {}), ("interrupted_by_system(gateway_shutdown)", {"kind": "fyi"}),
                                ("interrupted_by_system(gateway_shutdown)", {"kind": "status"})):
