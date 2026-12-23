@@ -55,7 +55,11 @@ func hermes(t *testing.T, part string) {
 	if len(python) == 0 {
 		python = []string{"python3"}
 	}
-	c := exec.Command(python[0], append(python[1:], "-W", "ignore::ResourceWarning", "hermes_proof.py", part)...)
+	script := "hermes_proof.py"
+	if f := os.Getenv("PROOF_SCRIPT"); f != "" { // to run some of the plugin's own tests
+		script, part = f, os.Getenv("PROOF_TESTS")
+	}
+	c := exec.Command(python[0], append(python[1:], "-W", "ignore::ResourceWarning", script, part)...)
 	// No part of the caller's environment: a real token or home must not reach the plugin.
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "PROOF_DIR=" + dir, "PYTHONDONTWRITEBYTECODE=1",
 		"UV_CACHE_DIR=" + os.Getenv("UV_CACHE_DIR"), "PLANT=" + os.Getenv("PLANT"), "PROOF_DEPTH=" + os.Getenv("PROOF_DEPTH"), "PROOF_PART=" + os.Getenv("PROOF_PART"), "PROOF_EXAMPLES=" + os.Getenv("PROOF_EXAMPLES"),

@@ -123,6 +123,7 @@ class World:
         state = base.State()
         state.data = base.copy.deepcopy(self.hermes.state.data)
         self.close()
+        plugin.PROCESS = os.urandom(8).hex()
         if self.running:
             for i in (i for i in self.sent if i in self.running[1]):
                 self.failed[i] = self.failed.get(i, 0) + 1
