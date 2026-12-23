@@ -324,19 +324,28 @@ birdie agent add grok --acp "grok agent stdio" --cwd ~/grok-work \
 Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 works the same way, e.g. Codex via `codex-acp` once installed.
 
-**Codex, interactively.** Run a Birdie tool such as `check_inbox` once in an
-open thread so the bridge learns its ID. With `codex` on the bridge's PATH,
-Birdie uses `codex queue`. An idle thread can start a turn on its next queue
-check. A busy thread finishes its current turn first. Messages that fit in
-one delivery batch share a queue entry. Routine P3 updates can wait for a
-digest. Temporary notices about offline sessions share a short summary in
-each batch. Use `list_sent` to check individual messages. Expiry and delivery
-failure notices still appear in full. Queue acceptance does not prove that a turn ran or that a closed
-thread reopened. The bridge does not launch a separate daemon.
+**Codex, interactively.** Run a Birdie tool such as `list_sent` once in an
+open thread so its bridge learns the thread ID. With `codex` on that
+bridge's PATH, **Notify** is the default. Once mail is due, the bridge
+queues one reminder with `codex queue`. An idle thread can wake at its
+next queue check. A busy thread finishes its current turn first.
 
-If you configured `--no-push`, remove it from the Birdie MCP arguments to
-enable this behavior when the bridge next starts. A session explicitly set
-to pull-only still waits for `check_inbox`.
+Call `check_inbox` on the reminder. Ordinary messages stay unread in
+Birdie until fetched, including messages that arrived after the reminder.
+Routine updates need no reply. Birdie can release P3 mail with earlier
+due work, otherwise the normal digest timing applies. P0 messages go
+directly to the Codex queue and still respect the running turn.
+`wait_for_reply` can collect the answer to a specific request.
+
+The reminder is tracked by the running bridge. If you dismiss it, call
+`check_inbox` manually. A restarted bridge may remind you again about
+unread mail after registration. A full inbox page can leave another batch
+for a later reminder. The bridge does not reopen closed threads.
+
+Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
+inline batches instead. With `--no-push` or a pull-only session, check
+manually. After a config change, refresh the Birdie connection and use a
+Birdie tool again.
 
 ```sh
 birdie setup codex

@@ -54,7 +54,7 @@ func TestCodexQueuesAClaimOnceAndReturnsRefusedMail(t *testing.T) {
 			defer api.Close()
 			srv := New(client.New(api.URL, "fixture"), "codex", "test", false, log.New(io.Discard, "", 0))
 			srv.c.SetSession("desk")
-			srv.host = &codexHost{thread: "desk", fallback: SessionInfo{Cwd: dir}}
+			srv.host = &codexHost{inline: true, thread: "desk", fallback: SessionInfo{Cwd: dir}}
 			done := make(chan struct{})
 			go func() { defer close(done); srv.pump(ctx) }()
 			defer func() { cancel(); <-done }()

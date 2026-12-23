@@ -376,7 +376,7 @@ func TestCheckInboxTakesHeldMailEvenWhileClaudePushes(t *testing.T) {
 	}
 }
 
-func TestCheckInboxLeavesMailForCodexPush(t *testing.T) {
+func TestCheckInboxLeavesMailForExplicitCodexPush(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -396,7 +396,7 @@ func TestCheckInboxLeavesMailForCodexPush(t *testing.T) {
 	}))
 	t.Cleanup(api.Close)
 	s := New(client.New(api.URL, "test-tok"), "codex", "test", false, log.New(io.Discard, "", 0))
-	s.host = &codexHost{thread: "desk"}
+	s.host = &codexHost{inline: true, thread: "desk"}
 	if !s.pushing() {
 		t.Fatal("Codex is not in push mode")
 	}

@@ -71,7 +71,7 @@ func DetectHost(client string, opts HostOptions) Host {
 	name := strings.ToLower(client)
 	switch {
 	case strings.Contains(name, "codex"):
-		return &codexHost{noPush: opts.NoPush, fallback: procSession()}
+		return &codexHost{noPush: opts.NoPush, fallback: procSession(), inline: os.Getenv("BIRDIE_CODEX_DELIVERY") == "push"}
 	case strings.Contains(name, "grok"):
 		return &grokHost{fallback: procSession()}
 	case strings.Contains(name, "claude"):
@@ -488,6 +488,9 @@ func pushTextLimit(m bus.Message, limit int, text string) string {
 // names it, so a session becomes reachable by push after its first tool call.
 // `codex queue` then adds to the thread and starts a turn if it is idle.
 type codexHost struct {
+	inline   bool
+	inboxMu  sync.Mutex // serialize the notify probe and check_inbox
+	pending  string     // session with a queued reminder
 	noPush   bool
 	fallback SessionInfo
 
