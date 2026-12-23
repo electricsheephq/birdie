@@ -985,6 +985,8 @@ class PushRetryTest(PluginCase):
             with self.subTest(reason=reason):
                 ident = self.push()
                 self.show()
+                if reason == plugin.SHUTDOWN_EXIT:
+                    self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
                 self.end_turn(turn_exit_reason=reason, **outcome)
                 self.assertEqual(status(ident), "delivered")
                 notice, = self.told(ident)
