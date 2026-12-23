@@ -659,6 +659,9 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 		name                    string
 		notice, replyAt, readAt time.Duration
 		ack, deadlineShown      bool
+		unanswered              bool
+		silent                  bool // the sender gets no notice about it
+		stopped                 bool // by the recipient's user
 		want                    func(time.Time) string
 	}{
 		{name: "open", readAt: -30 * time.Minute, want: func(at time.Time) string { return "open until " + clock(at) }},
@@ -668,6 +671,12 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 			return "passed, delivered " + clock(at.Add(-15*time.Minute)) + ", no reply"
 		}},
 		{name: "delivered fifteen minutes early without showing the deadline", notice: 15 * time.Minute, readAt: time.Minute,
+			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
+		{name: "delivered fifteen minutes early to a turn that never answered", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true,
+			want: func(time.Time) string { return "passed, the turn that showed it ended without an answer: not consent" }},
+		{name: "delivered fifteen minutes early to a turn that never answered, with no notice", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true, silent: true,
+			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
+		{name: "delivered fifteen minutes early to a turn the user stopped", notice: 15 * time.Minute, readAt: time.Minute, deadlineShown: true, unanswered: true, stopped: true,
 			want: func(time.Time) string { return "passed, nothing shows the recipient saw the deadline: not consent" }},
 		// Red check: use Before instead of !After at the notice boundary.
 		{name: "delivered exactly ten minutes early", notice: bus.MinNotice, deadlineShown: true, want: func(at time.Time) string {
@@ -688,12 +697,26 @@ func TestTheDeadlineResultIsWorkedOutOnRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newDeadlineInbox(t)
 			at := p.now.Add(time.Hour)
-			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: "p1",
+			priority, reason := "p1", "blocked"
+			if tc.silent {
+				priority, reason = "p3", "interrupted"
+			}
+			if tc.stopped {
+				reason = "stopped"
+			}
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "update", Priority: priority,
 				ProceedAt: at.Format(time.RFC3339)})
 			if tc.notice > 0 {
 				*p.now = at.Add(-tc.notice)
 				p.report(t, *p.now)
-				p.ack(t, []bus.Message{claimDeadlineMessage(t, p, m, tc.deadlineShown)})
+				claimed := claimDeadlineMessage(t, p, m, tc.deadlineShown)
+				if tc.unanswered {
+					if err := p.AckUnanswered(t.Context(), "bob", m.ID, reason, claimed.LeaseUntil); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					p.ack(t, []bus.Message{claimed})
+				}
 			}
 			if tc.ack {
 				*p.now = p.now.Add(time.Minute)
