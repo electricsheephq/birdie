@@ -1044,6 +1044,30 @@ class PushRetryTest(PluginCase):
         self.turn(self.ctx, turn_id="push", user_message=text)
         self.assertIn(between, self.conversation.pending)
 
+    def test_an_inbox_check_shows_a_message_once_whatever_happens_to_its_confirmation(self):
+        call = self.network.bus.call
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        for lost in ("request", "answer"):
+            with self.subTest(lost=lost):
+                peer("POST", "/test/clock?offset=0")
+                self.conversation.wake = False
+                idents = [peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "content": "x",
+                                                        "priority": "p1"})["id"] for _ in range(2)]
+
+                def losing(method, path, *args, lost=lost, **kwargs):
+                    if path.split("?")[0].endswith("/ack"):
+                        if lost == "answer":
+                            call(method, path, *args, **kwargs)
+                        raise plugin.BusError("timed out", timed_out=True)
+                    return call(method, path, *args, **kwargs)
+
+                with mock.patch.object(self.network.bus, "call", side_effect=losing):
+                    first = self.call(self.ctx, "birdie_check_inbox")
+                peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+                again = self.call(self.ctx, "birdie_check_inbox")
+                self.assertEqual([(i in first, i in again) for i in idents], [(True, False)] * 2)
+                self.assertEqual([status(i) for i in idents], ["delivered"] * 2)
+
     def test_a_push_made_just_before_the_one_shown_stays_pending(self):
         ident = self.push()
         self.clock += plugin.DROPPED_SECONDS - 1
