@@ -448,9 +448,13 @@ class EveryOrder(unittest.TestCase):
         depth = int(os.environ.get("PROOF_DEPTH") or 2)
         part, parts = map(int, (os.environ.get("PROOF_PART") or "0/1").split("/"))
         names, bad, ran = list(STEPS), {}, 0
-        stack = [(a,) for a in names] if depth == 1 else [(a, b) for a in names for b in names]
-        level = [seq for i, seq in enumerate(stack) if i % parts == part]
+        level = [(a,) for a in names]
         while level:
+            # Every part runs the short ones, which decide what can follow, and part 0 counts them.
+            # From four steps on, each takes its share.
+            size = len(level[0])
+            if size == 4:
+                level = [seq for i, seq in enumerate(level) if i % parts == part]
             deeper = []
             for seq in level:
                 w = World()
@@ -462,9 +466,11 @@ class EveryOrder(unittest.TestCase):
                             break
                         do(w)
                     else:
-                        ran += 1
                         if len(seq) < depth:
                             deeper.extend((*seq, name) for name in names)
+                        if size < 4 and part:
+                            continue
+                        ran += 1
                         try:
                             w.judge()
                         except AssertionError as err:
