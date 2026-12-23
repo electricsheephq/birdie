@@ -75,6 +75,7 @@ PROCESS = sys.__dict__.setdefault("_birdie_process", uuid.uuid4().hex)
 # or a new message, except on its early exits, which only say "interrupted".
 CUT_OFF_EXIT = re.compile(r"interrupted$|interrupted_(by_system|during_api_call)\(|interpreter_shutdown$")
 BLOCKED_EXIT = "blocked_by_plugin_pre_llm_call"
+SHUTDOWN_EXIT = "interpreter_shutdown"  # its error text goes through the reply hook
 # Hermes can hold a plugin turn up to 120 s for background work after the turn before it ends.
 TURN_GAP_SECONDS = 180
 # A turn that has made no model request and runs no tool for this long counts as over: one that
@@ -1311,7 +1312,8 @@ class Network:
                         unanswered = ""
                         if turn_exit_reason == BLOCKED_EXIT:
                             unanswered = "blocked"
-                        elif not claim.reply_seen and CUT_OFF_EXIT.match(turn_exit_reason or ""):
+                        elif CUT_OFF_EXIT.match(turn_exit_reason or "") and (
+                                not claim.reply_seen or turn_exit_reason == SHUTDOWN_EXIT):
                             unanswered = "cut_off"
                         settlements.append(self.finish_shown(
                             conversation, ident, failed=failed and not interrupted and not unanswered,
