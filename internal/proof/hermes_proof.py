@@ -1,0 +1,355 @@
+"""Random sequences against the real Hermes plugin and a real bus, with a stand-in Hermes.
+
+The stand-in queues what the plugin pushes and runs one turn at a time. It can refuse a
+push, accept it and then drop it (as when its database is locked), and end a turn in the
+ways Hermes does. The plugin's threads are off: each rule does one round of what they do,
+so a sequence replays exactly. Hypothesis shortens a failing one.
+
+PLANT=loss or repeat puts a bug in, to show that it is found."""
+import importlib.util
+import os
+import re
+import sys
+import time as real_time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from hypothesis import HealthCheck, Phase, settings, strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, initialize, precondition, rule, run_state_machine_as_test
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("test_plugin", HERE.parents[1] / "integrations" / "hermes" / "test_plugin.py")
+base = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(base)
+plugin, peer = base.plugin, base.peer
+PLANT = os.environ.get("PLANT", "")
+
+
+class Clock:
+    """The time module as the plugin sees it, moved along with the bus's clock."""
+    skew = 0
+
+    def __getattr__(self, name):
+        return getattr(real_time, name)
+
+    def monotonic(self):
+        return real_time.monotonic() + Clock.skew
+
+    def time(self):
+        return real_time.time() + Clock.skew
+
+    @staticmethod
+    def forward(seconds):
+        Clock.skew += seconds
+        peer("POST", f"/test/clock?offset={Clock.skew}")
+
+
+plugin.time = Clock()
+
+
+class Hermes(base.Context):
+    route = ""
+
+    def __init__(self, state=None):
+        super().__init__(state=state, ready=True, platforms=("telegram",))
+        self.queue, self.mode, self.dropped = [], "take", []
+
+    def session_key(self):
+        return self.route
+
+    def session_surface(self):
+        return "telegram"
+
+    def inject_message(self, text, role="user", *, session_key=None, origin=None):
+        if self.mode == "refuse":
+            return False
+        if self.mode == "drop":
+            self.dropped.append(text)
+        else:
+            self.queue.append(text)
+        return True
+
+
+class World:
+    """One conversation in one gateway."""
+    count = 0
+
+    def __init__(self):
+        World.count += 1
+        plugin.CONFIG = Path(os.environ["PROOF_DIR"]) / "birdie.json"
+        plugin.CONFIG.write_text(base.json.dumps({"agent": "hermes", "url": base.URL, "wake": True}))
+        self.session, self.route = f"s{World.count}", f"agent:main:telegram:dm:{World.count}"
+        self.turns, self.running = 0, None
+        self.sent, self.read, self.failed = {}, {}, {}
+        self.fault = self.patch = self.network = None
+        self.load()
+        self.start("hello")
+        self.finish("ok")
+        self.conversation = self.network.conversation(self.session)
+
+    def load(self, state=None):
+        """A gateway starts, with the state an earlier one left."""
+        self.hermes = Hermes(state)
+        self.hermes.route = self.route
+        with mock.patch.object(plugin.Network, "start_restore"):
+            plugin.register(self.hermes)
+        self.network = self.hermes.unload.__self__
+        self.patch = mock.patch.object(self.network, "start_threads")
+        self.patch.start()
+        call = self.network.bus.call
+
+        def faulty(method, path, *args, **kwargs):
+            fault = self.fault if re.search(r"/(ack|nack|renew)\b", path) else None
+            if fault:
+                self.fault = None
+            if fault == "request":
+                raise plugin.BusError("timed out", timed_out=True)
+            result = call(method, path, *args, **kwargs)
+            if fault == "answer":
+                raise plugin.BusError("timed out", timed_out=True)
+            return result
+
+        self.network.bus.call = faulty
+
+    def close(self):
+        self.patch.stop()
+        self.network.close()
+
+    def crash(self):
+        """The gateway dies at once. Its queue and any running turn go with it, and Hermes
+        doesn't run a turn again that no person started."""
+        state = base.State()
+        state.data = base.copy.deepcopy(self.hermes.state.data)
+        self.close()
+        if self.running:
+            for i in (i for i in self.sent if i in self.running[1]):
+                self.failed[i] = self.failed.get(i, 0) + 1
+            self.running = None
+        self.load(state)
+        self.network.restore(False)
+        self.conversation = self.network.conversations[self.conversation.id]
+
+    def send(self, priority):
+        self.network.report(self.conversation)
+        ident = peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "priority": priority,
+                                              "content": f"made-up message {len(self.sent)}"})["id"]
+        self.sent[ident] = Clock.skew
+        return ident
+
+    def poll(self):
+        """One round of deliver_loop."""
+        Clock.forward(4)  # the bus waits 3 s for more to batch
+        c = self.conversation
+        with c.lock:
+            if not c.wake or c.quiet():
+                return
+        messages = self.network.bus.inbox(c.id, wait=0, push=True, at="turn", digest=self.network.digest_seconds,
+                                          triage=True, owner_at=c.owner_at, owner_busy=bool(c.owner_turns))
+        if PLANT == "loss" and self.hermes.mode == "refuse":
+            self.fault = None
+            for m in messages:
+                self.network.bus.ack(m["id"])
+        if any(m.get("priority") == "p3" for m in messages):
+            self.network.deliver_digest(c, messages)
+        else:
+            for m in messages:
+                self.network.deliver(c, m)
+        self.network.expire_pending(c)
+
+    def beat(self):
+        """One round of beat_loop."""
+        with mock.patch.object(self.network.closed, "wait", side_effect=[False, True]):
+            self.network.beat_loop()
+
+    def start(self, text):
+        self.turns += 1
+        self.running = (f"t{self.turns}", text)
+        if PLANT == "repeat" and self.turns > 1:
+            self.conversation.delivered.clear()
+        self.hermes.hooks["pre_llm_call"](session_id=self.session, platform="telegram", is_first_turn=False,
+                                          turn_id=self.running[0], user_message=text)
+
+    def finish(self, how):
+        turn, text = self.running
+        self.running = None
+        ids = [i for i in self.sent if i in text]
+        for i in ids:
+            book = self.read if how in ("ok", "interrupted") else self.failed
+            book[i] = book.get(i, 0) + 1
+        if how == "vanished":
+            return
+        if how == "ok":
+            self.hermes.hooks["post_llm_call"](session_id=self.session, turn_id=turn)
+        self.hermes.hooks["on_session_end"](session_id=self.session, turn_id=turn, failed=how == "failed",
+                                            interrupted=how in ("interrupted", "cut off"))
+
+    def next_turn(self, how="ok"):
+        self.start(self.hermes.queue.pop(0))
+        self.finish(how)
+
+    def calm(self):
+        """Nothing goes wrong any more. Three hours is past every limit in the plugin."""
+        self.hermes.mode, self.fault = "take", None
+        if self.running:
+            self.finish("ok")
+        for _ in range(18):
+            while self.hermes.queue:
+                self.next_turn()
+            if all(base.status(i) in ("delivered", "replied") for i in self.sent):
+                return
+            Clock.forward(11 * 60)
+            self.beat()
+            self.poll()
+
+    def unread(self):
+        """Messages no answering turn showed. Three failed turns end in a warning in Hermes's log
+        by design (its own test below shows that the sender isn't told)."""
+        return {i: base.status(i) for i in self.sent if not self.read.get(i) and self.failed.get(i, 0) < 3}
+
+
+class Sequences(RuleBasedStateMachine):
+    @initialize()
+    def begin(self):
+        self.w, self.lost_calls = World(), 0
+
+    @rule(priority=st.sampled_from(["p0", "p1", "p3"]))
+    def send(self, priority):
+        self.w.send(priority)
+
+    @rule(mode=st.sampled_from(["take", "take", "refuse", "drop"]))
+    def poll(self, mode):
+        self.w.hermes.mode = mode
+        self.w.poll()
+
+    @precondition(lambda self: not self.w.running and self.w.hermes.queue)
+    @rule()
+    def next_turn(self):
+        self.w.start(self.w.hermes.queue.pop(0))
+
+    @precondition(lambda self: not self.w.running)
+    @rule()
+    def owner_turn(self):
+        self.w.start("something the user typed")
+
+    @precondition(lambda self: self.w.running)
+    @rule(how=st.sampled_from(["ok", "ok", "failed", "interrupted", "vanished"]))
+    def finish(self, how):
+        self.w.finish(how)
+
+    @precondition(lambda self: not self.w.running)  # during a turn it is a known break, tested below
+    @rule()
+    def crash(self):
+        self.w.crash()
+
+    @rule()
+    def beat(self):
+        self.w.beat()
+
+    @rule(seconds=st.sampled_from([10, 150, 11 * 60, 40 * 60]))
+    def time(self, seconds):
+        # A turn that works keeps calling the model. The plugin takes 30 silent minutes for its end.
+        while seconds > 0:
+            Clock.forward(min(seconds, 600))
+            seconds -= 600
+            if self.w.running:
+                self.w.hermes.hooks["pre_api_request"](session_id=self.w.session, turn_id=self.w.running[0])
+
+    @rule(what=st.sampled_from(["request", "answer"]))
+    def lose_a_call(self, what):
+        self.w.fault = what
+        self.lost_calls += 1
+
+    def teardown(self):
+        w = getattr(self, "w", None)
+        if w is None:
+            return
+        try:
+            w.calm()
+            unread = w.unread()
+            assert not unread, f"lost in silence: {unread}"
+            again = {i: n for i, n in w.read.items() if n > 1}
+            assert not again, f"shown more than once: {again}"
+        finally:
+            w.close()
+
+
+class KnownBreaks(unittest.TestCase):
+    """One shortest sequence each. They say what should happen, so they fail while the break is there."""
+
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+
+    def test_a_push_hermes_dropped_comes_back_once_a_later_one_was_shown(self):
+        """1. Hermes accepts a push and then drops it. 2. A later push is shown, so the first can't be
+        queued ahead of it any more. 3. The conversation stays busy. The message stays claimed, and
+        birdie_check_inbox doesn't show it."""
+        self.w.hermes.mode = "drop"
+        dropped = self.w.send("p1")
+        self.w.poll()
+        self.w.hermes.mode = "take"
+        self.w.send("p1")
+        self.w.poll()
+        self.w.next_turn()
+        waited = 0
+        while base.status(dropped) == "claimed" and waited < 3 * 3600:
+            Clock.forward(300)
+            waited += 300
+            self.w.start("something the user typed")
+            self.w.finish("ok")
+            self.w.beat()
+            self.w.poll()
+        self.assertLessEqual(waited, 600, f"it came back after {waited // 60} minutes")
+
+    def test_a_turn_another_plugin_blocked_gives_its_message_back(self):
+        ident = self.w.send("p1")
+        self.w.poll()
+        self.w.next_turn("blocked")
+        self.w.calm()
+        self.assertTrue(self.w.read.get(ident), "no turn answered it, and it counts as " + base.status(ident))
+
+    def test_a_turn_cut_off_before_it_answered_gives_its_message_back(self):
+        """The turn is interrupted before any reply: by a new message or a restart, not by a stop."""
+        ident = self.w.send("p1")
+        self.w.poll()
+        self.w.start(self.w.hermes.queue.pop(0))
+        self.w.finish("cut off")
+        self.assertNotEqual(base.status(ident), "delivered", "no reply was made, and it counts as delivered")
+
+    def test_a_gateway_that_dies_before_the_push_is_shown_loses_nothing(self):
+        """Not a break: this one passes, and shows that the restart here works."""
+        ident = self.w.send("p1")
+        self.w.poll()
+        self.w.crash()
+        self.w.calm()
+        self.assertEqual(self.w.read.get(ident), 1, base.status(ident))
+
+    def test_a_gateway_that_dies_during_the_turn_gives_its_message_back(self):
+        ident = self.w.send("p1")
+        self.w.poll()
+        self.w.start(self.w.hermes.queue.pop(0))
+        self.w.crash()
+        self.w.calm()
+        self.assertTrue(self.w.read.get(ident), "no turn answered it, and it counts as " + base.status(ident))
+
+    def test_a_message_three_turns_failed_on_is_reported_to_its_sender(self):
+        ident = self.w.send("p1")
+        for _ in range(3):
+            self.w.poll()
+            self.w.next_turn("failed")
+        told = [m for m in base.peer_inbox() if ident in m["content"]]
+        self.assertTrue(told or base.status(ident) != "delivered", "it counts as delivered and the sender heard nothing")
+
+
+class Search(unittest.TestCase):
+    def test_no_sequence_loses_or_repeats_a_message(self):
+        run_state_machine_as_test(Sequences, settings=settings(
+            max_examples=int(os.environ.get("PROOF_EXAMPLES", "100")), stateful_step_count=30, deadline=None,
+            database=None, suppress_health_check=list(HealthCheck), print_blob=False,
+            # A planted bug only has to be found, not shortened.
+            phases=[Phase.generate] if PLANT else [Phase.generate, Phase.shrink]))
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0], *sys.argv[1:]], verbosity=2)
