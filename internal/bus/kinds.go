@@ -121,6 +121,20 @@ func (b *Bus) recordKind(ctx context.Context, m *Message, in SendInput, resultFi
 	return ""
 }
 
+// Informational reports whether m is an fyi or status message. Questions and deadlines keep their
+// own instructions, whatever kind the sender gave them.
+func Informational(m Message) bool {
+	kind := m.Meta["kind"]
+	return !IsSystemSender(m.From) && !AsksQuestions(m) && m.Meta["proceed_at"] == "" && (kind == "fyi" || kind == "status")
+}
+
+// NeedsNoReply reports whether m is informational and nothing in it suggests that it may need an
+// answer: it names no wanted result, isn't urgent, and reports no problem.
+func NeedsNoReply(m Message) bool {
+	state := m.Meta["state"]
+	return Informational(m) && m.Meta["wanted"] == "" && m.Priority != "p0" && state != "blocked" && state != "failing"
+}
+
 // KindLabel is the message kind and its state, when present.
 func (m Message) KindLabel() string {
 	kind := m.Meta["kind"]

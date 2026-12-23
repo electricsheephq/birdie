@@ -1145,9 +1145,10 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, func(settled []Message) []Message {
 		var out []Message
 		for _, m := range settled {
-			// Nobody needs to send an fyi or a status again. An interruption without a known
-			// cause may be the recipient's own user, so for a p3 it isn't worth a notice.
-			if kind := m.Meta["kind"]; IsSystemSender(m.From) || kind == "fyi" || kind == "status" ||
+			// Nobody needs to send an ordinary fyi or status again, if its sender chose that kind.
+			// An interruption without a known cause may be the recipient's own user, so for a p3 it
+			// isn't worth a notice.
+			if IsSystemSender(m.From) || (NeedsNoReply(m) && m.Meta["kind_source"] != "prefix") ||
 				(reason == "interrupted" && m.Priority == "p3") {
 				continue
 			}

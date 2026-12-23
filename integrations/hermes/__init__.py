@@ -1895,6 +1895,8 @@ class Network:
             for message in messages:
                 if conversation.mark_delivered(message["id"]):
                     fresh.append(message)
+                with conversation.lock:  # kept across a restart until the bus has heard
+                    conversation.unconfirmed.setdefault(message["id"], "")
                 # The bus may have taken a confirmation that seems to fail, so the message is shown
                 # either way. If it comes back, it is confirmed and not shown again. A bus that
                 # hangs gets no more of them now, or the tool could be stopped before it returns.
@@ -2070,7 +2072,7 @@ class Network:
         if self.pushing(conversation):
             self.report(conversation)  # it may have been made pull-only since
         if self.pushing(conversation):
-            messages = []
+            messages, answering = [], True
             for message in self.bus.inbox(conversation.id, wait=0):
                 ident = message["id"]
                 with conversation.lock:
@@ -2081,7 +2083,9 @@ class Network:
                     if ident not in conversation.delivered:
                         conversation.remember(ident)
                         messages.append(message)
-                self.confirm_delivery(ident, conversation)
+                    conversation.unconfirmed.setdefault(ident, "")
+                # As in take: a bus that hangs gets no more of them now.
+                answering = answering and self.confirm_delivery(ident, conversation)
             self.save_pending(conversation)
         else:
             wait = max(0, min(float(args.get("wait_seconds") or 0), MAX_CHECK_SECONDS))
