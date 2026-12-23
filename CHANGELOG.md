@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- Hermes: birdie tells a message's sender when the turn that showed it was cut off by a restart, crash or timeout, was blocked by another plugin, or failed three times. Before, the message only counted as delivered. It still isn't shown again. This needs both the daemon and the plugin of this version; either one works with an older other.
+- Hermes: birdie tells a message's sender when the turn that showed it was cut off by a restart, crash or timeout, was blocked by another plugin, or failed three times. Before, the message only counted as delivered. It still isn't shown again. The sender hears nothing if the user stopped the turn or wrote a new message, but in both cases silence no longer counts as consent to a `proceed_at`. This needs both the daemon and the plugin of this version; either one works with an older other.
 - Hermes: `birdie_check_inbox` and `birdie_wait_for_reply` show the messages they took even when birdie's answer to the confirmation is lost. Before, such a message counted as delivered and was never shown.
 - Hermes: a push that Hermes accepted and then dropped comes back when a later one is shown, instead of after 10 idle minutes or two hours.
 - Hermes keeps a shown push claimed until its turn ends. Failed turns put it back in the inbox up to twice, and long turns renew the claim. So a Hermes recipient's delivery receipt now comes when the turn ends, not when it starts: a `proceed_at` sender sees "delivered" later, which makes the 10-minute consent rule more conservative.

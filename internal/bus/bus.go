@@ -1132,7 +1132,7 @@ func (b *Bus) Nack(ctx context.Context, agent, id string, lease ...int64) error 
 func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease ...int64) error {
 	what, ok := unanswered[reason]
 	if !ok {
-		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, blocked or failed", ErrInvalid)
+		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, stopped, blocked or failed", ErrInvalid)
 	}
 	var until int64
 	if len(lease) > 0 {
@@ -1149,7 +1149,7 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 			// An interruption without a known cause may be the recipient's own user, so for a p3 it
 			// isn't worth a notice.
 			if IsSystemSender(m.From) || (NeedsNoReply(m) && m.Meta["kind_source"] != "prefix") ||
-				(reason == "interrupted" && m.Priority == "p3") {
+				(reason == "interrupted" && m.Priority == "p3") || reason == "stopped" {
 				continue
 			}
 			n := Message{
@@ -1159,7 +1159,7 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 				From:      SystemSender,
 				To:        m.From,
 				ToSession: m.FromSession,
-				Content:   fmt.Sprintf("Your message %s reached %s, but %s, so it was probably not answered. It won't be shown again. If you still need an answer, send it again; part of it may already be done.", m.ID, name, what),
+				Content:   fmt.Sprintf("Your message %s reached %s, but %s, so it was probably not answered. It won't be shown again. If you still need an answer, check what is already done, then send it again.", m.ID, name, what),
 				Meta:      map[string]string{noticeKey: noticeUnanswered, "messages": m.ID},
 				Status:    StatusQueued,
 				CreatedAt: b.now().UTC(),
@@ -1198,6 +1198,7 @@ var unanswered = map[string]string{
 	"interrupted": "its turn was cut off before it ended", // Hermes didn't say by whom
 	"blocked":     "a plugin there stopped the turn before it started",
 	"failed":      "three turns failed on it",
+	"stopped":     "", // by the recipient's own user: no notice, but silence isn't consent
 }
 
 // Renew extends a live claim and returns its new Unix millisecond deadline, or
