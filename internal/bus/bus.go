@@ -1404,8 +1404,11 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 	}
 	if target == nil {
 		if m.ToSession != "" {
-			return fmt.Sprintf("queued: %s is no longer open, so this waits for that session to come back, for up to %s; other sessions don't get it unless one waits on this thread. To reach a %s session that is open now, send a new message to its address (list_agents shows them)",
+			return fmt.Sprintf("queued: %s has no birdie right now (it is no longer open, or runs without it), so this waits for that session to come back, for up to %s; other sessions don't get it unless one waits on this thread. To reach a %s session that is open now, send a new message to its address (list_agents shows them)",
 				labelSession(ctx, to, m.ToSession), days(b.holdFor()), to.DisplayName()), "waits", due
+		}
+		if len(live) > 0 {
+			return fmt.Sprintf("queued, but no open session gets this by itself: it names none of %s's sessions. If it answers a message, that came from a session without birdie or from the command line. It waits until one checks its inbox. To reach an open session, send to its address (list_agents shows them)", to.DisplayName()), "waits", due
 		}
 		return fmt.Sprintf("queued: %s has no open session; it gets this when it next checks or starts", to.DisplayName()), "waits", due
 	}
