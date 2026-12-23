@@ -83,6 +83,7 @@ class World:
         self.turns, self.running = 0, None
         self.sent, self.read, self.failed = {}, {}, {}
         self.fault = self.patch = self.network = None
+        self.notices = []
         self.load()
         self.start("hello")
         self.finish("ok")
@@ -179,10 +180,12 @@ class World:
             book[i] = book.get(i, 0) + 1
         if how == "vanished":
             return
-        if how == "ok":
+        reason = {"cut off": "interrupted_by_system(gateway_shutdown)", "interrupted": "interrupted_by_user",
+                  "blocked": "blocked_by_plugin_pre_llm_call"}.get(how, "")
+        if how in ("ok", "blocked"):
             self.hermes.hooks["post_llm_call"](session_id=self.session, turn_id=turn)
         self.hermes.hooks["on_session_end"](session_id=self.session, turn_id=turn, failed=how == "failed",
-                                            interrupted=how in ("interrupted", "cut off"))
+                                            interrupted=how in ("interrupted", "cut off"), turn_exit_reason=reason)
 
     def next_turn(self, how="ok"):
         self.start(self.hermes.queue.pop(0))
@@ -202,10 +205,17 @@ class World:
             self.beat()
             self.poll()
 
+    def told(self):
+        """The messages whose sender birdie told that they weren't answered."""
+        for m in base.peer_inbox():
+            if m["from"] == "birdie":
+                self.notices.extend(i for i in self.sent if i in m["content"])
+        return self.notices
+
     def unread(self):
-        """Messages no answering turn showed. Three failed turns end in a warning in Hermes's log
-        by design (its own test below shows that the sender isn't told)."""
-        return {i: base.status(i) for i in self.sent if not self.read.get(i) and self.failed.get(i, 0) < 3}
+        """Messages no answering turn showed, and whose sender wasn't told."""
+        told = self.told()
+        return {i: base.status(i) for i in self.sent if not self.read.get(i) and i not in told}
 
 
 class Sequences(RuleBasedStateMachine):
@@ -233,11 +243,10 @@ class Sequences(RuleBasedStateMachine):
         self.w.start("something the user typed")
 
     @precondition(lambda self: self.w.running)
-    @rule(how=st.sampled_from(["ok", "ok", "failed", "interrupted", "vanished"]))
+    @rule(how=st.sampled_from(["ok", "ok", "failed", "interrupted", "vanished", "cut off", "blocked"]))
     def finish(self, how):
         self.w.finish(how)
 
-    @precondition(lambda self: not self.w.running)  # during a turn it is a known break, tested below
     @rule()
     def crash(self):
         self.w.crash()
@@ -270,6 +279,9 @@ class Sequences(RuleBasedStateMachine):
             assert not unread, f"lost in silence: {unread}"
             again = {i: n for i, n in w.read.items() if n > 1}
             assert not again, f"shown more than once: {again}"
+            wrong = [i for i in w.notices if w.read.get(i)]
+            assert not wrong, f"answered, but the sender was told it wasn't: {wrong}"
+            assert len(w.notices) == len(set(w.notices)), f"told twice: {w.notices}"
         finally:
             w.close()
 
@@ -289,6 +301,7 @@ class KnownBreaks(unittest.TestCase):
         dropped = self.w.send("p1")
         self.w.poll()
         self.w.hermes.mode = "take"
+        Clock.forward(120)
         self.w.send("p1")
         self.w.poll()
         self.w.next_turn()
@@ -307,7 +320,7 @@ class KnownBreaks(unittest.TestCase):
         self.w.poll()
         self.w.next_turn("blocked")
         self.w.calm()
-        self.assertTrue(self.w.read.get(ident), "no turn answered it, and it counts as " + base.status(ident))
+        self.assertTrue(self.w.read.get(ident) or ident in self.w.told(), "no turn answered it, and it counts as " + base.status(ident))
 
     def test_a_turn_cut_off_before_it_answered_gives_its_message_back(self):
         """The turn is interrupted before any reply: by a new message or a restart, not by a stop."""
@@ -315,7 +328,8 @@ class KnownBreaks(unittest.TestCase):
         self.w.poll()
         self.w.start(self.w.hermes.queue.pop(0))
         self.w.finish("cut off")
-        self.assertNotEqual(base.status(ident), "delivered", "no reply was made, and it counts as delivered")
+        self.assertTrue(ident in self.w.told() or base.status(ident) != "delivered",
+                        "no reply was made, and it counts as delivered")
 
     def test_a_gateway_that_dies_before_the_push_is_shown_loses_nothing(self):
         """Not a break: this one passes, and shows that the restart here works."""
@@ -331,15 +345,23 @@ class KnownBreaks(unittest.TestCase):
         self.w.start(self.w.hermes.queue.pop(0))
         self.w.crash()
         self.w.calm()
-        self.assertTrue(self.w.read.get(ident), "no turn answered it, and it counts as " + base.status(ident))
+        self.assertTrue(self.w.read.get(ident) or ident in self.w.told(), "no turn answered it, and it counts as " + base.status(ident))
+
+    def test_the_sender_is_told_even_if_the_first_confirmation_is_lost(self):
+        ident = self.w.send("p1")
+        self.w.poll()
+        self.w.start(self.w.hermes.queue.pop(0))
+        self.w.fault = "request"
+        self.w.finish("cut off")
+        self.w.calm()
+        self.assertIn(ident, self.w.told(), "it counts as " + base.status(ident))
 
     def test_a_message_three_turns_failed_on_is_reported_to_its_sender(self):
         ident = self.w.send("p1")
         for _ in range(3):
             self.w.poll()
             self.w.next_turn("failed")
-        told = [m for m in base.peer_inbox() if ident in m["content"]]
-        self.assertTrue(told or base.status(ident) != "delivered", "it counts as delivered and the sender heard nothing")
+        self.assertTrue(ident in self.w.told() or base.status(ident) != "delivered", "it counts as delivered and the sender heard nothing")
 
 
 class Search(unittest.TestCase):
