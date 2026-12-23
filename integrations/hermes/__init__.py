@@ -1878,7 +1878,7 @@ class Network:
     # Tools.
     def take(self, conversation, wait=0, thread=None):
         """Waits in short steps, so stopping Hermes stops the wait. Messages it took are
-        confirmed, and it leaves unconfirmed ones to come back when their lease ends."""
+        confirmed and returned, except those this conversation was shown before."""
         deadline = time.monotonic() + wait
         while True:
             step = min(WAIT_STEP_SECONDS, max(0, deadline - time.monotonic()))
@@ -1888,11 +1888,17 @@ class Network:
             if messages and self.interrupted(conversation):
                 self.give_back(messages)  # nobody would see them; they come back for a later turn
                 raise InterruptedError
+            fresh = []
+            for message in messages:
+                if conversation.mark_delivered(message["id"]):
+                    fresh.append(message)
+                # The bus may have taken a confirmation that seems to fail, so the message is shown
+                # either way. If it comes back, it is confirmed and not shown again.
+                self.confirm_delivery(message["id"], conversation)
             if messages:
-                for message in messages:
-                    self.bus.ack(message["id"])
                 self.save_pending(conversation, taken=messages)
-                return messages
+            if fresh:
+                return fresh
             if time.monotonic() >= deadline:
                 return []
             if self.interrupted(conversation):
