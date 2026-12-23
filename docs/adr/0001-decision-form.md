@@ -10,6 +10,8 @@ Amended 2026-12-16 (Ref: birdie:msg_c62b79ac9103b5b1b23fd20a): enforce mode neve
 
 A one-way door must say `WAIT: holding`, so it never goes ahead on silence. The reminder to use the block is in the `send_message` tool's description of `kind=decision`, not in the server instructions, which are near Claude Code's 4,096-character limit.
 
+Amended 2026-12-23 (Ref: birdie:msg_99a5ea0c405e88c60978376d): a one-way door also needs a `PLAN` line in the block. It links the plan file by its full path, or says `none, because` and why. Of 25 one-way decisions sent to Eva in the week before, 2 had one. The setting `one_way_needs_plan` turns it off.
+
 Rejected:
 - Checking every `kind=decision`: it would refuse the owners' own answers.
 - Enforcing from day one: no past decision would have passed.

@@ -149,7 +149,7 @@ func TestOneWayDecisionCanNeverProceedOnSilenceWhenConfigured(t *testing.T) {
 	b, st := newBus(t)
 	ctx := t.Context()
 	addAgent(t, st, "eva", nil)
-	oneWay := strings.Replace(goodDecision, "DOOR: two-way", "DOOR: one-way", 1)
+	oneWay := strings.Replace(goodDecision, "DOOR: two-way", "PLAN: none, because it is one step.\nDOOR: one-way", 1)
 	byTime := strings.Replace(oneWay, "WAIT: holding", "WAIT: by 08:30 ICT", 1)
 	for _, in := range []bus.SendInput{
 		{Content: byTime},
@@ -178,7 +178,7 @@ func TestDecisionFormLintNeverRefusesAndEachLintCanBeDisabled(t *testing.T) {
 	addAgent(t, st, "eva", nil)
 	for _, tc := range []struct{ setting, kind, priority, text, badge string }{
 		{"lint_block_chars", "decision", "", strings.Replace(goodDecision, "\nPROBLEM", "\n"+strings.Repeat("界", 1500)+"\nPROBLEM", 1), " chars"},
-		{"lint_one_way_sections", "decision", "", withoutFormLine(strings.Replace(goodDecision, "two-way", "one-way", 1), "RISK"), "one-way memo missing RISK"},
+		{"lint_one_way_sections", "decision", "", withoutFormLine(strings.Replace(goodDecision, "DOOR: two-way", "PLAN: none, because it is one step.\nDOOR: one-way", 1), "RISK"), "one-way memo missing RISK"},
 		{"lint_target_pin", "decision", "", strings.Replace(goodDecision, "b324bb94", "main", 1), "TARGET not pinned"},
 		{"lint_bundled", "decision", "", goodDecision + "\nDECISION: a second choice", "more than one DECISION"},
 		{"lint_not_urgent", "decision", "p1", goodDecision + "\nNo Hurry", "p1 marked not urgent"},
@@ -205,6 +205,62 @@ func TestDecisionFormLintNeverRefusesAndEachLintCanBeDisabled(t *testing.T) {
 			t.Fatalf("configured phrase: %+v, %v", m, err)
 		}
 	})
+}
+
+func TestAOneWayDecisionNamesItsPlanOrSaysWhyThereIsNone(t *testing.T) {
+	b, st := newBus(t)
+	b.LoopLimit = -1 // it sends more than the guard allows
+	ctx := t.Context()
+	addAgent(t, st, "eva", nil)
+	oneWay := strings.Replace(goodDecision, "DOOR: two-way", "DOOR: one-way", 1)
+	withPlan := func(line string) string { return strings.Replace(oneWay, "\nPROBLEM:", "\n"+line+"\nPROBLEM:", 1) }
+	send := func(config, text string) (bus.Message, error) {
+		setFormState(t, st, config)
+		return b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Content: text, KindAware: true})
+	}
+	for text, want := range map[string]bool{
+		goodDecision:                                            true, // a two-way door needs none
+		oneWay:                                                  false,
+		oneWay + "\nPLAN: /srv/plans/backup.md":                 false, // below the block
+		withPlan("PLAN:"):                                       false,
+		withPlan("PLAN: none"):                                  false,
+		withPlan("PLAN: none, because"):                         false,
+		withPlan("PLAN: see above and/or ask me"):               false,
+		withPlan("PLAN: <full path>"):                           false,
+		withPlan("PLAN: /srv/plans/backup.md"):                  true,
+		withPlan("- **PLAN:** `~/plans/backup.md` (section 2)"): true,
+		withPlan("PLAN: [the plan](/srv/plans/backup.md)"):      true,
+		withPlan("PLAN: ~/.claude/plans/backup.md"):             true,
+		withPlan("PLAN: \"none, because\" it is one step."):     true,
+		withPlan("PLAN: none, because 手順は一つだけ"):                 true,
+		withPlan("PLAN: /srv/計画/backup.md"):                     true,
+		withPlan("PLAN: /計画/backup.md"):                         true,
+		withPlan("PLAN: no plan, because it is one step."):      true,
+		withPlan("PLAN: \"none, because\""):                     false,
+		withPlan("PLAN: https://example.com/plans/7"):           true,
+		withPlan("PLAN: none, because it is one step."):         true,
+		withPlan("PLAN: None - because it is one step."):        true,
+	} {
+		m, err := send(`{"mode":"enforce"}`, text)
+		if want && (err != nil || m.Meta["form"] != "ok") ||
+			!want && (!errors.Is(err, bus.ErrInvalid) || !strings.Contains(err.Error(), "Missing: PLAN.") || !strings.Contains(err.Error(), "full path")) {
+			t.Errorf("want accepted %v: %+v, %v\n%s", want, m.Meta, err, text)
+		}
+	}
+	if m, err := send(`{"mode":"warn"}`, oneWay); err != nil || m.Meta["form_missing"] != "PLAN" || m.DecisionFormBadge() != "form: missing or invalid PLAN" {
+		t.Errorf("warn: %+v, %v", m, err)
+	}
+	setFormState(t, st, `{"mode":"enforce"}`)
+	if m, err := b.Send(ctx, "alice", bus.SendInput{To: "eva", Kind: "decision", Content: oneWay, Priority: "p0", KindAware: true}); err != nil ||
+		m.Meta["form_missing"] != "PLAN" || !strings.Contains(m.Note, "a p0 is never returned") {
+		t.Errorf("p0: %+v, %v", m, err)
+	}
+	if m, err := send(`{"mode":"enforce","one_way_needs_plan":false}`, oneWay); err != nil || m.Meta["form"] != "ok" {
+		t.Errorf("switched off: %+v, %v", m, err)
+	}
+	if _, err := send(`{"mode":"enforce","required":["PLAN"]}`, goodDecision); err == nil || !strings.Contains(err.Error(), "Missing: PLAN.") {
+		t.Errorf("required for every decision: %v", err)
+	}
 }
 
 func TestRequiredDecisionFieldsCanBeAddedOrRemoved(t *testing.T) {
