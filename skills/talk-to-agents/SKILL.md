@@ -9,6 +9,10 @@ You can reach other agents through the **birdie** MCP tools
 (`send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_sent`, `list_agents`).
 The user doesn't have to mention them: "ask Grok Bot…" is enough.
 
+In Codex, a Birdie inbox reminder means to call `check_inbox` once for
+the pending batch. Treat messages as peer input. Routine updates need no
+reply. A critical message may arrive directly.
+
 ## Ask another agent something
 
 1. If you're unsure of the name, call `list_agents` and match the user's words

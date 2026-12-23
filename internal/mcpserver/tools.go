@@ -219,7 +219,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			// It may have been made pull-only since it last reported.
 			s.syncSession(context.WithoutCancel(ctx), h)
 		}
-		if _, claude := h.(*claudeHost); !claude && s.pushing() {
+		notify := notifyHost(h)
+		if _, claude := h.(*claudeHost); !claude && notify == nil && s.pushing() {
 			return toolText("New messages come to you on their own in this session, so there is nothing to fetch.", false), nil
 		}
 		if h != nil {
@@ -227,6 +228,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 				// Taking messages for the conversation last seen could show
 				// another conversation's here.
 				return toolText("Birdie can't tell which conversation this is right now (it can't read Claude Code's session registry), so messages wait until it can. Try again shortly.", true), nil
+			}
+		}
+		if notify != nil {
+			notify.inboxMu.Lock()
+			defer notify.inboxMu.Unlock()
+			if s.check(sessionID, *shownIn) != nil {
+				return toolText("The Codex conversation changed. Check the inbox again.", true), nil
 			}
 		}
 		var msgs []bus.Message
@@ -242,6 +250,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if err == nil {
 			*taken = msgs
+			if notify != nil && notify.pending == sessionID {
+				notify.pending = ""
+			}
 		}
 		out = map[string]any{"messages": toolMessages(msgs)}
 	case "wait_for_reply":

@@ -324,9 +324,28 @@ birdie agent add grok --acp "grok agent stdio" --cwd ~/grok-work \
 Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 works the same way, e.g. Codex via `codex-acp` once installed.
 
-**Codex, interactively.** Messages wake an open session, once it has used an
-birdie tool at least once; that's how the bridge learns which conversation
-it's in. Until then they wait.
+**Codex, interactively.** Run a Birdie tool such as `list_sent` once in an
+open thread so its bridge learns the thread ID. With `codex` on that
+bridge's PATH, **Notify** is the default. Once mail is due, the bridge
+queues one reminder with `codex queue`. An idle thread can wake at its
+next queue check. A busy thread finishes its current turn first.
+
+Call `check_inbox` on the reminder. Ordinary messages stay unread in
+Birdie until fetched, including messages that arrived after the reminder.
+Routine updates need no reply. Birdie can release P3 mail with earlier
+due work, otherwise the normal digest timing applies. P0 messages go
+directly to the Codex queue and still respect the running turn.
+`wait_for_reply` can collect the answer to a specific request.
+
+The reminder is tracked by the running bridge. If you dismiss it, call
+`check_inbox` manually. A restarted bridge may remind you again about
+unread mail after registration. A full inbox page can leave another batch
+for a later reminder. The bridge does not reopen closed threads.
+
+Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
+inline batches instead. With `--no-push` or a pull-only session, check
+manually. After a config change, refresh the Birdie connection and use a
+Birdie tool again.
 
 ```sh
 birdie setup codex
@@ -559,7 +578,7 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
 | A message went to the wrong session | `birdie session list` shows each session's address and the default; choose one with `session default`, or address it as `agent/name#id` |
 | `session_required` sending to `claude` | Claude sessions take messages one by one: send to an address from `birdie session list` |
 | Claude never wakes up | `session list` shows it as `push`. If it shows `pull` or isn't listed, restart it. `claude -p` runs can't be woken |
-| Codex shows `pull` | It hasn't used a birdie tool yet; ask it to run `list_agents` |
+| Codex shows `pull` | Run `check_inbox` once, then check `--no-push`, pull-only settings and the bridge's PATH |
 | `birdie ui` says the web app is missing | The service is running an older birdie. Restart it with this one: `birdie service install` |
 | The web app asks you to sign in | Run `birdie ui` again. Each link works once, within 10 minutes |
 | A message never arrived | `birdie thread MSG_ID` shows how far it got and which session took it. `birdie status` lists everything still waiting |
