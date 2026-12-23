@@ -1052,7 +1052,7 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
-func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, consents bool, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
+func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, how bus.Telling, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1060,12 +1060,23 @@ func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Ti
 	defer tx.Rollback()
 	// No turn could answer, so silence on a deadline in it isn't consent, whether or not a notice says so.
 	ids, err := settledIDs(tx.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0, deadline_shown = deadline_shown AND ?5`+
-		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli(), consents))
+		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli(), how.Consent))
 	if err != nil || len(ids) == 0 {
 		return nil, nil, err
 	}
 	settled := make([]bus.Message, 0, len(ids))
 	for _, id := range ids {
+		if how.SkipAnswered {
+			var answered bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages r
+				WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
+				  AND (m.sender != m.recipient OR r.from_session != m.from_session)) FROM messages m WHERE m.id = ?`, id).Scan(&answered); err != nil {
+				return nil, nil, err
+			}
+			if answered {
+				continue
+			}
+		}
 		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ?`, id))
 		if err != nil {
 			return nil, nil, err

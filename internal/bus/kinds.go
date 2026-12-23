@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -133,6 +134,16 @@ func Informational(m Message) bool {
 func NeedsNoReply(m Message) bool {
 	state := m.Meta["state"]
 	return Informational(m) && m.Meta["wanted"] == "" && m.Priority != "p0" && state != "blocked" && state != "failing"
+}
+
+// WantsAnswer reports whether m asks its recipient something: a question, a decision, or a deadline
+// to object by. A decision that one of owners sends is an answer.
+func WantsAnswer(m Message, owners []string) bool {
+	if IsSystemSender(m.From) {
+		return false
+	}
+	return AsksQuestions(m) || m.Meta["kind"] == "question" || m.Meta["proceed_at"] != "" ||
+		(m.Meta["kind"] == "decision" && !slices.Contains(owners, m.From))
 }
 
 // KindLabel is the message kind and its state, when present.

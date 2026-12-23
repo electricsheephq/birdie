@@ -245,7 +245,12 @@ class Bus:
         query = {k: v for k, v in (("lease_until", lease_until), ("unanswered", unanswered)) if v}
         if query:
             path += "?" + urllib.parse.urlencode(query)
-        self.call("POST", path, timeout=timeout)
+        try:
+            self.call("POST", path, timeout=timeout)
+        except BusError as err:
+            if not unanswered or err.status != 400:
+                raise
+            self.ack(message_id, timeout, lease_until=lease_until)  # a birdie that doesn't know this reason
 
     def acknowledge(self, message_id, session, note):
         path = f"/v1/messages/{urllib.parse.quote(message_id, safe='')}/acknowledge"
@@ -648,13 +653,38 @@ def shown_ids(text):
     return shown
 
 
+def wants_answer(message):
+    """Whether message asks something or gives a deadline to object by. The bus has the final say, so a
+    message restored after a restart, which comes without its text, counts."""
+    meta = message.get("meta") or {}
+    return bool("_frame" in message or meta.get("proceed_at") or meta.get("kind") in ("question", "decision")
+                or asks_questions(message))
+
+
+def reply_blocked():
+    """Whether another plugin, such as an open plan, blocks a reply in the turn that calls this. It asks as
+    Hermes does before a tool runs, but without the ids of a real call, since nothing is sent."""
+    try:
+        from hermes_cli.plugins import get_pre_tool_call_directive
+        return get_pre_tool_call_directive("birdie_send_message", {})[0] == "block"
+    except Exception:  # noqa: BLE001 - a Hermes without it
+        log.debug("birdie: can't tell whether a reply is possible", exc_info=True)
+        return False
+
+
 class ShownClaim:
-    def __init__(self, session_id, turn_id, thread, lease_until):
+    def __init__(self, session_id, turn_id, thread, lease_until, asks=False):
         self.session_id = session_id
         self.turn_id = turn_id
         self.thread = thread
         self.lease_until = lease_until
         self.reply_seen = False
+        self.asks = asks
+        self.reply_blocked = False
+
+    def silence(self):
+        """The reason to confirm with after a turn that wasn't cut off. The bus drops it if a reply was sent."""
+        return "" if not self.asks else "cannot_reply" if self.reply_blocked else "silent"
 
     def matches(self, session_id, turn_id):
         return self.session_id == session_id and (not turn_id or not self.turn_id or self.turn_id == turn_id)
@@ -874,8 +904,10 @@ class Network:
             with conversation.lock:
                 conversation.owner_turns.clear()
                 if conversation.route == session_key:
-                    for ident in list(conversation.unsettled):
-                        settlements.append(self.finish_shown(conversation, ident, failed=False))
+                    for ident, claim in list(conversation.unsettled.items()):
+                        settlements.append(self.finish_shown(
+                            conversation, ident, failed=False,
+                            unanswered="cannot_reply" if claim.reply_blocked else ""))
                     if conversation.running_turns:
                         conversation.running_turns.clear()
                         conversation.last_turn_end = time.monotonic()
@@ -1217,7 +1249,8 @@ class Network:
                 with conversation.lock:
                     for ident, claim in list(conversation.unsettled.items()):
                         if claim.session_id == session_id and (not turn_id or claim.turn_id != turn_id):
-                            settlements.append(self.finish_shown(conversation, ident, failed=not claim.reply_seen))
+                            settlements.append(self.finish_shown(conversation, ident, failed=not claim.reply_seen,
+                                                                 unanswered=claim.silence() if claim.reply_seen else ""))
                     conversation.owner_turns.pop(session_id, None)
                     if not keep_warm:
                         # A keep-warm ping is short and comes after anything queued, so it doesn't hold pushes.
@@ -1285,16 +1318,29 @@ class Network:
         with self.lock:
             conversation = self.conversations.get(self.sessions.get(session_id))
         if conversation is not None:
+            self.check_reply(conversation, session_id, turn_id)
             with conversation.lock:
                 for claim in conversation.unsettled.values():
                     if claim.matches(session_id, turn_id):
                         claim.reply_seen = True
+
+    def check_reply(self, conversation, session_id, turn_id):
+        """Notes on this turn's claims whether it can reply. Only the turn's own hooks can ask, so they do
+        when it shows a message and when it ends: a user's Stop comes from outside it."""
+        with conversation.lock:
+            claims = [c for c in conversation.unsettled.values()
+                      if c.asks and c.matches(session_id, turn_id)]
+        if claims:
+            blocked = reply_blocked()
+            for claim in claims:
+                claim.reply_blocked = blocked
 
     def session_end(self, session_id="", turn_id="", failed=False, interrupted=False, turn_exit_reason="", **_):
         with self.lock:
             conversation = self.conversations.get(self.sessions.get(session_id))
         if conversation is not None:
             settlements = []
+            self.check_reply(conversation, session_id, turn_id)
             with conversation.lock:
                 owner, turn = conversation.quiet_owner
                 if owner == session_id and (not turn_id or not turn or turn == turn_id):
@@ -1315,6 +1361,10 @@ class Network:
                         elif CUT_OFF_EXIT.match(turn_exit_reason or "") and (
                                 not claim.reply_seen or turn_exit_reason == SHUTDOWN_EXIT):
                             unanswered = "interrupted" if turn_exit_reason == "interrupted" else "cut_off"
+                        elif interrupted:  # by the user
+                            unanswered = "cannot_reply" if claim.reply_blocked else ""
+                        elif not failed:
+                            unanswered = claim.silence()
                         settlements.append(self.finish_shown(
                             conversation, ident, failed=failed and not interrupted and not unanswered,
                             unanswered=unanswered))
@@ -1768,7 +1818,8 @@ class Network:
             for ident, claim in list(conversation.unsettled.items()):
                 running = conversation.running_turns.get(claim.session_id)
                 if not conversation.turn_busy(running, stamp):
-                    settlements.append(self.finish_shown(conversation, ident, failed=not claim.reply_seen))
+                    settlements.append(self.finish_shown(conversation, ident, failed=not claim.reply_seen,
+                                                         unanswered=claim.silence() if claim.reply_seen else ""))
                 elif 0 < claim.lease_until <= renew_by:
                     renewals.append((ident, claim, claim.lease_until))
         if not self.settle_shown(conversation, settlements):
@@ -1808,7 +1859,8 @@ class Network:
                 conversation.remember(ident)
                 if self.sees_turn_end:
                     lease = entry[0].get("lease_until", 0) if entry else 0
-                    conversation.unsettled[ident] = ShownClaim(session_id, turn_id, ids[ident], lease)
+                    conversation.unsettled[ident] = ShownClaim(session_id, turn_id, ids[ident], lease,
+                                                               asks=entry is None or wants_answer(entry[0]))
                 else:
                     early.append(ident)
             for ident, (message, deadline) in list(conversation.pending.items()):
@@ -1821,6 +1873,7 @@ class Network:
                         "they're back in the inbox", len(dropped))
             self.give_back(dropped, timeout=CONFIRM_SECONDS)
         self.save_pending(conversation)
+        self.check_reply(conversation, session_id, turn_id)
         # One this copy never put in: another copy put it in before a restart or
         # reload, and Hermes kept its turn. It counts only if the bus has it for this
         # conversation and the turn shows all of it, so a pasted tag confirms nothing.

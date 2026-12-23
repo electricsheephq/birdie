@@ -1135,20 +1135,6 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 	if !ok {
 		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, blocked, failed, silent or cannot_reply", ErrInvalid)
 	}
-	if reason == reasonSilent || reason == reasonCannotReply {
-		m, err := b.store.GetMessage(ctx, id)
-		if err != nil {
-			return err
-		}
-		open, err := b.awaitsAnswer(ctx, m)
-		if err != nil {
-			return err
-		}
-		// A deadline runs out on its own, and its receipt says that nobody replied.
-		if !open || (reason == reasonSilent && !b.asks(ctx, m)) {
-			return b.Ack(ctx, agent, id, lease...)
-		}
-	}
 	var until int64
 	if len(lease) > 0 {
 		until = lease[0]
@@ -1157,9 +1143,19 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 	if a, err := b.store.GetAgent(ctx, agent); err == nil {
 		name = a.DisplayName()
 	}
-	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, reason == reasonSilent, func(settled []Message) []Message {
+	ended := reason == reasonSilent || reason == reasonCannotReply
+	how := Telling{Consent: reason == reasonSilent, SkipAnswered: ended}
+	var owners []string
+	if ended {
+		raw, err := b.store.GetState(ctx, DecisionFormKey)
+		owners = ReadDecisionFormConfig(raw, err, b.log).Owners
+	}
+	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, how, func(settled []Message) []Message {
 		var out []Message
 		for _, m := range settled {
+			if ended && !WantsAnswer(m, owners) {
+				continue
+			}
 			// Nobody needs to send an ordinary fyi or status again, if its sender chose that kind.
 			// An interruption without a known cause may be the recipient's own user, so for a p3 it
 			// isn't worth a notice.
@@ -1186,6 +1182,9 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 			case reasonSilent:
 				n.Meta[noticeKey] = noticeSilent
 				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, and the turn ended without an answer. One may still come. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)
+				if m.Meta["proceed_at"] != "" {
+					n.Content += " At its deadline, go by its receipt in the thread."
+				}
 				n.Priority = "p3"
 			case reasonCannotReply:
 				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, which can't send an answer right now, for example because a plan is open there. Silence is not consent. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)

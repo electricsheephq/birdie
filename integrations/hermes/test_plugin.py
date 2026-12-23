@@ -863,6 +863,8 @@ class AckNoteTest(PluginCase):
             self.assertEqual("first acknowledgement and its note stand" in result, note)
 
 
+IN_AN_HOUR = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds")
+
 class PushRetryTest(PluginCase):
     def setUp(self):
         super().setUp()
@@ -1025,6 +1027,102 @@ class PushRetryTest(PluginCase):
         self.show()
         self.end_turn(completed=True, turn_exit_reason="text_response(finish_reason=stop)")
         self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+
+    def plan(self, state):
+        """Hermes' own check before a tool runs, as another plugin such as an open plan answers it."""
+        calls = []
+
+        def directive(tool, args, **ids):
+            calls.append((tool, args, ids))
+            return ("block", "a plan is open") if state["open"] else (None, None)
+
+        hermes = types.ModuleType("hermes_cli.plugins")
+        hermes.get_pre_tool_call_directive = directive
+        patch = mock.patch.dict(sys.modules, {"hermes_cli": types.ModuleType("hermes_cli"), "hermes_cli.plugins": hermes})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
+
+    ASKS = ({"kind": "question"}, {"kind": "decision"}, {"content": plugin.CLARIFY + " 1. Which?"},
+            {"kind": "fyi", "proceed_at": IN_AN_HOUR})
+
+    def test_a_question_a_finished_turn_did_not_answer_tells_its_sender(self):
+        self.plan({"open": False})
+        for fields in self.ASKS:
+            with self.subTest(**fields):
+                ident = self.push(**fields)
+                self.show()
+                self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+                self.end_turn(completed=True, turn_exit_reason="text_response(finish_reason=stop)")
+                notice, = self.told(ident)
+                self.assertEqual(status(ident), "delivered")
+                self.assertTrue(notice.startswith("Shown, not answered"), notice)
+                self.assertNotIn("not consent", notice)
+
+    def test_an_answered_question_and_mail_that_asks_nothing_tell_the_sender_nothing(self):
+        calls = self.plan({"open": True})
+        for fields in ({"kind": "fyi"}, {"kind": "status"}, {"kind": "result", "priority": "p1"}, {}):
+            with self.subTest(**fields):
+                ident = self.push(**fields)
+                self.show()
+                self.end_turn(completed=True)
+                self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+        self.assertEqual(calls, [])
+        ident = self.push(kind="question")
+        self.show()
+        self.call(self.ctx, "birdie_send_message", {"to": "peer", "content": "yes", "in_reply_to": ident})
+        self.end_turn(completed=True)
+        self.assertEqual((status(ident), self.told(ident)), ("replied", []))
+
+    def test_silence_while_a_plan_blocks_replies_is_never_consent(self):
+        state = {"open": True}
+        calls = self.plan(state)
+        for name in ("finished", "stopped by the user", "Stop", "next turn", "opened during the turn"):
+            for fields in self.ASKS:
+                with self.subTest(name, **fields):
+                    state["open"] = name != "opened during the turn"
+                    ident = self.push(**fields)
+                    self.show()
+                    state["open"] = True
+                    if name == "stopped by the user":
+                        self.end_turn(interrupted=True, turn_exit_reason="interrupted_by_user")
+                    elif name == "Stop":
+                        self.ctx.hooks["agent_loop_stopped"](session_key=self.conversation.route)
+                    elif name == "next turn":
+                        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+                        self.turn(self.ctx, turn_id="next", user_message="go on")
+                        self.end_turn("next", completed=True)
+                    else:
+                        self.end_turn(completed=True)
+                    notice, = self.told(ident)
+                    self.assertEqual(status(ident), "delivered")
+                    self.assertIn("Silence is not consent", notice)
+        # The ids of a real call would let a plugin count this as an attempt to send.
+        self.assertEqual({(tool, str(args), str(ids)) for tool, args, ids in calls}, {("birdie_send_message", "{}", "{}")})
+
+    def test_a_plan_closed_before_the_turn_ends_leaves_room_to_reply(self):
+        state = {"open": True}
+        self.plan(state)
+        ident = self.push(kind="question")
+        self.show()
+        state["open"] = False
+        self.end_turn(completed=True)
+        self.assertNotIn("not consent", self.told(ident)[0])
+
+    def test_a_bus_that_does_not_know_a_reason_still_confirms(self):
+        call = self.network.bus.call
+
+        def older(method, path, *args, **kwargs):
+            if "unanswered=silent" in path:
+                raise plugin.BusError("invalid request", status=400)
+            return call(method, path, *args, **kwargs)
+
+        ident = self.push(kind="question")
+        self.show()
+        with mock.patch.object(self.network.bus, "call", side_effect=older):
+            self.end_turn(completed=True)
+        self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+        self.assertEqual(self.network.bus.inbox(self.conversation.id), [])
 
     def test_a_push_hermes_dropped_comes_back_when_a_later_one_is_shown(self):
         dropped = self.push()
