@@ -2365,10 +2365,21 @@ class PluginTest(PluginCase):
         sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "I merge then", "proceed_at": IN_AN_HOUR})
         self.assertTrue(wait_until(lambda: old_ctx.injected))
         old.close()
-        ctx, _ = self.load()
-        self.turn(ctx, user_message=old_ctx.injected[0][1])
-        self.assertTrue(wait_until(lambda: status(sent["id"]) == "delivered"), "the new copy didn't confirm it")
-        self.assertEqual(deadline_shown(sent["id"]), 0)
+        ctx, network = self.load()
+        call = network.bus.call
+        lost = []
+
+        def losing_the_first(method, path, *args, **kwargs):
+            if "/ack" in path and not lost:
+                lost.append(path)
+                raise plugin.BusError("timed out", timed_out=True)
+            return call(method, path, *args, **kwargs)
+
+        with mock.patch.object(network.bus, "call", side_effect=losing_the_first):
+            self.turn(ctx, user_message=old_ctx.injected[0][1])
+            self.assertEqual((len(lost), status(sent["id"])), (1, "claimed"))
+            network.confirm_delivery(sent["id"], network.conversation("s1"))  # as when it comes back
+        self.assertEqual((status(sent["id"]), deadline_shown(sent["id"])), ("delivered", 0))
 
     def test_an_oversized_digest_frame_matches_its_thread_copy_and_confirms_after_reload(self):
         self.write_config(True)

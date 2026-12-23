@@ -1894,6 +1894,10 @@ class Network:
                 for ident in others:
                     conversation.remember(ident)
         blocked = {"unanswered": "cannot_reply"} if (early or others) and reply_blocked() else {}
+        if blocked:  # kept until the bus has heard, also across a restart
+            with conversation.lock:
+                conversation.unconfirmed.update(dict.fromkeys(early + others, "cannot_reply"))
+            self.save_pending(conversation)
         for ident in early + others:
             try:
                 self.bus.ack(ident, timeout=CONFIRM_SECONDS, **blocked)
