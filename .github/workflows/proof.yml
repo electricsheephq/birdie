@@ -2,6 +2,7 @@ name: delivery proof
 
 # Breaks a separate birdie on purpose and accounts for every message. Runs only
 # on the proof branch: it takes minutes and isn't a merge check.
+# Plugin under test: the head of the pull request, c5f09e7.
 
 on:
   push:
