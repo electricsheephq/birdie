@@ -1034,10 +1034,10 @@ class PushRetryTest(PluginCase):
         self.clock += plugin.PENDING_SECONDS + 1
         self.network.expire_pending(self.conversation)
         self.conversation.wake = True
+        again, = self.network.bus.inbox(self.conversation.id)
         between = self.push()
         self.clock += plugin.DROPPED_SECONDS
-        for claim in self.network.bus.inbox(self.conversation.id):
-            self.network.deliver(self.conversation, claim)
+        self.network.deliver(self.conversation, again)
         self.assertIn(first, self.conversation.pending)
         self.turn(self.ctx, turn_id="push", user_message=text)
         self.assertIn(between, self.conversation.pending)
