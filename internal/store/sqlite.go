@@ -1068,7 +1068,8 @@ func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Ti
 	for _, id := range ids {
 		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ? AND NOT EXISTS (
 			SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
-				AND (m.sender != m.recipient OR r.from_session != m.from_session))`, id))
+				AND (m.sender != m.recipient OR r.from_session != m.from_session)
+				AND COALESCE((SELECT p.seq FROM messages p WHERE p.id = r.in_reply_to), m.seq) >= m.seq)`, id))
 		if errors.Is(err, bus.ErrNotFound) {
 			continue
 		}
