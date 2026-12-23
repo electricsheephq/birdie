@@ -115,6 +115,139 @@ func TestAckUnansweredIsSilentOnlyAboutMailThatNeedsNoAnswer(t *testing.T) {
 	}
 }
 
+func TestASenderSeesThatAQuestionWasShownAndNotAnswered(t *testing.T) {
+	deadline := time.Now().Add(time.Hour).Format(time.RFC3339)
+	for _, tc := range []struct {
+		name  string
+		in    bus.SendInput
+		after string // what bob does before the turn ends, or who sent it
+		told  bool
+	}{
+		{"question", bus.SendInput{Kind: "question", Priority: "p1"}, "", true},
+		{"decision", bus.SendInput{Kind: "decision", Priority: "p0"}, "", true},
+		{"deadline", bus.SendInput{Kind: "fyi", ProceedAt: deadline}, "", true},
+		{"numbered questions", bus.SendInput{Kind: "result", Content: bus.ClarifyMarker + " 1. Which?"}, "", true},
+		{"an owner's decision is an answer", bus.SendInput{Kind: "decision"}, "sent by the owner", false},
+		{"fyi", bus.SendInput{Kind: "fyi"}, "", false},
+		{"urgent fyi", bus.SendInput{Kind: "fyi", Priority: "p0"}, "", false},
+		{"blocked status", bus.SendInput{Kind: "status", State: "blocked"}, "", false},
+		{"result", bus.SendInput{Kind: "result", Priority: "p1"}, "", false},
+		{"no kind", bus.SendInput{Priority: "p1"}, "", false},
+		{"question answered", bus.SendInput{Kind: "question"}, "reply", false},
+		{"question answered on its thread", bus.SendInput{Kind: "question"}, "thread", false},
+		{"question, and mail to someone else", bus.SendInput{Kind: "question"}, "other", true},
+	} {
+		for _, reason := range []string{"silent", "cannot_reply"} {
+			t.Run(tc.name+"/"+reason, func(t *testing.T) {
+				ctx := t.Context()
+				b, st := newBus(t)
+				for _, name := range []string{"alice", "bob", "eva"} {
+					addAgent(t, st, name, nil)
+				}
+				in, from := tc.in, "alice"
+				if tc.after == "sent by the owner" {
+					from = "eva"
+				}
+				in.To = "bob"
+				if in.Content == "" {
+					in.Content = "x"
+				}
+				if in.Priority == "" {
+					in.Priority = "p3"
+				}
+				m, err := b.Send(ctx, from, in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.MarkClaimed(ctx, m.ID); err != nil {
+					t.Fatal(err)
+				}
+				switch tc.after {
+				case "reply":
+					_, err = b.Send(ctx, "bob", bus.SendInput{To: from, Content: "yes", InReplyTo: m.ID})
+				case "thread":
+					_, err = b.Send(ctx, "bob", bus.SendInput{To: from, Content: "yes", ThreadID: m.ThreadID})
+				case "other":
+					_, err = b.Send(ctx, "bob", bus.SendInput{To: "eva", Content: "hello"})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 2 { // a repeated call tells nobody again
+					if err := b.AckUnanswered(ctx, "bob", m.ID, reason); err != nil {
+						t.Fatal(err)
+					}
+				}
+				thread, err := b.Thread(ctx, m.ThreadID, from)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var notices []bus.Message
+				for _, x := range thread {
+					if x.From == bus.SystemSender {
+						notices = append(notices, x)
+					}
+				}
+				if !tc.told {
+					if len(notices) != 0 {
+						t.Fatalf("told %+v", notices)
+					}
+					return
+				}
+				if len(notices) != 1 || !strings.HasPrefix(notices[0].Content, "Shown, not answered: ") ||
+					notices[0].InReplyTo != m.ID || notices[0].Priority != "p3" {
+					t.Fatalf("notices = %+v, want one p3 notice", notices)
+				}
+			})
+		}
+	}
+}
+
+// Silence is consent only from a recipient that could have objected.
+func TestSilenceIsConsentOnlyWhenTheRecipientCouldReply(t *testing.T) {
+	for reason, want := range map[string]string{
+		"silent":       ", no reply",
+		"cannot_reply": "not consent",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			p := newDeadlineInbox(t)
+			at := p.now.Add(time.Hour)
+			m := holdSend(t, p.Bus, "alice", bus.SendInput{To: "bob/desk", Content: "I merge then", Priority: "p1",
+				ProceedAt: at.Format(time.RFC3339)})
+			*p.now = at.Add(-15 * time.Minute)
+			p.report(t, *p.now)
+			claimed := claimDeadlineMessage(t, p, m, true)
+			if err := p.AckUnanswered(t.Context(), "bob", m.ID, reason, claimed.LeaseUntil); err != nil {
+				t.Fatal(err)
+			}
+			*p.now = at.Add(time.Minute)
+			if got := threadReceipt(t, p.Bus, m).Deadline; !strings.HasSuffix(got, want) {
+				t.Errorf("deadline = %q, want it to end with %q", got, want)
+			}
+		})
+	}
+}
+
+// Settling a digest settles the statuses folded into it: each is judged by itself.
+func TestAFoldedMessageIsJudgedByItself(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	in := bus.SendInput{To: "bob/work", Content: "update", Priority: "p3", Kind: "status", State: "running"}
+	first := holdSend(t, b, "alice", in)
+	in.ThreadID = first.ThreadID
+	second := holdSend(t, b, "alice", in)
+	now = now.Add(bus.DigestEvery)
+	report(t, b, "bob", "desk", "work", bus.TierPush, now)
+	holdClaim(t, b, bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: bus.Boundary, Triage: true, Lease: time.Minute}, second.ID)
+	if err := b.AckUnanswered(t.Context(), "bob", second.ID, "cannot_reply"); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := b.Thread(t.Context(), first.ThreadID, "alice")
+	if err != nil || len(thread) != 2 || thread[0].Status != bus.StatusDelivered || thread[1].Status != bus.StatusDelivered {
+		t.Fatalf("thread = %+v, %v, want both delivered and no notice", thread, err)
+	}
+}
+
 // A turn can answer and then be cut off. One reply can also answer several messages of a thread.
 func TestAckUnansweredIsSilentAfterAReplyOnTheThread(t *testing.T) {
 	ctx := t.Context()

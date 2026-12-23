@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Hermes: the sender of a question, a decision or a message with a deadline is told "Shown, not answered" when the turn that showed it ends without a reply. If the recipient couldn't reply, for example because a plan is open there, silence no longer counts as consent. An ordinary `fyi`, `status` or `result` stays silent, and so does a decision that an owner sends. This needs both the daemon and the plugin of this version.
+- The note on a sent message says when a session has no birdie right now, and when an answer has no return address because it answers a session without birdie. Before, it said that the session "is no longer open", or that the agent "has no open session" although others were open.
 - Hermes: birdie tells a message's sender when the turn that showed it was cut off by a restart, crash or timeout, was blocked by another plugin, or failed three times. Before, the message only counted as delivered. It still isn't shown again. The sender hears nothing if the user stopped the turn or wrote a new message, but in both cases silence no longer counts as consent to a `proceed_at`. This needs both the daemon and the plugin of this version; either one works with an older other.
 - Hermes: `birdie_check_inbox` and `birdie_wait_for_reply` show the messages they took even when birdie's answer to the confirmation is lost. Before, such a message counted as delivered and was never shown.
 - Hermes: a push that Hermes accepted and then dropped comes back when a later one is shown, instead of after 10 idle minutes or two hours.

@@ -39,6 +39,13 @@ When a restart, a crash or a timeout cuts the turn off before an answer, when an
 plugin blocks it, or when three turns fail on a message, the message counts as delivered
 and birdie tells its sender that it was probably not answered. There is one notice per message, and none for an `fyi` or `status` message, unless it may need an answer: it is p0, blocked or failing, has a deadline, asks questions, names a wanted result, or birdie guessed its kind. A p3 gets none either when Hermes doesn't say what interrupted the turn. Its silence then never counts as consent to a deadline. It isn't shown again: the
 turn may have acted already, and a message that asks for a restart would loop.
+When the user stops the turn or writes a new message, the sender gets no notice, but silence is no consent either.
+
+When a turn ends normally and a question, a decision or a message with a deadline got no reply on its thread, birdie tells
+the sender "Shown, not answered" once, as p3. Silence can still count at the deadline, because the recipient
+could have objected. If another plugin blocks `birdie_send_message` then, for example because a plan is open in that conversation,
+the notice says so and silence is not consent. The plugin asks for this as Hermes does before a tool runs, when a turn shows a message and when it ends. On a Hermes without that check, silence can still count. A message that a turn showed
+before the plan was opened isn't affected, and neither is mail read with `birdie_check_inbox`.
 An incoming message can interrupt a turn without an end event, so the interrupted push is shown again at most twice.
 
 When a turn shows a push made at least a minute after one still waiting, Hermes dropped

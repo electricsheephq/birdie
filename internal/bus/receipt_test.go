@@ -290,7 +290,7 @@ func TestAQueuedReceiptIsWorkedOutAtReadTime(t *testing.T) {
 	if err := p.EndSession(t.Context(), "bob", "desk"); err != nil {
 		t.Fatal(err)
 	}
-	if r := threadReceipt(t, p.Bus, m); r.State != "held" || !strings.Contains(r.Note, "is no longer open") {
+	if r := threadReceipt(t, p.Bus, m); r.State != "held" || !strings.Contains(r.Note, "has no birdie right now") {
 		t.Fatalf("closed session receipt = %+v", r)
 	}
 }

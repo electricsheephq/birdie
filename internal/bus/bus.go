@@ -56,6 +56,7 @@ const (
 
 	noticeKey        = "notice"
 	noticeUnanswered = "unanswered"
+	noticeSilent     = "not_answered" // shown in a turn that ended normally: silence still counts at a deadline
 )
 
 const (
@@ -1132,7 +1133,7 @@ func (b *Bus) Nack(ctx context.Context, agent, id string, lease ...int64) error 
 func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease ...int64) error {
 	what, ok := unanswered[reason]
 	if !ok {
-		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, stopped, blocked or failed", ErrInvalid)
+		return fmt.Errorf("%w: unanswered must be cut_off, interrupted, stopped, blocked, failed, silent or cannot_reply", ErrInvalid)
 	}
 	var until int64
 	if len(lease) > 0 {
@@ -1142,9 +1143,18 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 	if a, err := b.store.GetAgent(ctx, agent); err == nil {
 		name = a.DisplayName()
 	}
-	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, func(settled []Message) []Message {
+	ended := reason == reasonSilent || reason == reasonCannotReply
+	var owners []string
+	if ended {
+		raw, err := b.store.GetState(ctx, DecisionFormKey)
+		owners = ReadDecisionFormConfig(raw, err, b.log).Owners
+	}
+	ids, notices, err := b.store.SettleTelling(ctx, id, agent, b.now(), until, reason == reasonSilent, func(settled []Message) []Message {
 		var out []Message
 		for _, m := range settled {
+			if ended && !WantsAnswer(m, owners) {
+				continue
+			}
 			// Nobody needs to send an ordinary fyi or status again, if its sender chose that kind.
 			// An interruption without a known cause may be the recipient's own user, so for a p3 it
 			// isn't worth a notice.
@@ -1166,6 +1176,18 @@ func (b *Bus) AckUnanswered(ctx context.Context, agent, id, reason string, lease
 			}
 			if m.Priority == "p3" {
 				n.Priority = "p3" // it can wait for a digest, as the message could
+			}
+			switch reason {
+			case reasonSilent:
+				n.Meta[noticeKey] = noticeSilent
+				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, and the turn ended without an answer on its thread. One may still come. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)
+				if m.Meta["proceed_at"] != "" {
+					n.Content += " At its deadline, go by its receipt in the thread."
+				}
+				n.Priority = "p3"
+			case reasonCannotReply:
+				n.Content = fmt.Sprintf("Shown, not answered: your message %s was shown to %s, which can't send an answer right now, for example because a plan is open there. Silence is not consent. It won't be shown again; if you still need an answer later, send it again.", m.ID, name)
+				n.Priority = "p3"
 			}
 			out = append(out, n)
 		}
@@ -1199,7 +1221,15 @@ var unanswered = map[string]string{
 	"blocked":     "a plugin there stopped the turn before it started",
 	"failed":      "three turns failed on it",
 	"stopped":     "", // by the recipient's own user: no notice, but silence isn't consent
+	// The turn ended, and nothing answered the message.
+	reasonSilent:      "",
+	reasonCannotReply: "",
 }
+
+const (
+	reasonSilent      = "silent"
+	reasonCannotReply = "cannot_reply" // something there blocks sending, such as an open plan
+)
 
 // Renew extends a live claim and returns its new Unix millisecond deadline, or
 // zero if the caller no longer holds that version of the claim.
@@ -1374,8 +1404,11 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 	}
 	if target == nil {
 		if m.ToSession != "" {
-			return fmt.Sprintf("queued: %s is no longer open, so this waits for that session to come back, for up to %s; other sessions don't get it unless one waits on this thread. To reach a %s session that is open now, send a new message to its address (list_agents shows them)",
+			return fmt.Sprintf("queued: %s has no birdie right now (it is no longer open, or runs without it), so this waits for that session to come back, for up to %s; other sessions don't get it unless one waits on this thread. To reach a %s session that is open now, send a new message to its address (list_agents shows them)",
 				labelSession(ctx, to, m.ToSession), days(b.holdFor()), to.DisplayName()), "waits", due
+		}
+		if len(live) > 0 {
+			return fmt.Sprintf("queued, but no open session gets this by itself: it names none of %s's sessions. If it answers a message, that came from a session without birdie or from the command line. It waits for a wait_for_reply on this thread, or a check from the command line. To reach an open session, send to its address (list_agents shows them)", to.DisplayName()), "waits", due
 		}
 		return fmt.Sprintf("queued: %s has no open session; it gets this when it next checks or starts", to.DisplayName()), "waits", due
 	}

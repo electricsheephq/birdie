@@ -1052,15 +1052,15 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
-func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
+func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, consent bool, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback()
-	// No turn answered, so silence on a deadline in it isn't consent, whether or not a notice says so.
-	ids, err := settledIDs(tx.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0, deadline_shown = 0`+
-		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
+	// No turn could answer, so silence on a deadline in it isn't consent, whether or not a notice says so.
+	ids, err := settledIDs(tx.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0, deadline_shown = deadline_shown AND ?5`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli(), consent))
 	if err != nil || len(ids) == 0 {
 		return nil, nil, err
 	}
