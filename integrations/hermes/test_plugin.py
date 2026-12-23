@@ -979,18 +979,20 @@ class PushRetryTest(PluginCase):
         return [m["content"] for m in peer_inbox() if m["from"] == "birdie" and ident in m["content"]]
 
     def test_a_turn_a_restart_cut_off_tells_the_sender_and_is_not_run_again(self):
-        for reason in ("interrupted_by_system(gateway_shutdown)", "interrupted_during_api_call(gateway_shutdown)"):
+        for reason, outcome in (("interrupted_by_system(gateway_shutdown)", {"interrupted": True}),
+                                ("interrupted_during_api_call(gateway_shutdown)", {"interrupted": True}),
+                                ("interrupted", {"interrupted": True}), ("interpreter_shutdown", {"failed": True})):
             with self.subTest(reason=reason):
                 ident = self.push()
                 self.show()
-                self.end_turn(interrupted=True, turn_exit_reason=reason)
+                self.end_turn(turn_exit_reason=reason, **outcome)
                 self.assertEqual(status(ident), "delivered")
                 notice, = self.told(ident)
                 self.assertIn("cut off", notice)
                 self.assertEqual(self.network.bus.inbox(self.conversation.id), [])
 
     def test_a_users_stop_or_new_message_confirms_without_a_notice(self):
-        for reason in ("interrupted_by_user", "interrupted_during_api_call"):
+        for reason in ("interrupted_by_user", "interrupted_during_api_call", ""):
             with self.subTest(reason=reason):
                 ident = self.push()
                 self.show()
@@ -1024,6 +1026,21 @@ class PushRetryTest(PluginCase):
         self.end_turn("again", completed=True)
         self.assertEqual(status(dropped), "delivered")
         self.assertTrue(self.conversation.wake)
+
+    def test_the_first_copy_of_a_push_made_again_says_nothing_about_others(self):
+        first = self.push()
+        text = self.ctx.injected[-1][1]
+        self.end_turn("owner", completed=True)
+        self.clock += plugin.PENDING_SECONDS + 1
+        self.network.expire_pending(self.conversation)
+        self.conversation.wake = True
+        between = self.push()
+        self.clock += plugin.DROPPED_SECONDS
+        for claim in self.network.bus.inbox(self.conversation.id):
+            self.network.deliver(self.conversation, claim)
+        self.assertIn(first, self.conversation.pending)
+        self.turn(self.ctx, turn_id="push", user_message=text)
+        self.assertIn(between, self.conversation.pending)
 
     def test_a_push_made_just_before_the_one_shown_stays_pending(self):
         ident = self.push()
@@ -3030,7 +3047,7 @@ class ReconnectTest(PluginCase):
         self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
         self.assertIn(conversation.id, [s["id"] for s in self.sessions() if s["live"]])
 
-    def test_a_crash_during_the_turn_tells_the_sender_and_does_not_show_the_message_again(self):
+    def shown_when_the_plugin_stops(self, *, crash):
         ctx, old, saved = self.save_telegram()
         with mock.patch.object(old, "start_threads"):
             old.sees_turn_text = True
@@ -3038,16 +3055,39 @@ class ReconnectTest(PluginCase):
             old.deliver(saved, message)
             self.turn(ctx, turn_id="push", platform="telegram", user_message=ctx.injected[-1][1])
         self.assertIn(message["id"], saved.restart_record["unsettled"])
+        if crash:
+            process = mock.patch.object(plugin, "PROCESS", "the next run")
+            process.start()
+            self.addCleanup(process.stop)
         ctx, network = self.restart(ctx, old)  # no end hook ran
         self.restore_without_polling(ctx, network)
         peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
         self.addCleanup(peer, "POST", "/test/clock?offset=0")
-        for again in network.bus.inbox(saved.id, push=True):
-            network.deliver(network.conversations[saved.id], again)
-        self.assertEqual(ctx.injected, [])
+        return ctx, network, network.conversations[saved.id], message
+
+    def told(self, message):
+        return [m["content"] for m in peer_inbox() if m["from"] == "birdie" and message["id"] in m["content"]]
+
+    def test_a_crash_during_the_turn_tells_the_sender_and_does_not_show_the_message_again(self):
+        ctx, network, conversation, message = self.shown_when_the_plugin_stops(crash=True)
+        for again in network.bus.inbox(conversation.id, push=True):
+            network.deliver(conversation, again)
+        self.assertEqual((ctx.injected, status(message["id"])), ([], "delivered"))
+        notice, = self.told(message)
+        self.assertIn("cut off", notice)
+
+    def test_a_reload_during_the_turn_tells_the_sender_nothing(self):
+        ctx, network, conversation, message = self.shown_when_the_plugin_stops(crash=False)
+        for again in network.bus.inbox(conversation.id, push=True):
+            network.deliver(conversation, again)
+        self.assertEqual((ctx.injected, status(message["id"])), ([], "delivered"))
+        self.assertEqual(self.told(message), [])
+
+    def test_a_wait_that_takes_a_cut_off_message_tells_its_sender(self):
+        ctx, network, conversation, message = self.shown_when_the_plugin_stops(crash=True)
+        network.wait_pushed(conversation, message["thread_id"], 0.2)
         self.assertEqual(status(message["id"]), "delivered")
-        notice, = [m for m in peer_inbox() if m["from"] == "birdie" and message["id"] in m["content"]]
-        self.assertIn("cut off", notice["content"])
+        self.assertEqual(len(self.told(message)), 1)
 
     def test_session_reports_warn_once_and_log_recovery_without_revealing_the_token(self):
         ctx, old, saved = self.save_telegram()
