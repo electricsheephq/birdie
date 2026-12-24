@@ -250,11 +250,10 @@ func (s *SQLite) Decisions(ctx context.Context, job int64) ([]bus.Decision, erro
 	})(s.db.QueryContext(ctx, `SELECT number, `+decisionFields+` FROM board_decisions WHERE ?1 = 0 OR job = ?1 ORDER BY number`, job))
 }
 
-func (s *SQLite) OpenAsks(ctx context.Context, job int64, w bus.Writer) ([]bus.Message, error) {
-	// One still queued hasn't been shown: a reply would settle it unseen.
+func (s *SQLite) OpenQuestions(ctx context.Context, job int64, w bus.Writer) ([]bus.Message, error) {
 	// Answered is judged as in SettleTelling: any later message back on the thread.
 	return collect(scanMessage)(s.db.QueryContext(ctx, `SELECT `+msgCols+` FROM messages m
-		WHERE m.recipient = ?1 AND m.to_session = ?2 AND m.status IN ('claimed', 'delivered')
+		WHERE m.recipient = ?1 AND m.to_session = ?2 AND m.status NOT IN ('failed', 'expired')
 			AND json_extract(m.meta, '$.`+bus.BoardRingKey+`') = ?3 AND json_extract(m.meta, '$.kind') = 'question'
 			AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
 				AND (m.sender != m.recipient OR r.from_session != m.from_session))

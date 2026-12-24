@@ -286,18 +286,14 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		agents, err = s.c.Agents(ctx)
 		out = map[string]any{"you": s.name, "agents": agents}
 	case "board":
-		var text string
-		if text, err = s.readBoard(ctx, p.Arguments); err == nil {
-			return toolText(text+s.unreadNotice(ctx), false), nil
-		}
+		text, err := s.readBoard(ctx, p.Arguments)
+		return s.boardAnswer(ctx, text, err), nil
 	case "board_post":
-		if err = s.boardSession(ctx, sessionID, *shownIn); err != nil {
-			break
+		if err := s.boardSession(ctx, sessionID, *shownIn); err != nil {
+			return toolText(err.Error(), true), nil
 		}
-		var text string
-		if text, err = s.postToBoard(ctx, p.Arguments, sessionID); err == nil {
-			return toolText(text+s.unreadNotice(ctx), false), nil
-		}
+		text, err := s.postToBoard(ctx, p.Arguments, sessionID)
+		return s.boardAnswer(ctx, text, err), nil
 	default:
 		return nil, &rpcError{-32602, "unknown tool: " + p.Name}
 	}

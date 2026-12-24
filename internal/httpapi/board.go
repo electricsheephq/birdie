@@ -90,7 +90,7 @@ func (s *server) postToJob(w http.ResponseWriter, r *http.Request, a bus.Agent) 
 		return
 	}
 	res, err := s.b.PostToJob(r.Context(), a, number, in)
-	s.answer(w, r, http.StatusCreated, res, err, func(b show.Board, w io.Writer) { b.Posted(w, res, "") })
+	s.answer(w, r, http.StatusCreated, res, err, func(b show.Board, w io.Writer) { b.Posted(w, in, res, "") })
 }
 
 func (s *server) decide(w http.ResponseWriter, r *http.Request, a bus.Agent) {

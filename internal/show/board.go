@@ -3,6 +3,7 @@ package show
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,12 +54,22 @@ func (b Board) Changed(w io.Writer, res bus.BoardResult, note string) {
 	result(w, fmt.Sprintf("changed job %d: %s", res.Job.Number, boardLine(res.Post.Text)), res, note)
 }
 
-func (b Board) Posted(w io.Writer, res bus.BoardResult, note string) {
+func (b Board) Posted(w io.Writer, in bus.PostInput, res bus.BoardResult, note string) {
 	done := fmt.Sprintf("posted on job %d", res.Job.Number)
-	if len(res.Rings) == 0 && len(res.Answers) == 0 {
+	if len(res.Rings) == 0 && res.Answer == nil {
 		done += "; no role tagged, so nobody was rung"
 	}
 	result(w, done, res, note)
+	for _, q := range res.Open {
+		fmt.Fprintf(w, "still open: a question to you from %s; to answer it, post with %s %s\n", q.From, b.words("--answers", "answers:"), q.MessageID)
+	}
+	// A daemon from before asking and answering stores the post and says nothing.
+	if in.Answers != "" && res.Answer == nil {
+		fmt.Fprintf(w, "This birdie is too old to send the post as an answer: reply to %s directly.\n", in.Answers)
+	}
+	if in.Ask && slices.ContainsFunc(res.Rings, func(r bus.Ring) bool { return r.Rang && r.Kind != "question" }) {
+		fmt.Fprintln(w, "This birdie is too old to ask: it rang as an ordinary tag, so expect no reply.")
+	}
 }
 
 func (b Board) Decided(w io.Writer, res bus.BoardResult, note string) {
@@ -69,17 +80,15 @@ func (b Board) Decided(w io.Writer, res bus.BoardResult, note string) {
 func result(w io.Writer, done string, res bus.BoardResult, note string) {
 	fmt.Fprintln(w, done)
 	rang := false
-	for _, r := range res.Answers {
-		if r.Rang {
-			fmt.Fprintf(w, "answered %s (%s): %s\n", r.To, r.MessageID, Printable(r.Note, true))
-		} else {
-			fmt.Fprintf(w, "%s asked, but wasn't sent this answer: %s\n", r.To, Printable(r.Note, true))
-		}
+	if r := res.Answer; r != nil && r.Rang {
+		fmt.Fprintf(w, "answered %s (%s): %s\n", r.To, ringID(*r), Printable(r.Note, true))
+	} else if r != nil {
+		fmt.Fprintf(w, "%s wasn't sent this answer: %s\n", r.To, Printable(r.Note, true))
 	}
 	for _, r := range res.Rings {
 		if r.Rang {
 			rang = true
-			fmt.Fprintf(w, "@%s: rang %s (%s): %s\n", r.Role, r.To, r.MessageID, Printable(r.Note, true))
+			fmt.Fprintf(w, "@%s: rang %s (%s): %s\n", r.Role, r.To, ringID(r), Printable(r.Note, true))
 		} else {
 			fmt.Fprintf(w, "@%s: not rung: %s\n", r.Role, Printable(r.Note, true))
 		}
@@ -93,6 +102,14 @@ func result(w io.Writer, done string, res bus.BoardResult, note string) {
 		}
 		fmt.Fprintln(w, note)
 	}
+}
+
+// ringID names a ring's message, and for a question the thread to wait on.
+func ringID(r bus.Ring) string {
+	if r.Kind == "question" {
+		return r.MessageID + ", thread_id " + r.ThreadID
+	}
+	return r.MessageID
 }
 
 func roleTag(j bus.Job) string {

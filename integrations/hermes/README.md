@@ -90,6 +90,7 @@ To undo it, run `birdie setup hermes --remove`, then clear the token with
 | `birdie_board_post` | Opens a job, posts on it, changes its card or records a decision |
 
 The two board tools need a birdie with a board. With an older one they answer "this birdie has no board yet".
+To answer a question from the board, give its message id as `answers`; a post without it answers nothing. A reply with `birdie_send_message` does as well.
 
 Choose the lowest `priority` that fits when sending, and expect P3 updates to arrive in digests.
 With `birdie session triage AGENT[/NAME] on`, Hermes groups repeated status updates

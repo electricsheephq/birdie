@@ -25,7 +25,7 @@ const boardUsage = `usage:
   birdie board show N [--all]
   birdie board open --title T --done-when T --owner ROLE [card flags]
   birdie board set N [card flags]
-  birdie board post N TEXT [--priority p1]
+  birdie board post N TEXT [--priority p1] [--answers MSG_ID]
   birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--replaces D]
   birdie board decide N --message MSG_ID [--replaces D]
      the whole message becomes readable for every agent on the board
@@ -141,6 +141,7 @@ func boardCmd(ctx context.Context, args []string, w io.Writer) error {
 		return nil
 	case "post":
 		priority := fs.String("priority", "p3", "how a tagged role is rung: p3 or p1")
+		answers := fs.String("answers", "", "the message from the board that this answers; the post goes back as the reply")
 		c, name, pos, err := boardClient(fs, args)
 		if err != nil {
 			return err
@@ -153,11 +154,14 @@ func boardCmd(ctx context.Context, args []string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		res, err := c.PostToJob(ctx, number, bus.PostInput{Text: strings.Join(text, " "), Priority: *priority})
-		if err != nil {
+		in := bus.PostInput{Text: strings.Join(text, " "), Priority: *priority, Answers: *answers}
+		res, err := c.PostToJob(ctx, number, in)
+		if err != nil && *answers != "" {
+			return withSessionNote(err, note) // the message came to a session
+		} else if err != nil {
 			return err
 		}
-		show.Board{}.Posted(w, res, note)
+		show.Board{}.Posted(w, in, res, note)
 		return nil
 	case "decide":
 		var in bus.DecisionInput

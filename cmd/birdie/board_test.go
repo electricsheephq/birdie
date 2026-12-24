@@ -182,8 +182,22 @@ func TestAJobGoesFromOpenToDoneOnARealDaemon(t *testing.T) {
 	if got := m.inbox(alice); len(got) != 1 || got[0].From != "claude" || got[0].FromSession != "c1" {
 		t.Fatalf("the answer should ring alice once: %+v", got)
 	}
+	if _, err := alice.PostToJob(t.Context(), 1, bus.PostInput{Text: "@maintainer-docs is it ready?", Ask: true}); err != nil {
+		t.Fatal(err)
+	}
+	question := m.inbox(claude)[0].ID
+	wantText(t, m.run(asClaude, "board", "post", "1", "A note."), "still open: a question to you from alice/a1; to answer it, post with --answers "+question)
+	out, err := m.try(asAlice, "board", "post", "1", "--session", "a1", "It is.", "--answers", question)
+	if err == nil {
+		t.Errorf("the asker answered itself:\n%s", out)
+	}
+	wantText(t, out, "came to you, alice/a1")
+	wantText(t, m.run(asClaude, "board", "post", "1", "It is.", "--answers", question), "posted on job 1\nanswered alice/a1 (msg_")
+	if got := m.inbox(alice); len(got) != 1 || got[0].InReplyTo != question {
+		t.Fatalf("the reply to the question: %+v", got)
+	}
 
-	out, err := m.try(asAlice, "board", "set", "1", "--session", "a1", "--state", "done")
+	out, err = m.try(asAlice, "board", "set", "1", "--session", "a1", "--state", "done")
 	if err == nil {
 		t.Fatalf("closing without a result link worked:\n%s", out)
 	}

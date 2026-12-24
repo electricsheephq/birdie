@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -501,111 +504,296 @@ func TestARingIsP3OrP1ButNeverP0(t *testing.T) {
 	}
 }
 
-func (d boardDesk) ask(agent string, job int64, text string) bus.BoardResult {
+// ask posts a question to the holder of @docs or @lead, and returns the ring.
+func (d boardDesk) ask(agent string, job int64, text string) bus.Ring {
 	d.Helper()
 	res, err := d.b.PostToJob(d.Context(), d.agent(agent), job, bus.PostInput{Session: agent + "-1", Text: text, Ask: true})
+	if err != nil || len(res.Rings) != 1 || !res.Rings[0].Rang || res.Rings[0].Kind != "question" || res.Rings[0].ThreadID == "" {
+		d.Fatalf("ask = %+v, %v", res, err)
+	}
+	return res.Rings[0]
+}
+
+func (d boardDesk) answer(agent string, job int64, id, text string) (bus.BoardResult, error) {
+	d.Helper()
+	return d.b.PostToJob(d.Context(), d.agent(agent), job, bus.PostInput{Session: agent + "-1", Text: text, Answers: id})
+}
+
+func (d boardDesk) status(id string) string {
+	d.Helper()
+	m, err := d.st.GetMessage(d.Context(), id)
 	if err != nil {
 		d.Fatal(err)
 	}
-	return res
+	return m.Status
 }
 
-func TestThePostOfAnAskedHolderIsTheReplyOnce(t *testing.T) {
+func openQuestions(res bus.BoardResult) string {
+	var ids []string
+	for _, q := range res.Open {
+		ids = append(ids, q.MessageID)
+	}
+	return strings.Join(ids, " ")
+}
+
+func TestAnAnswerNamesItsQuestion(t *testing.T) {
 	d := newBoard(t)
-	job, other := d.open("alice", "lead").Job.Number, d.open("alice", "lead").Job.Number
-	res := d.ask("alice", job, "@docs is the outline fine?")
-	ring := d.inbox("bob", "bob-1")
-	if len(ring) != 1 || ring[0].Meta["kind"] != "question" || ring[0].Priority != "p1" || ring[0].ID != res.Rings[0].MessageID {
-		t.Fatalf("an ask rings as a question: %+v", ring)
+	job := d.open("alice", "lead").Job.Number
+	first, second := d.ask("alice", job, "@docs is the outline fine?"), d.ask("alice", job, "@docs is Monday fine?")
+	if got := d.inbox("bob", "bob-1"); len(got) != 2 || got[0].Meta["kind"] != "question" || got[0].Priority != "p1" {
+		t.Fatalf("bob got %+v", got)
 	}
-	d.report("bob", "bob-2", "side")
-	for name, in := range map[string]struct {
-		agent, session string
-		job            int64
-	}{
-		"another job":     {"bob", "bob-1", other},
-		"another session": {"bob", "bob-2", job},
-		"another agent":   {"carol", "carol-1", job},
-	} {
-		if res, err := d.b.PostToJob(t.Context(), d.agent(in.agent), in.job, bus.PostInput{Session: in.session, Text: "a note"}); err != nil || len(res.Answers) != 0 {
-			t.Errorf("a post on %s counts as an answer: %+v, %v", name, res.Answers, err)
-		}
+	// One post with two questions open: it answers neither, and says so.
+	res := d.post("bob", job, "Yes.")
+	if res.Answer != nil || openQuestions(res) != first.MessageID+" "+second.MessageID || res.Open[0].From != "alice/alice-1" {
+		t.Errorf("a post without answers = %+v", res)
 	}
-	res = d.post("bob", job, "@lead yes, go on")
-	if len(res.Answers) != 1 || !res.Answers[0].Rang || res.Rings[0].MessageID != res.Answers[0].MessageID {
-		t.Errorf("the answer = %+v, rings %+v; want one message for both", res.Answers, res.Rings)
+	if got := d.inbox("alice", "alice-1"); len(got) != 0 {
+		t.Fatalf("alice got %+v", got)
+	}
+	res, err := d.answer("bob", job, second.MessageID, "@lead Monday is fine.")
+	if err != nil || res.Answer == nil || !res.Answer.Rang || res.Rings[0].MessageID != res.Answer.MessageID || openQuestions(res) != first.MessageID {
+		t.Fatalf("the answer = %+v, %v; want one message for the answer and the tag", res, err)
 	}
 	got := d.inbox("alice", "alice-1")
-	if len(got) != 1 || got[0].InReplyTo != ring[0].ID || got[0].FromSession != "bob-1" || got[0].Meta["kind"] != "result" || !strings.Contains(got[0].Content, "yes, go on") {
+	if len(got) != 1 || got[0].InReplyTo != second.MessageID || got[0].ThreadID != second.ThreadID || got[0].FromSession != "bob-1" || got[0].Meta["kind"] != "result" ||
+		!strings.Contains(got[0].Content, "Monday is fine.") {
 		t.Fatalf("alice should get the answer once: %+v", got)
 	}
-	if m, err := d.st.GetMessage(t.Context(), ring[0].ID); err != nil || m.Status != bus.StatusReplied {
-		t.Errorf("the question is %s, %v; want replied", m.Status, err)
+	if a, b := d.status(first.MessageID), d.status(second.MessageID); a == bus.StatusReplied || b != bus.StatusReplied {
+		t.Errorf("the questions are %s and %s", a, b)
 	}
-	if res := d.post("bob", job, "one more note"); len(res.Answers) != 0 || len(d.inbox("alice", "alice-1")) != 0 {
-		t.Errorf("a later post answers again: %+v", res)
-	}
-	// An ordinary tag asks nothing, so a post after it answers nothing.
-	d.post("alice", job, "@docs for your information")
-	if res := d.post("bob", job, "thanks"); len(res.Answers) != 0 {
-		t.Errorf("an fyi was answered: %+v", res.Answers)
-	}
-}
-
-// A note written before the question is shown doesn't answer it, and must not
-// keep the question from its holder.
-func TestAPostBeforeTheQuestionIsShownDoesNotAnswerIt(t *testing.T) {
-	d := newBoard(t)
-	job := d.open("alice", "lead").Job.Number
-	d.ask("alice", job, "@docs is it safe to publish?")
-	if res := d.post("bob", job, "Chapter two is half done."); len(res.Answers) != 0 || len(d.inbox("alice", "alice-1")) != 0 {
-		t.Errorf("a note was sent as the answer: %+v", res.Answers)
-	}
-	if got := d.inbox("bob", "bob-1"); len(got) != 1 || !strings.Contains(got[0].Content, "is it safe to publish?") {
-		t.Fatalf("bob should still get the question: %+v", got)
-	}
-	if res := d.post("bob", job, "Yes, it is."); len(res.Answers) != 1 || !res.Answers[0].Rang {
-		t.Errorf("the answer = %+v", res.Answers)
-	}
-}
-
-func TestAnAnswerCanAskBackAndADirectReplyCountsToo(t *testing.T) {
-	d := newBoard(t)
-	job := d.open("alice", "lead").Job.Number
-	d.ask("alice", job, "@docs which chapter first?")
-	d.inbox("bob", "bob-1")
-	if res := d.ask("bob", job, "@lead which do you need?"); len(res.Answers) != 1 || res.Rings[0].MessageID != res.Answers[0].MessageID {
-		t.Fatalf("asking back = %+v", res)
-	}
-	back := d.inbox("alice", "alice-1")
-	if len(back) != 1 || back[0].Meta["kind"] != "question" || back[0].InReplyTo == "" {
-		t.Fatalf("alice got %+v, want one question", back)
-	}
-	if _, err := d.b.Send(t.Context(), "alice", bus.SendInput{InReplyTo: back[0].ID, FromSession: "alice-1", Content: "the second"}); err != nil {
+	// A direct reply is just as good.
+	if _, err := d.b.Send(t.Context(), "bob", bus.SendInput{InReplyTo: first.MessageID, FromSession: "bob-1", Content: "yes"}); err != nil {
 		t.Fatal(err)
 	}
-	if res := d.post("alice", job, "a note"); len(res.Answers) != 0 {
-		t.Errorf("already answered directly, and again by a post: %+v", res.Answers)
+	if res := d.post("bob", job, "a note"); len(res.Open) != 0 {
+		t.Errorf("still open: %+v", res.Open)
 	}
-	_, err := d.b.PostToJob(t.Context(), d.agent("alice"), job, bus.PostInput{Session: "alice-1", Text: "does it work?", Ask: true})
+}
+
+// Nor does a post answer an ordinary tag, but it may be sent as the reply to one.
+func TestAnOrdinaryTagIsNoOpenQuestion(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	id := d.post("alice", job, "@docs for your information").Rings[0].MessageID
+	if res := d.post("bob", job, "thanks"); len(res.Open) != 0 || res.Answer != nil {
+		t.Errorf("result = %+v", res)
+	}
+	if res, err := d.answer("bob", job, id, "There is a mistake in it."); err != nil || !res.Answer.Rang {
+		t.Errorf("result = %+v, %v", res, err)
+	}
+}
+
+func TestAnAnswerThatDoesNotFitStoresNothing(t *testing.T) {
+	d := newBoard(t)
+	job, other := d.open("alice", "lead").Job.Number, d.open("alice", "lead").Job.Number
+	id := d.ask("alice", job, "@docs is it ready?").MessageID
+	direct, err := d.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/bob-1", FromSession: "alice-1", Content: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.report("bob", "bob-2", "side")
+	before := d.messages()
+	for _, c := range []struct {
+		agent, session string
+		job            int64
+		id, want       string
+	}{
+		{"bob", "bob-1", other, id, "is about job 1, not job 2"},
+		{"bob", "bob-2", job, id, "came to you, bob/bob-2"},
+		{"bob", "", job, id, "came to you, bob;"},
+		{"carol", "carol-1", job, id, "came to you"},
+		{"alice", "alice-1", job, id, "came to you"},
+		{"bob", "bob-1", job, "msg_none", "came to you"},
+		{"bob", "bob-1", job, direct.ID, "isn't from the board"},
+	} {
+		_, err := d.b.PostToJob(t.Context(), d.agent(c.agent), c.job, bus.PostInput{Session: c.session, Text: "yes", Answers: c.id})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+	for _, n := range []int64{job, other} {
+		if c, _ := d.b.Card(t.Context(), d.agent("alice"), n, true); slices.ContainsFunc(c.Posts, func(p bus.Post) bool { return p.Text == "yes" }) {
+			t.Errorf("job %d has a refused post", n)
+		}
+	}
+	if d.messages() != before || d.status(id) == bus.StatusReplied {
+		t.Error("a refused answer sent something")
+	}
+}
+
+func TestAQuestionStaysOpenUntilItsAnswerWhateverBecameOfItsDelivery(t *testing.T) {
+	for _, state := range []string{"queued", "claimed", "lapsed lease"} {
+		t.Run(state, func(t *testing.T) {
+			d := newBoard(t)
+			now := time.Now()
+			d.b.Now = func() time.Time { return now }
+			job := d.open("alice", "lead").Job.Number
+			id := d.ask("alice", job, "@docs is it safe to publish?").MessageID
+			if state != "queued" {
+				if got, err := d.b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "bob-1", Lease: time.Minute}); err != nil || len(got) != 1 {
+					t.Fatal(got, err)
+				}
+			}
+			if state == "lapsed lease" {
+				now = now.Add(2 * time.Minute)
+				d.report("alice", "alice-1", "desk")
+				d.report("bob", "bob-1", "desk")
+			}
+			if res := d.post("bob", job, "Chapter two is half done."); openQuestions(res) != id || len(d.inbox("alice", "alice-1")) != 0 || d.status(id) == bus.StatusReplied {
+				t.Errorf("a note = %+v, the question is %s", res, d.status(id))
+			}
+			if state != "claimed" { // it still comes
+				if got := d.inbox("bob", "bob-1"); len(got) != 1 || got[0].ID != id {
+					t.Fatalf("bob got %+v", got)
+				}
+			}
+			if res, err := d.answer("bob", job, id, "Yes, it is."); err != nil || !res.Answer.Rang || d.status(id) != bus.StatusReplied || len(res.Open) != 0 {
+				t.Errorf("the answer = %+v, %v", res, err)
+			}
+		})
+	}
+}
+
+// Each post is a statement of its own, as with direct replies: a second one can
+// correct the first. So each is stored and sent, and each once.
+func TestEightPostsAtOnceWithTheSameQuestionAreEightReplies(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	id := d.ask("alice", job, "@docs is it ready?").MessageID
+	d.inbox("bob", "bob-1")
+	bob := d.agent("bob")
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			res, err := d.b.PostToJob(t.Context(), bob, job, bus.PostInput{Session: "bob-1", Text: fmt.Sprintf("@lead part %d", i), Answers: id})
+			if err != nil || res.Answer == nil || !res.Answer.Rang {
+				t.Errorf("part %d: %+v, %v", i, res, err)
+			}
+		})
+	}
+	wg.Wait()
+	seen := map[string]int{}
+	for _, m := range d.inbox("alice", "alice-1") {
+		if m.InReplyTo != id {
+			t.Errorf("not a reply: %+v", m)
+		}
+		seen[strings.Split(m.Content, "\n\n")[1]]++
+	}
+	c, _ := d.b.Card(t.Context(), bob, job, true)
+	if len(seen) != 8 || len(c.Posts) != 10 || d.status(id) != bus.StatusReplied {
+		t.Errorf("replies %v, %d posts, the question is %s", seen, len(c.Posts), d.status(id))
+	}
+	for text, n := range seen {
+		if n != 1 {
+			t.Errorf("%q came %d times", text, n)
+		}
+	}
+}
+
+func TestAnAnswerCanAskBack(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	id := d.ask("alice", job, "@docs which chapter first?").MessageID
+	res, err := d.b.PostToJob(t.Context(), d.agent("bob"), job, bus.PostInput{Session: "bob-1", Text: "@lead which do you need?", Ask: true, Answers: id})
+	if err != nil || res.Answer == nil || res.Answer.Kind != "question" || res.Rings[0].MessageID != res.Answer.MessageID {
+		t.Fatalf("asking back = %+v, %v", res, err)
+	}
+	if got := d.inbox("alice", "alice-1"); len(got) != 1 || got[0].InReplyTo != id || !strings.Contains(got[0].Content, "answers: the id of this message") {
+		t.Fatalf("alice got %+v, want one question", got)
+	}
+	if res, err := d.answer("alice", job, res.Answer.MessageID, "The second."); err != nil || !res.Answer.Rang {
+		t.Errorf("and the answer to that = %+v, %v", res, err)
+	}
+	_, err = d.b.PostToJob(t.Context(), d.agent("alice"), job, bus.PostInput{Session: "alice-1", Text: "does it work?", Ask: true})
 	refused(t, err, bus.ErrInvalid, "tag the role you ask")
 }
 
-func TestAnAnswerThatIsRefusedLeavesThePost(t *testing.T) {
+func TestARefusedAnswerLeavesThePostAndTheQuestion(t *testing.T) {
 	d := newBoard(t)
+	now := time.Now()
+	d.b.Now = func() time.Time { return now }
 	job := d.open("alice", "lead").Job.Number
 	for i := range 12 {
 		d.post("bob", job, fmt.Sprintf("@lead %d", i))
 	}
-	d.ask("alice", job, "@docs all done?")
+	id := d.ask("alice", job, "@docs all done?").MessageID
 	d.inbox("bob", "bob-1")
-	res := d.post("bob", job, "@lead yes")
-	if len(res.Answers) != 1 || res.Answers[0].Rang || !strings.Contains(res.Answers[0].Note, "too many messages") || res.Rings[0].Rang {
+	d.inbox("alice", "alice-1")
+	res, err := d.answer("bob", job, id, "@lead yes")
+	if err != nil || res.Answer.Rang || !strings.Contains(res.Answer.Note, "too many messages") || res.Rings[0].Rang || openQuestions(res) != id {
+		t.Errorf("result = %+v, %v", res, err)
+	}
+	if c, err := d.b.Card(t.Context(), d.agent("alice"), job, false); err != nil || c.Posts[0].Text != "@lead yes" {
+		t.Errorf("the post is gone: %+v, %v", c.Posts, err)
+	}
+	// Later, with room to send again, a post about something else isn't taken for it.
+	now = now.Add(time.Hour)
+	d.report("alice", "alice-1", "desk")
+	d.report("bob", "bob-1", "desk")
+	if res := d.post("bob", job, "Chapter three is next."); res.Answer != nil || openQuestions(res) != id || len(d.inbox("alice", "alice-1")) != 0 {
+		t.Errorf("an unrelated post = %+v", res)
+	}
+}
+
+// failingLookup is a store that can't say which questions are open.
+type failingLookup struct{ *store.SQLite }
+
+func (failingLookup) OpenQuestions(context.Context, int64, bus.Writer) ([]bus.Message, error) {
+	return nil, errors.New("the disk is busy")
+}
+
+func TestAFailedLookForOpenQuestionsDoesNotBlockThePost(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	d.b = bus.New(failingLookup{d.st}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if res := d.post("bob", job, "@lead a note"); !res.Rings[0].Rang || !strings.Contains(res.Note, "the disk is busy") {
 		t.Errorf("result = %+v", res)
 	}
-	c, err := d.b.Card(t.Context(), d.agent("alice"), job, false)
-	if err != nil || c.Posts[0].Text != "@lead yes" {
-		t.Errorf("the post is gone: %+v, %v", c.Posts, err)
+}
+
+// The final text of an agent that birdie starts is already its reply.
+func TestAQuestionToAnAgentThatBirdieStartsDoesNotSendItToTheBoard(t *testing.T) {
+	d := newBoard(t)
+	if err := d.st.CreateAgent(t.Context(), bus.Agent{Name: "runner", TokenHash: "x", Delivery: "acp", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	d.role("runs", "runner")
+	job := d.open("alice", "lead").Job.Number
+	ring := d.ask("alice", job, "@runs did it pass?")
+	m, err := d.st.GetMessage(t.Context(), ring.MessageID)
+	if err != nil || !strings.HasSuffix(m.Content, "@runs did it pass?\n\nThe card: tool board (job 1), or birdie board show 1.") {
+		t.Errorf("the ring is %q, %v", m.Content, err)
+	}
+	res, err := d.b.PostToJob(t.Context(), d.agent("runner"), job, bus.PostInput{Text: "I'm on it."})
+	if err != nil || len(res.Open) != 0 {
+		t.Errorf("it's told to answer on the board: %+v, %v", res, err)
+	}
+	if _, err := d.b.Send(t.Context(), "runner", bus.SendInput{To: "alice", InReplyTo: m.ID, Content: "It passed."}); err != nil { // as the ACP adapter does
+		t.Fatal(err)
+	}
+	if got := d.inbox("alice", "alice-1"); len(got) != 1 || got[0].InReplyTo != m.ID {
+		t.Errorf("alice got %+v", got)
+	}
+}
+
+func TestWithoutASessionNobodyCountsAsTheOpener(t *testing.T) {
+	d := newBoard(t)
+	if err := d.st.CreateAgent(t.Context(), bus.Agent{Name: "runner", TokenHash: "x", Delivery: "acp", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for agent, may := range map[string]bool{"carol": false, "runner": true} { // runner has no sessions at all
+		res, err := d.b.OpenJob(t.Context(), d.agent(agent), card(bus.CardInput{}, "owner", "docs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = d.set(agent, "", res.Job.Number, with(bus.CardInput{}, "next", "x"))
+		if may && err != nil {
+			t.Errorf("%s: %v", agent, err)
+		} else if !may {
+			refused(t, err, bus.ErrForbidden, "only the holder of @docs")
+		}
 	}
 }
 
@@ -616,6 +804,11 @@ func TestARingNamesTheToolAndTheCommand(t *testing.T) {
 	want := `Answer on the board: tool board_post (job 1), or birdie board post 1 "TEXT". The card: tool board (job 1), or birdie board show 1. To ring the author, tag @lead in it.`
 	if got := d.inbox("bob", "bob-1"); len(got) != 1 || !strings.HasSuffix(got[0].Content, want) {
 		t.Errorf("ring = %+v", got)
+	}
+	d.ask("alice", job, "@docs is it ready?")
+	want = `Answer with tool board_post (job 1, answers: the id of this message), or birdie board post 1 "TEXT" --answers ID. A direct reply is just as good. The card: tool board (job 1), or birdie board show 1.`
+	if got := d.inbox("bob", "bob-1"); len(got) != 1 || !strings.HasSuffix(got[0].Content, want) {
+		t.Errorf("question = %+v", got)
 	}
 }
 
@@ -920,7 +1113,7 @@ func TestOnlyTheDeciderOrAnOwnerReplacesADecision(t *testing.T) {
 	}
 	one := decided("bob", bus.DecisionInput{Text: "Ship it"})
 	_, err := decide("alice", bus.DecisionInput{Text: "Don't", Replaces: one})
-	refused(t, err, bus.ErrForbidden, "D1 was decided by bob; only bob or an owner can replace it. Record yours without --replaces")
+	refused(t, err, bus.ErrForbidden, "D1 was decided by bob; only bob or an owner can replace it. Record yours without replacing it")
 	// An owner who only records what a third agent said decides nothing.
 	_, err = decide("boss", bus.DecisionInput{MessageID: told("carol", "boss"), Replaces: one})
 	refused(t, err, bus.ErrForbidden, "only bob or an owner")

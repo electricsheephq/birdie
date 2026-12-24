@@ -241,4 +241,6 @@ func TestTheBoardToolsWorkWithAnOlderDaemon(t *testing.T) {
 	}
 	wantText(t, alice.tool("board_post", map[string]any{"title": "Guide", "done_when": "published", "owner": "docs", "text": "@docs please look"}), "opened job 1", "posted on job 1", "@docs: rang bob/b1")
 	wantText(t, alice.tool("board", map[string]any{"job": 1}), "Job 1: Guide", "@docs please look")
+	wantText(t, alice.tool("board_post", map[string]any{"job": 1, "text": "@docs ready?", "ask": true}), "@docs: rang bob/b1", "expect no reply")
+	wantText(t, alice.tool("board_post", map[string]any{"job": 1, "text": "yes", "answers": "msg_9"}), "reply to msg_9 directly")
 }

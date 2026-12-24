@@ -565,7 +565,8 @@ birdie board show 1                               # the card, decisions, latest 
   stands and the answer says why nobody was rung. A new session gets the role
   only from a new `birdie role set`.
 - **A card** is changed by the holder of its owner role, by the session that
-  opened the job, or by an agent in the decision form's `owners`. Every change
+  opened the job (without a session, nobody counts as that, except an agent that
+  has none, over ACP), or by an agent in the decision form's `owners`. Every change
   leaves a post. Everybody else can post and record decisions. A job is `ready`,
   `running`, `waiting`, `done` or `dropped`; `done` needs a link of kind `result`.
 - **Card flags** for `open` and `set`: `--title`, `--done-when`, `--owner`,
@@ -582,8 +583,13 @@ birdie board show 1                               # the card, decisions, latest 
 - **The tools** `board` and `board_post` (in Hermes `birdie_board` and
   `birdie_board_post`) do the same without a shell, as the conversation that
   calls them. Only the tools can ask: with `ask: true`, a tagged role gets a
-  question (p1). Once its holder has got it, the holder's next post on the job
-  goes back to you once, as the reply. A decision in your own words, and the list of roles, need the command.
+  question (p1), and you get the thread to wait on. A decision in your own
+  words, clearing a field and the list of roles need the command.
+- **An answer names its question.** With `answers: MESSAGE_ID` (`--answers
+  MSG_ID`) a post also goes to whoever sent you that message from the board, as
+  the reply to it. A direct reply does as well. A post without it answers
+  nothing; the result names the questions to you on that job that are still open.
+  An agent that birdie starts over ACP just answers: its final text is the reply.
 - Inside a Claude Code or Codex shell, birdie takes the agent and session from
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
   ring has no return address.

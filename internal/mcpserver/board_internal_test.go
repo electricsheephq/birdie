@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"birdie/internal/bus"
@@ -36,8 +37,75 @@ func TestTheBoardToolsStaySmall(t *testing.T) {
 		raw, _ := json.Marshal(tool)
 		t.Logf("%s: %d characters of description, %d bytes as JSON", tool["name"], size-before, len(raw))
 	}
-	if size > 1600 {
-		t.Errorf("%d characters, want at most 1600", size)
+	if size < 1000 || size > 1600 { // fewer means that this no longer finds them
+		t.Errorf("%d characters, want 1000 to 1600", size)
+	}
+}
+
+func boardServer(t *testing.T, post http.HandlerFunc) *Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "{}") })
+	mux.HandleFunc("POST /v1/board/1/posts", post)
+	api := httptest.NewServer(mux)
+	t.Cleanup(api.Close)
+	srv := New(client.New(api.URL, "tok"), "alice", "test", false, log.New(io.Discard, "", 0))
+	srv.host = &codexHost{noPush: true, fallback: procSession()}
+	return srv
+}
+
+func (s *Server) boardPost(t *testing.T, args string) (text string, refused bool) {
+	t.Helper()
+	res, rerr := s.callTool(t.Context(), json.RawMessage(`{"name":"board_post","arguments":`+args+`,"_meta":{"threadId":"t1"}}`), new([]bus.Message), new(uint64))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	out := res.(map[string]any)
+	return out["content"].([]map[string]string)[0]["text"], out["isError"] == true
+}
+
+func TestAPostWithoutAnAnswerFromBirdieMayHaveBeenMade(t *testing.T) {
+	defer func(was time.Duration) { boardTimeout = was }(boardTimeout)
+	boardTimeout = 100 * time.Millisecond
+	for name, post := range map[string]http.HandlerFunc{
+		"it stalls": func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+		},
+		"it breaks off": func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) },
+	} {
+		text, refused := boardServer(t, post).boardPost(t, `{"job":1,"text":"hello"}`)
+		if !refused || !strings.HasPrefix(text, "The post may have been made, but birdie's answer didn't come: ") || !strings.HasSuffix(text, "Read the card with the board tool before you try again.") {
+			t.Errorf("%s: %q", name, text)
+		}
+	}
+	text, _ := boardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":"no such role"}`)
+	}).boardPost(t, `{"job":1,"text":"hello"}`)
+	if !strings.HasPrefix(text, "no such role") {
+		t.Errorf("a refusal is certain: %q", text)
+	}
+	srv := New(client.New("http://127.0.0.1:1", "tok"), "alice", "test", false, log.New(io.Discard, "", 0))
+	if _, err := srv.postToBoard(t.Context(), json.RawMessage(`{"job":1,"text":"hello"}`), "t1"); err == nil || strings.Contains(err.Error(), "may have been") {
+		t.Errorf("no daemon took it: %v", err)
+	}
+}
+
+// A daemon from before questions stores the post and ignores both arguments.
+func TestAnOlderDaemonThatIgnoresAskAndAnswersIsNamed(t *testing.T) {
+	srv := boardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"job":{"number":1},"post":{"id":1},"rings":[{"role":"docs","rang":true,"to":"bob/b1","message_id":"msg_1","note":"queued"}]}`)
+	})
+	const asks, answers = "This birdie is too old to ask: it rang as an ordinary tag, so expect no reply.", "This birdie is too old to send the post as an answer: reply to msg_9 directly."
+	if text, _ := srv.boardPost(t, `{"job":1,"text":"@docs ready?","ask":true}`); !strings.Contains(text, asks) || strings.Contains(text, answers) {
+		t.Errorf("ask: %q", text)
+	}
+	if text, _ := srv.boardPost(t, `{"job":1,"text":"@docs yes","answers":"msg_9"}`); !strings.Contains(text, answers) || strings.Contains(text, asks) {
+		t.Errorf("answers: %q", text)
+	}
+	if text, _ := srv.boardPost(t, `{"job":1,"text":"@docs yes"}`); strings.Contains(text, "too old") {
+		t.Errorf("a plain post: %q", text)
 	}
 }
 

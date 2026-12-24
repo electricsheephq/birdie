@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strings"
 	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/client"
 	"birdie/internal/show"
 )
 
@@ -33,8 +36,9 @@ var boardPostTool = schema{
 	"inputSchema": obj(nil, schema{
 		"job":        schema{"type": "integer", "description": "A job's number."},
 		"text":       str("The post, 500 characters at most. Link anything longer."),
-		"ask":        schema{"type": "boolean", "description": "The tagged roles must answer; their next post on the job comes to you as the reply."},
-		"priority":   schema{"type": "string", "enum": []string{"p3", "p1"}, "description": "How a tag rings. Default p3."},
+		"ask":        schema{"type": "boolean", "description": "Ask the roles that text tags. Their answer comes to you as a reply."},
+		"answers":    str("The message_id of the board's question to you that text answers. The asker gets text as the reply."),
+		"priority":   schema{"type": "string", "enum": []string{"p3", "p1"}, "description": "How a tag rings: p3 (default) or p1. A question (ask) always rings as p1."},
 		"title":      str("What the job is."),
 		"done_when":  str("How to tell that it is done."),
 		"owner":      str("The role that owns it."),
@@ -43,7 +47,7 @@ var boardPostTool = schema{
 		"next":       str("The next step."),
 		"waits_for":  schema{"type": "array", "items": schema{"type": "string"}, "description": "Replaces the list."},
 		"target":     str("What it is about: owner/name#N, a version."),
-		"links":      schema{"type": "array", "items": obj([]string{"kind", "address"}, schema{"kind": schema{"type": "string"}, "address": schema{"type": "string"}}), "description": "Links to add: an https URL or absolute path, of kind result, pr, issue or file. An empty address removes that kind."},
+		"links":      schema{"type": "array", "items": obj([]string{"kind", "address"}, schema{"kind": schema{"type": "string"}, "address": schema{"type": "string"}}), "description": "Links to add: an https URL or absolute path, of kind result, pr, issue or file."},
 		"message_id": str("Record this birdie message as its sender's decision; every agent on the board can then read it whole."),
 		"replaces":   schema{"type": "integer", "description": "With message_id: the decision it replaces (7 for D7)."},
 	}),
@@ -57,10 +61,8 @@ func (s *Server) readBoard(ctx context.Context, raw json.RawMessage) (string, er
 		Search, Owner, Repo, Issue, State string
 		All                               bool
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
+	if err := boardArguments(raw, &a); err != nil {
+		return "", err
 	}
 	var out strings.Builder
 	switch {
@@ -87,44 +89,45 @@ func (s *Server) readBoard(ctx context.Context, raw json.RawMessage) (string, er
 	return strings.TrimSpace(out.String()), nil
 }
 
+// boardTimeout bounds each write, so a stalled daemon gets an answer that says
+// what to check before the client gives up on the call.
+var boardTimeout = 10 * time.Second
+
 // postToBoard writes on the board for conversation session. What needs several
-// calls is done in order, the card first, and stops at the first refusal.
+// calls is done in order, the card first, and stops at the first failure.
 func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session string) (string, error) {
 	var a struct {
 		Job *int64
 		bus.CardInput
-		Text, Priority string
-		Ask            bool
-		MessageID      string `json:"message_id"`
-		Replaces       *int64
+		Text, Priority, Answers string
+		Ask                     bool
+		MessageID               string `json:"message_id"`
+		Replaces                int64
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
+	if err := boardArguments(raw, &a); err != nil {
+		return "", err
+	}
+	switch {
+	case a.Replaces != 0 && a.MessageID == "":
+		return "", errors.New("replaces needs the message_id of the new decision")
+	case (a.Ask || a.Answers != "") && a.Text == "":
+		return "", errors.New("ask and answers need a text")
 	}
 	a.Session = session
-	if a.Replaces != nil && a.MessageID == "" {
-		return "", errors.New("replaces needs the message_id of the new decision")
-	}
-	if a.Ask && a.Text == "" {
-		return "", errors.New("ask needs a text that tags a role")
-	}
-	var out strings.Builder
-	board := s.showBoard(ctx)
-	job := int64(0)
+	card, job := a.CardInput, int64(0)
 	if a.Job != nil {
 		job = *a.Job
 	}
-	card := a.CardInput
 	changes := card.Title != nil || card.DoneWhen != nil || card.Owner != nil || card.State != nil || card.Stands != nil ||
 		card.Next != nil || card.WaitsFor != nil || card.Target != nil || len(card.Links) > 0
+	var out strings.Builder
+	board := s.showBoard(ctx)
 	steps := []struct {
-		what   string
-		wanted bool
-		do     func() error
+		what, done string
+		wanted     bool
+		do         func(context.Context) error
 	}{
-		{"The job wasn't opened", a.Job == nil, func() error {
+		{"The job", "opened", a.Job == nil, func(ctx context.Context) error {
 			res, err := s.c.OpenJob(ctx, card)
 			if err == nil {
 				job = res.Job.Number
@@ -132,22 +135,27 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 			}
 			return err
 		}},
-		{"The card wasn't changed", a.Job != nil && changes, func() error {
+		{"The card", "changed", a.Job != nil && changes, func(ctx context.Context) error {
 			res, err := s.c.SetJob(ctx, job, card)
 			if err == nil {
 				board.Changed(&out, res, "")
 			}
 			return err
 		}},
-		{"The post wasn't made", a.Text != "", func() error {
-			res, err := s.c.PostToJob(ctx, job, bus.PostInput{Session: session, Text: a.Text, Priority: a.Priority, Ask: a.Ask})
+		{"The post", "made", a.Text != "", func(ctx context.Context) error {
+			in := bus.PostInput{Session: session, Text: a.Text, Priority: a.Priority, Ask: a.Ask, Answers: a.Answers}
+			res, err := s.c.PostToJob(ctx, job, in)
 			if err == nil {
-				board.Posted(&out, res, "")
+				board.Posted(&out, in, res, "")
 			}
 			return err
 		}},
-		{"The decision wasn't recorded", a.MessageID != "", func() error {
-			res, err := s.c.Decide(ctx, job, bus.DecisionInput{Session: session, MessageID: a.MessageID, Replaces: a.Replaces})
+		{"The decision", "recorded", a.MessageID != "", func(ctx context.Context) error {
+			in := bus.DecisionInput{Session: session, MessageID: a.MessageID}
+			if a.Replaces != 0 {
+				in.Replaces = &a.Replaces
+			}
+			res, err := s.c.Decide(ctx, job, in)
 			if err == nil {
 				board.Decided(&out, res, "")
 			}
@@ -160,16 +168,81 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 			continue
 		}
 		wanted = true
-		if err := step.do(); err != nil && out.Len() == 0 {
-			return "", err
-		} else if err != nil {
-			return "", fmt.Errorf("%s\n%s%s: %w\nWhat is listed before that is done; don't send it again.", show.Data, out.String(), step.what, err)
+		stepCtx, cancel := context.WithTimeout(ctx, boardTimeout)
+		err := step.do(stepCtx)
+		cancel()
+		if err == nil {
+			continue
 		}
+		if maybeDone(err) {
+			err = fmt.Errorf("%s may have been %s, but birdie's answer didn't come: %w\nRead the card with the board tool before you try again.", step.what, step.done, err)
+		} else if out.Len() > 0 {
+			err = fmt.Errorf("%s wasn't %s: %w", step.what, step.done, err)
+		}
+		if out.Len() > 0 {
+			err = fmt.Errorf("%s\n%s%w\nWhat is listed before that is done; don't send it again.", show.Data, out.String(), err)
+		}
+		return "", err
 	}
 	if !wanted {
 		return "", errors.New("nothing to do: give text, a card field or message_id")
 	}
 	return show.Data + "\n" + strings.TrimSpace(out.String()), nil
+}
+
+// maybeDone reports whether the daemon may have done what a failed call asked:
+// it was reached, and didn't refuse.
+func maybeDone(err error) bool {
+	var refused *client.APIError
+	var network *net.OpError
+	return !errors.As(err, &refused) && !errors.Is(err, client.ErrNoBoard) && !(errors.As(err, &network) && network.Op == "dial")
+}
+
+// boardArguments reads a tool's arguments into a. Models fill optional ones
+// with blanks, so a blank counts as left out.
+func boardArguments(raw json.RawMessage, a any) error {
+	var given map[string]any
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &given); err != nil {
+			return fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	for key, value := range given {
+		if list, ok := value.([]any); ok {
+			list = slices.DeleteFunc(list, blank)
+			given[key], value = list, list
+		}
+		if blank(value) {
+			delete(given, key)
+		}
+	}
+	raw, _ = json.Marshal(given)
+	if err := json.Unmarshal(raw, a); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}
+
+func blank(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(v) == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any: // a link
+		return blank(v["address"])
+	}
+	return false
+}
+
+// boardAnswer shows what a board tool says. Other agents wrote parts of it.
+func (s *Server) boardAnswer(ctx context.Context, text string, err error) any {
+	if err != nil {
+		return toolText(defangMessage.Replace(err.Error()), true)
+	}
+	return toolText(defangMessage.Replace(text)+s.unreadNotice(ctx), false)
 }
 
 // boardSession says why the board can't be written on now: only under the
@@ -204,6 +277,8 @@ func (s *Server) boardSession(ctx context.Context, session string, conv uint64) 
 }
 
 func (s *Server) showBoard(ctx context.Context) show.Board {
+	ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+	defer cancel()
 	agents, _ := s.c.Agents(ctx) // without them, sessions show by their ids
 	return show.Board{Sessions: show.SessionNames(agents), Now: time.Now(), Tools: true}
 }
