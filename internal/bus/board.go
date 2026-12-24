@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -38,6 +39,10 @@ const (
 	maxLinkText = 500
 	maxPost     = 500
 	maxTags     = 5
+
+	// BoardRingKey marks a message as a ring. It carries a card's title and
+	// post, which others may have written, so no decision can be quoted from it.
+	BoardRingKey = "board_ring"
 
 	boardLines  = 30 // jobs in one answer
 	latestPosts = 10 // posts on a card, unless all are asked for
@@ -150,7 +155,7 @@ type DecisionInput struct {
 	Conditions  string `json:"conditions,omitempty"`
 	NotApproved string `json:"not_approved,omitempty"`
 	MessageID   string `json:"message_id,omitempty"`
-	Replaces    int64  `json:"replaces,omitempty"`
+	Replaces    *int64 `json:"replaces,omitempty"`
 }
 
 // Ring says whether a tagged role got a message, and if not, why.
@@ -167,6 +172,7 @@ type BoardResult struct {
 	Post     *Post     `json:"post,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
 	Rings    []Ring    `json:"rings,omitempty"`
+	Note     string    `json:"note,omitempty"`
 }
 
 type BoardFilter struct {
@@ -616,7 +622,26 @@ func (b *Bus) OpenJob(ctx context.Context, a Agent, in CardInput) (BoardResult, 
 	}
 	rings := b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
 	setHolder(&j, roles)
-	return BoardResult{Job: j, Post: &p, Rings: rings}, nil
+	return BoardResult{Job: j, Post: &p, Rings: rings, Note: cardTagNote(in, roles)}, nil
+}
+
+// cardTagNote says that a role named in a card field isn't rung.
+func cardTagNote(in CardInput, roles []Role) string {
+	var text []string
+	for _, field := range []*string{in.Title, in.DoneWhen, in.Stands, in.Next, in.Target} {
+		if field != nil {
+			text = append(text, *field)
+		}
+	}
+	if in.WaitsFor != nil {
+		text = append(text, *in.WaitsFor...)
+	}
+	for _, tag := range boardTags(strings.Join(text, "\n")) {
+		if _, ok := findRole(roles, tag); ok {
+			return "tags in card fields ring nobody; use birdie board post"
+		}
+	}
+	return ""
 }
 
 // SetJob changes a card. Who may: the holder of the owner role, whoever opened
@@ -658,7 +683,7 @@ func (b *Bus) SetJob(ctx context.Context, a Agent, number int64, in CardInput) (
 		rings = b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
 	}
 	setHolder(&j, roles)
-	return BoardResult{Job: j, Post: &p, Rings: rings}, nil
+	return BoardResult{Job: j, Post: &p, Rings: rings, Note: cardTagNote(in, roles)}, nil
 }
 
 func (b *Bus) mayChange(ctx context.Context, j Job, w Writer, roles []Role) bool {
@@ -668,8 +693,13 @@ func (b *Bus) mayChange(ctx context.Context, j Job, w Writer, roles []Role) bool
 	if j.OpenedBy == w {
 		return true
 	}
+	return b.configuredOwner(ctx, w.Agent)
+}
+
+// configuredOwner reports whether agent is one of the decision form's owners.
+func (b *Bus) configuredOwner(ctx context.Context, agent string) bool {
 	raw, err := b.store.GetState(ctx, DecisionFormKey)
-	return slices.Contains(ReadDecisionFormConfig(raw, err, b.log).Owners, w.Agent)
+	return slices.Contains(ReadDecisionFormConfig(raw, err, b.log).Owners, agent)
 }
 
 // PostToJob adds a post, then rings the roles it tags. A ring that is refused
@@ -736,7 +766,7 @@ func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, 
 			rings = append(rings, earlier)
 			continue
 		}
-		if m, err := b.ringHolder(ctx, w, r, priority, ringText(w, j, p, fmt.Sprintf(why, tag), roles)); err != nil {
+		if m, err := b.ringHolder(ctx, w, r, j.Number, priority, ringText(w, j, p, fmt.Sprintf(why, tag), roles)); err != nil {
 			out.Note = err.Error()
 		} else {
 			out.Rang, out.MessageID, out.Note = true, m.ID, m.Note
@@ -747,7 +777,7 @@ func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, 
 	return rings
 }
 
-func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, priority, text string) (Message, error) {
+func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, job int64, priority, text string) (Message, error) {
 	if holds(r, w) {
 		return Message{}, errors.New("you hold this role")
 	}
@@ -771,6 +801,7 @@ func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, priority, text s
 	return b.Send(ctx, w.Agent, SendInput{
 		To: Address{Agent: r.Agent, Session: r.Session}.String(), FromSession: w.Session,
 		Priority: priority, Kind: "fyi", Content: text,
+		Meta: map[string]string{BoardRingKey: strconv.FormatInt(job, 10)},
 	})
 }
 
@@ -791,7 +822,7 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 	if err != nil {
 		return BoardResult{}, err
 	}
-	d := Decision{Job: number, Who: w, RecordedBy: w, MessageID: strings.TrimSpace(in.MessageID), Replaces: in.Replaces, At: b.now().UTC()}
+	d := Decision{Job: number, Who: w, RecordedBy: w, MessageID: strings.TrimSpace(in.MessageID), At: b.now().UTC()}
 	for _, f := range []struct {
 		what  string
 		in    string
@@ -826,6 +857,9 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 		if IsSystemSender(m.From) {
 			return BoardResult{}, fmt.Errorf("%w: %q is a notice from birdie, which decides nothing", ErrInvalid, d.MessageID)
 		}
+		if m.Meta[BoardRingKey] != "" {
+			return BoardResult{}, fmt.Errorf("%w: %s is a ring from the board and holds other agents' words; the decision has to stand in a message of its own", ErrInvalid, m.ID)
+		}
 		// The sender is shown as who decided, so nothing may be recorded that they didn't write.
 		for _, f := range []struct{ what, text string }{
 			{"the decision", d.Text}, {"target", d.Target}, {"conditions", d.Conditions}, {"not approved", d.NotApproved},
@@ -838,7 +872,8 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 	}
 	b.boardMu.Lock()
 	defer b.boardMu.Unlock()
-	if d.Replaces != 0 {
+	if in.Replaces != nil {
+		d.Replaces = *in.Replaces
 		decisions, err := b.decisions(ctx, number)
 		if err != nil {
 			return BoardResult{}, err
@@ -849,6 +884,10 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 		}
 		if by := decisions[i].ReplacedBy; by != 0 {
 			return BoardResult{}, fmt.Errorf("%w: D%d was already replaced by D%d; replace that one", ErrInvalid, d.Replaces, by)
+		}
+		// Who decides counts, not who records.
+		if by := decisions[i].Who.Agent; by != d.Who.Agent && !b.configuredOwner(ctx, d.Who.Agent) {
+			return BoardResult{}, fmt.Errorf("%w: D%d was decided by %s; only %s or an owner can replace it. Record yours without --replaces", ErrForbidden, d.Replaces, by, by)
 		}
 	}
 	if d, err = b.store.AddDecision(ctx, d); err != nil {

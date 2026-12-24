@@ -33,7 +33,7 @@ trusts that machine's user account. It is not built to separate users.
 - **All sessions of one agent share one token.** The board's rules about
   sessions (who holds a role, who opened a job) use the session that the caller
   reports. They catch mistakes, not an agent that claims to be another session
-  of itself. The agent itself can't be faked.
+  of itself. birdie takes the agent from its token.
 - **Roles are set only with `birdie role`**, which opens the database. No API
   route sets one.
 - **Decisions on the board** name the agent that recorded them, or the sender of

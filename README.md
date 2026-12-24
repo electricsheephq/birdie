@@ -573,7 +573,9 @@ birdie board show 1                               # the card, decisions, latest 
   `KIND=` removes that kind). A link is an `https://` URL or an absolute path.
 - **A decision** belongs to whoever records it. To record somebody else's, pass
   their message with `--message MSG_ID` and quote it word for word. The card then
-  names its sender, the message and who recorded it. Read the message before
+  names its sender, the message and who recorded it. A ring from the board can't
+  be quoted. Only the agent that decided, or an owner, can replace a decision
+  (`--replaces D1`). Read the message before
   you rely on a quote: an excerpt can leave out what matters.
 - Inside a Claude Code or Codex shell, birdie takes the agent and session from
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a

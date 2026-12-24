@@ -228,11 +228,36 @@ func TestADecisionAlwaysLabelsWhatIsNotApproved(t *testing.T) {
 	m.run(asAlice, "board", "open", "--session", "a1", "--title", "T", "--done-when", "D", "--owner", "lead", "--waits-for", "a review", "--waits-for", "a key")
 	m.run(asAlice, "board", "decide", "1", "We ship on Friday", "--conditions", "checks are green "+strings.Repeat("and more ", 40), "--not-approved", "a weekend release")
 	m.run(asAlice, "board", "decide", "1", "We ship on Monday", "--replaces", "D1")
+	for _, n := range []string{"D0", "-1", "D-1", "two", ""} {
+		if out, err := m.try(asAlice, "board", "decide", "1", "No", "--replaces="+n); err == nil || !strings.Contains(out, "such as D7") {
+			t.Errorf("--replaces %q: %v\n%s", n, err, out)
+		}
+	}
+	wantText(t, m.run(asAlice, "board", "set", "1", "--session", "a1", "--next", "@lead reads it"), "tags in card fields ring nobody")
 	today := time.Now().Format(time.DateOnly)
 	wants := []string{"D1 (replaced by D2) · alice · " + today, "We ship on Friday\n", "Conditions: checks are green", "NOT approved: a weekend release"}
 	wantText(t, m.run(asAlice, "board", "search", "Friday"), wants...)
 	wantText(t, m.run(asAlice, "board", "show", "1"), wants...)
 	wantText(t, m.run(asAlice, "board"), "@lead (alice/a1-desk, here) · T · waits for: a review; a key · ")
+}
+
+func TestAQuotedSessionIdIsMadePrintable(t *testing.T) {
+	m := newMachine(t)
+	m.run(nil, "agent", "add", "alice")
+	m.run(nil, "agent", "add", "bob")
+	m.serve("")
+	m.client("alice", "a1")
+	m.run(nil, "role", "set", "lead", "alice/a1")
+	asAlice := []string{"BIRDIE_NAME=alice"}
+	m.run(asAlice, "board", "open", "--session", "a1", "--title", "T", "--done-when", "D", "--owner", "lead")
+	msg, err := m.client("bob", "").Send(context.Background(), bus.SendInput{To: "alice/a1", Content: "Yes.", FromSession: "b\x1b[31m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := m.run(asAlice, "board", "decide", "1", "Yes.", "--message", msg.ID) + m.run(asAlice, "board", "show", "1")
+	if strings.Contains(out, "\x1b") {
+		t.Errorf("a control character got through: %q", out)
+	}
 }
 
 func TestAWordFromTheUserIsNotShownAsYou(t *testing.T) {

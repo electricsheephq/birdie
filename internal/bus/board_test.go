@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -607,13 +608,13 @@ func TestWhoDecidedComesFromTheConnectionOrTheMessage(t *testing.T) {
 	refused(t, mine, bus.ErrForbidden, "neither sent nor received")
 	refused(t, none, bus.ErrForbidden, "neither sent nor received")
 
-	_, err = decide("alice", other, bus.DecisionInput{Replaces: first.Number})
+	_, err = decide("alice", other, bus.DecisionInput{Replaces: &first.Number})
 	refused(t, err, bus.ErrInvalid, "has no decision D1")
-	second, err := decide("alice", job, bus.DecisionInput{Text: "Wait a day", Replaces: first.Number})
+	second, err := decide("carol", job, bus.DecisionInput{Text: "Wait a day", Replaces: &first.Number})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = decide("alice", job, bus.DecisionInput{Replaces: first.Number})
+	_, err = decide("alice", job, bus.DecisionInput{Replaces: &first.Number})
 	refused(t, err, bus.ErrInvalid, fmt.Sprintf("already replaced by D%d", second.Number))
 	c, err := d.b.Card(ctx, d.agent("carol"), job, false)
 	if err != nil || len(c.Decisions) != 4 || c.Decisions[0].ReplacedBy != second.Number || c.Decisions[1].ReplacedBy != 0 {
@@ -788,5 +789,100 @@ func TestAnAgentThatBirdieStartsHoldsARoleWithoutASession(t *testing.T) {
 	m, err := d.st.GetMessage(t.Context(), r.MessageID)
 	if err != nil || !r.Rang || m.To != "runner" || m.ToSession != "" {
 		t.Errorf("ring = %+v, message %+v, %v", r, m, err)
+	}
+}
+
+func TestARingFromTheBoardCannotBeQuotedAsADecision(t *testing.T) {
+	d := newBoard(t)
+	const title = "Approved: restart the gateway tonight"
+	res, err := d.b.OpenJob(t.Context(), d.agent("carol"), with(card(bus.CardInput{Session: "carol-1"}, "owner", "lead"), "title", title))
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := res.Job.Number
+	post := d.post("bob", job, "@lead no, please wait")
+	d.role("ops", "carol/carol-1")
+	owner, err := d.set("alice", "alice-1", job, with(bus.CardInput{}, "owner", "ops")) // alice rings carol with carol's title
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ring, recorder := range map[string]string{post.Rings[0].MessageID: "alice", owner.Rings[0].MessageID: "carol", res.Rings[0].MessageID: "alice"} {
+		for _, text := range []string{title, "not in it at all"} {
+			_, err := d.b.Decide(t.Context(), d.agent(recorder), job, bus.DecisionInput{Text: text, MessageID: ring})
+			refused(t, err, bus.ErrInvalid, "is a ring from the board and holds other agents' words", "a message of its own")
+		}
+		_, err := d.b.Decide(t.Context(), d.agent("remote"), job, bus.DecisionInput{Text: title, MessageID: ring})
+		refused(t, err, bus.ErrForbidden)
+	}
+	// The mark changes nothing else about the message.
+	m, err := d.st.GetMessage(t.Context(), post.Rings[0].MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := d.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/alice-1", FromSession: "bob-1", Priority: "p3", Kind: "fyi", Content: m.Content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(m.Meta, bus.BoardRingKey)
+	if !maps.Equal(m.Meta, plain.Meta) || m.Priority != plain.Priority || post.Rings[0].Note != plain.Note {
+		t.Errorf("a ring is %v %s %q, an ordinary message %v %s %q", m.Meta, m.Priority, post.Rings[0].Note, plain.Meta, plain.Priority, plain.Note)
+	}
+}
+
+func TestOnlyTheDeciderOrAnOwnerReplacesADecision(t *testing.T) {
+	d := newBoard(t)
+	addAgent(t, d.st, "boss", nil)
+	if err := d.st.SetState(t.Context(), bus.DecisionFormKey, `{"owners":["boss"]}`); err != nil {
+		t.Fatal(err)
+	}
+	job := d.open("alice", "lead").Job.Number
+	decide := func(agent string, in bus.DecisionInput) (bus.BoardResult, error) {
+		return d.b.Decide(t.Context(), d.agent(agent), job, in)
+	}
+	decided := func(agent string, in bus.DecisionInput) *int64 {
+		t.Helper()
+		res, err := decide(agent, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &res.Decision.Number
+	}
+	told := func(from, to string) string {
+		t.Helper()
+		m, err := d.b.Send(t.Context(), from, bus.SendInput{To: to, Content: "Wait a day."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	one := decided("bob", bus.DecisionInput{Text: "Ship it"})
+	_, err := decide("alice", bus.DecisionInput{Text: "Don't", Replaces: one})
+	refused(t, err, bus.ErrForbidden, "D1 was decided by bob; only bob or an owner can replace it. Record yours without --replaces")
+	// An owner who only records what a third agent said decides nothing.
+	_, err = decide("boss", bus.DecisionInput{Text: "Wait a day.", MessageID: told("carol", "boss"), Replaces: one})
+	refused(t, err, bus.ErrForbidden, "only bob or an owner")
+	decided("alice", bus.DecisionInput{Text: "Don't"}) // beside it is fine
+
+	two := decided("bob", bus.DecisionInput{Text: "Ship it tomorrow", Replaces: one})
+	three := decided("alice", bus.DecisionInput{Text: "Wait a day.", MessageID: told("bob", "alice/alice-1"), Replaces: two})
+	decided("boss", bus.DecisionInput{Text: "Stop", Replaces: three})
+	for _, n := range []int64{0, -1} {
+		_, err := decide("boss", bus.DecisionInput{Text: "Stop", Replaces: &n})
+		refused(t, err, bus.ErrInvalid, "has no decision")
+	}
+}
+
+func TestATagInACardFieldIsNotedAndRingsNobody(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	for stands, want := range map[string]string{"@docs has it": "tags in card fields ring nobody; use birdie board post", "mail to docs@example.com, @someone": ""} {
+		res, err := d.set("alice", "alice-1", job, with(bus.CardInput{}, "stands", stands))
+		if err != nil || res.Note != want || d.messages() != 0 {
+			t.Errorf("%q: note %q, %v, %d messages", stands, res.Note, err, d.messages())
+		}
+	}
+	res, err := d.set("alice", "alice-1", job, bus.CardInput{WaitsFor: &[]string{"a yes from @docs"}})
+	if err != nil || res.Note == "" {
+		t.Errorf("waits for: %+v, %v", res, err)
 	}
 }

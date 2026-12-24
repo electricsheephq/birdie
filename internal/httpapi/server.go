@@ -325,6 +325,7 @@ func publicMessage(m bus.Message) bus.Message {
 	delete(m.Meta, "route")
 	delete(m.Meta, "kind_source")
 	delete(m.Meta, "kind_warning")
+	delete(m.Meta, bus.BoardRingKey)
 	return m
 }
 

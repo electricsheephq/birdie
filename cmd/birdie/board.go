@@ -167,9 +167,13 @@ func boardCmd(ctx context.Context, args []string, w io.Writer) error {
 		fs.StringVar(&in.Conditions, "conditions", "", "what must hold")
 		fs.StringVar(&in.NotApproved, "not-approved", "", "what it leaves out")
 		fs.StringVar(&in.MessageID, "message", "", "the birdie message that holds the decision, quoted word for word; its sender is shown as who decided")
-		fs.Func("replaces", "the decision this one replaces, such as D7", func(s string) (err error) {
-			in.Replaces, err = strconv.ParseInt(strings.TrimLeft(s, "Dd"), 10, 64)
-			return err
+		fs.Func("replaces", "the decision this one replaces, such as D7", func(s string) error {
+			n, err := strconv.ParseInt(strings.TrimPrefix(strings.ToUpper(s), "D"), 10, 64)
+			if err != nil || n <= 0 {
+				return errors.New("want a decision's number, such as D7")
+			}
+			in.Replaces = &n
+			return nil
 		})
 		c, name, pos, err := boardClient(fs, args)
 		if err != nil {
@@ -189,7 +193,7 @@ func boardCmd(ctx context.Context, args []string, w io.Writer) error {
 			return err
 		}
 		printBoardResult(w, fmt.Sprintf("recorded D%d on job %d, decided by %s; nobody was rung", res.Decision.Number, number,
-			decidedBy(res.Decision.Who, res.Decision.RecordedBy, res.Decision.MessageID, bus.Writer.String)), res, note)
+			decidedBy(res.Decision.Who, res.Decision.RecordedBy, res.Decision.MessageID, func(w bus.Writer) string { return printable(w.String(), false) })), res, note)
 		return nil
 	}
 	return errors.New(boardUsage)
@@ -305,6 +309,9 @@ func printBoardResult(w io.Writer, done string, res bus.BoardResult, note string
 		} else {
 			fmt.Fprintf(w, "@%s: not rung: %s\n", r.Role, printable(r.Note, true))
 		}
+	}
+	if res.Note != "" {
+		fmt.Fprintln(w, res.Note)
 	}
 	if note != "" {
 		if rang {

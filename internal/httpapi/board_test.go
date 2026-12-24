@@ -71,3 +71,17 @@ func TestBoardRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestTheMarkOfARingStaysInTheBus(t *testing.T) {
+	api, b := priorityAPI(t)
+	if _, err := b.Send(t.Context(), "alice", bus.SendInput{To: "bob/desk", Content: "hello", Meta: map[string]string{bus.BoardRingKey: "1", "context": "c"}}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/v1/inbox?session=desk", nil)
+	req.Header.Set("Authorization", "Bearer bob-tok")
+	res := httptest.NewRecorder()
+	api.ServeHTTP(res, req)
+	if body := res.Body.String(); !strings.Contains(body, `"context":"c"`) || strings.Contains(body, bus.BoardRingKey) {
+		t.Errorf("the mark reached a client: %s", res.Body)
+	}
+}
