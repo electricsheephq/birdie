@@ -398,7 +398,12 @@ func printBoardSearch(w io.Writer, found bus.BoardSearch, labels sessionLabels, 
 	}
 }
 
-func (l sessionLabels) writer(w bus.Writer) string { return l.of(w.Agent, w.Session) }
+func (l sessionLabels) writer(w bus.Writer) string {
+	if w.Agent == "me" {
+		return "the user (me)" // its label is "You", which a reading agent would take for itself
+	}
+	return l.of(w.Agent, w.Session)
+}
 
 // printDecision always labels the conditions and what isn't approved, so
 // neither reads as part of the yes. A limit shortens each on its own.

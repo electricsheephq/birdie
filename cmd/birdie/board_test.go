@@ -235,6 +235,16 @@ func TestADecisionAlwaysLabelsWhatIsNotApproved(t *testing.T) {
 	wantText(t, m.run(asAlice, "board"), "@lead (alice/a1-desk, here) · T · waits for: a review; a key · ")
 }
 
+func TestAWordFromTheUserIsNotShownAsYou(t *testing.T) {
+	labels := labelSessions([]bus.Agent{{Name: "me"}, {Name: "claude"}})
+	if got := labels.writer(bus.Writer{Agent: "me"}); got != "the user (me)" {
+		t.Errorf("the user is shown as %q", got)
+	}
+	if got := labels.writer(bus.Writer{Agent: "claude"}); got != "Claude Code" {
+		t.Errorf("claude is shown as %q", got)
+	}
+}
+
 func TestARingWithoutASessionSaysThatNoAnswerComesBack(t *testing.T) {
 	m := newMachine(t)
 	m.run(nil, "agent", "add", "alice")
