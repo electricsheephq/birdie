@@ -97,6 +97,7 @@ var tools = []schema{
 		"inputSchema": obj(nil, schema{}),
 	},
 	boardTool,
+	boardPostTool,
 }
 
 type callParams struct {
@@ -287,6 +288,14 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	case "board":
 		var text string
 		if text, err = s.readBoard(ctx, p.Arguments); err == nil {
+			return toolText(text+s.unreadNotice(ctx), false), nil
+		}
+	case "board_post":
+		if err = s.boardSession(ctx, sessionID, *shownIn); err != nil {
+			break
+		}
+		var text string
+		if text, err = s.postToBoard(ctx, p.Arguments, sessionID); err == nil {
 			return toolText(text+s.unreadNotice(ctx), false), nil
 		}
 	default:

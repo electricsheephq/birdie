@@ -3,10 +3,14 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/show"
 )
 
 // The board's rules are in the bus. No route sets a role.
@@ -26,14 +30,14 @@ const maxBoardBody = 1 << 20
 
 func (s *server) board(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	q := r.URL.Query()
-	list, err := s.b.Board(r.Context(), a, bus.BoardFilter{
-		Repo: q.Get("repo"), Issue: q.Get("issue"), Owner: q.Get("owner"), State: q.Get("state"), All: q.Get("all") == "1"})
-	s.answer(w, http.StatusOK, list, err)
+	f := bus.BoardFilter{Repo: q.Get("repo"), Issue: q.Get("issue"), Owner: q.Get("owner"), State: q.Get("state"), All: q.Get("all") == "1"}
+	list, err := s.b.Board(r.Context(), a, f)
+	s.answer(w, r, http.StatusOK, list, err, func(b show.Board, w io.Writer) { b.List(w, list, f) })
 }
 
 func (s *server) searchBoard(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	found, err := s.b.SearchBoard(r.Context(), a, r.URL.Query().Get("q"))
-	s.answer(w, http.StatusOK, found, err)
+	s.answer(w, r, http.StatusOK, found, err, func(b show.Board, w io.Writer) { b.Search(w, found) })
 }
 
 func (s *server) jobCard(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -43,12 +47,12 @@ func (s *server) jobCard(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	card, err := s.b.Card(r.Context(), a, number, r.URL.Query().Get("all") == "1")
-	s.answer(w, http.StatusOK, card, err)
+	s.answer(w, r, http.StatusOK, card, err, func(b show.Board, w io.Writer) { b.Card(w, card) })
 }
 
 func (s *server) roles(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	roles, err := s.b.Roles(r.Context(), a)
-	s.answer(w, http.StatusOK, map[string]any{"roles": roles}, err)
+	s.answer(w, r, http.StatusOK, map[string]any{"roles": roles}, err, nil)
 }
 
 func (s *server) openJob(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -58,7 +62,7 @@ func (s *server) openJob(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	res, err := s.b.OpenJob(r.Context(), a, in)
-	s.answer(w, http.StatusCreated, res, err)
+	s.answer(w, r, http.StatusCreated, res, err, func(b show.Board, w io.Writer) { b.Opened(w, res, "") })
 }
 
 func (s *server) setJob(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -72,7 +76,7 @@ func (s *server) setJob(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	res, err := s.b.SetJob(r.Context(), a, number, in)
-	s.answer(w, http.StatusOK, res, err)
+	s.answer(w, r, http.StatusOK, res, err, func(b show.Board, w io.Writer) { b.Changed(w, res, "") })
 }
 
 func (s *server) postToJob(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -86,7 +90,7 @@ func (s *server) postToJob(w http.ResponseWriter, r *http.Request, a bus.Agent) 
 		return
 	}
 	res, err := s.b.PostToJob(r.Context(), a, number, in)
-	s.answer(w, http.StatusCreated, res, err)
+	s.answer(w, r, http.StatusCreated, res, err, func(b show.Board, w io.Writer) { b.Posted(w, res, "") })
 }
 
 func (s *server) decide(w http.ResponseWriter, r *http.Request, a bus.Agent) {
@@ -100,13 +104,23 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	res, err := s.b.Decide(r.Context(), a, number, in)
-	s.answer(w, http.StatusCreated, res, err)
+	s.answer(w, r, http.StatusCreated, res, err, func(b show.Board, w io.Writer) { b.Decided(w, res, "") })
 }
 
-func (s *server) answer(w http.ResponseWriter, status int, v any, err error) {
+// answer sends v, or with view=text what a tool shows its model, as {"text": ...}.
+func (s *server) answer(w http.ResponseWriter, r *http.Request, status int, v any, err error, text func(show.Board, io.Writer)) {
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	if text != nil && r.URL.Query().Get("view") == "text" {
+		agents, err := s.b.Agents(r.Context())
+		if err != nil {
+			s.log.Warn("board: sessions are shown by their ids", "err", err)
+		}
+		var out strings.Builder
+		text(show.Board{Sessions: show.SessionNames(agents), Now: time.Now(), Tools: true}, &out)
+		v = map[string]string{"text": strings.TrimSpace(out.String())}
 	}
 	writeJSON(w, status, v)
 }

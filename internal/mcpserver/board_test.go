@@ -193,4 +193,140 @@ func TestTheBoardToolShowsJobsACardAndWhatASearchFinds(t *testing.T) {
 	wants(t, alice.text("board", true, map[string]any{"state": "blocked"}), "state must be one of ready")
 }
 
+func (r boardRoom) card(job int64) bus.JobCard {
+	r.Helper()
+	c, err := r.b.Card(r.Context(), r.agent("alice"), job, true)
+	if err != nil {
+		r.Fatal(err)
+	}
+	return c
+}
+
+// inbox is what agent gets in session, each message once.
+func (r boardRoom) inbox(agent, session string) []bus.Message {
+	r.Helper()
+	got, err := r.b.ReceiveFor(r.Context(), bus.ReceiveInput{Agent: agent, Session: session})
+	if err != nil {
+		r.Fatal(err)
+	}
+	return got
+}
+
+func TestAJobGoesFromOpenToDoneWithTheTools(t *testing.T) {
+	r := newBoardRoom(t, nil)
+	alice, bob := r.bridge("alice", inConversation("a1")), r.bridge("bob", inConversation("b1"))
+	alice.text("board", false, nil)
+	bob.text("board", false, nil)
+	r.role("lead", "alice/a1")
+	r.role("docs", "bob/b1")
+
+	wants(t, alice.text("board_post", true, map[string]any{"title": "Guide"}), "a job needs a title, a done-when and an owner role")
+	opened := alice.text("board_post", false, map[string]any{"title": "Guide", "done_when": "it is published", "owner": "lead", "target": "owner/name#12",
+		"waits_for": []string{"a review"}, "session": "b1"})
+	wants(t, opened, show.Data+"\nopened job 1", "@lead: not rung: you hold this role")
+	if by := r.card(1).Job.OpenedBy; by != (bus.Writer{Agent: "alice", Session: "a1"}) {
+		t.Errorf("opened by %v", by)
+	}
+
+	wants(t, alice.text("board_post", false, map[string]any{"job": 1, "text": "a note"}), "posted on job 1; no role tagged, so nobody was rung")
+	if got := r.inbox("bob", "b1"); len(got) != 0 {
+		t.Fatalf("a post without a tag sent %+v", got)
+	}
+	asked := alice.text("board_post", false, map[string]any{"job": 1, "text": "@docs is the outline fine?", "ask": true})
+	wants(t, asked, "posted on job 1\n@docs: rang bob/b1 (msg_")
+	ring := r.inbox("bob", "b1")
+	if len(ring) != 1 || ring[0].Meta["kind"] != "question" || ring[0].FromSession != "a1" {
+		t.Fatalf("the holder should get exactly one question: %+v", ring)
+	}
+	wants(t, bob.text("board_post", false, map[string]any{"job": 1, "text": "Yes, go on."}), "posted on job 1\nanswered alice/a1 (msg_")
+	bob.text("board_post", false, map[string]any{"job": 1, "text": "Another note."})
+	if got := r.inbox("alice", "a1"); len(got) != 1 || got[0].InReplyTo != ring[0].ID {
+		t.Fatalf("the asker should get the reply once: %+v", got)
+	}
+
+	wants(t, bob.text("board_post", true, map[string]any{"job": 1, "state": "running", "text": "Mine now."}), "only the holder of @lead")
+	if p := r.card(1).Posts[0]; p.Text != "Another note." {
+		t.Errorf("a refused change was followed by the post %q", p.Text)
+	}
+	both := alice.text("board_post", false, map[string]any{"job": 1, "state": "running", "stands": "Half way.", "waits_for": []string{}, "text": "Started."})
+	wants(t, both, "changed job 1: state ready -> running", "waits for cleared", "\nposted on job 1;")
+	if posts := r.card(1).Posts; posts[0].Text != "Started." || !posts[1].Auto {
+		t.Errorf("the change should come before the post: %+v", posts[:2])
+	}
+	half := alice.text("board_post", true, map[string]any{"job": 1, "next": "the last chapter", "text": "@nobody look"})
+	wants(t, half, "changed job 1: next: the last chapter", "The post wasn't made: ", "there is no role @nobody; the roles are @docs, @lead", "don't send it again")
+
+	yes, err := r.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/a1", FromSession: "b1", Content: "Publish it, but not on Friday."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wants(t, alice.text("board_post", true, map[string]any{"job": 1, "replaces": 1}), "replaces needs the message_id")
+	wants(t, alice.text("board_post", false, map[string]any{"job": 1, "message_id": yes.ID}), "recorded D1 on job 1", "D1 · bob/api · said ", " by alice/api from "+yes.ID, "Publish it, but not on Friday.")
+	later, err := r.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/a1", FromSession: "b1", Content: "Friday is fine too."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice.text("board_post", false, map[string]any{"job": 1, "message_id": later.ID, "replaces": 1})
+	wants(t, bob.text("board", false, map[string]any{"job": 1}), "D1 (replaced by D2) · bob/api", "Friday is fine too.")
+	wants(t, alice.text("board_post", true, map[string]any{"job": 1, "message_id": "msg_none"}), "you neither sent nor received")
+
+	wants(t, alice.text("board_post", true, map[string]any{"job": 1, "state": "done"}), "needs a link of kind result")
+	wants(t, alice.text("board_post", false, map[string]any{"job": 1, "state": "done", "links": []map[string]string{{"kind": "result", "address": "https://example.com/guide"}}}),
+		"changed job 1: state running -> done", "link result: https://example.com/guide")
+	wants(t, alice.text("board", false, nil), "No jobs match.")
+	wants(t, alice.text("board_post", true, map[string]any{"job": 7, "text": "hello"}), "the board has no job 7")
+	wants(t, alice.text("board_post", true, map[string]any{"job": 0, "text": "hello"}), "a job is named by its number")
+	wants(t, alice.text("board_post", true, map[string]any{"job": 1}), "nothing to do")
+}
+
+func TestTwoSessionsOfOneAgentWriteAsThemselves(t *testing.T) {
+	r := newBoardRoom(t, nil)
+	one, two := r.bridge("alice", inConversation("a1")), r.bridge("alice", inConversation("a2"))
+	bob := r.bridge("bob", inConversation("b1"))
+	for _, s := range []*session{one, two, bob} {
+		s.text("board", false, nil)
+	}
+	r.role("lead", "alice/a1")
+	bob.text("board_post", false, map[string]any{"title": "Guide", "done_when": "published", "owner": "lead"})
+	wants(t, two.text("board_post", true, map[string]any{"job": 1, "state": "running"}), "only the holder of @lead", "you are alice/a2")
+	one.text("board_post", false, map[string]any{"job": 1, "state": "running"})
+	one.text("board_post", false, map[string]any{"job": 1, "text": "from one"})
+	two.text("board_post", false, map[string]any{"job": 1, "text": "from two"})
+	posts := r.card(1).Posts
+	if posts[0].By.Session != "a2" || posts[1].By.Session != "a1" || posts[2].By.Session != "a1" {
+		t.Errorf("posts = %+v", posts)
+	}
+}
+
+func TestAPostAfterClearIsTheNewConversations(t *testing.T) {
+	r := newBoardRoom(t, nil)
+	h := inConversation("a1")
+	alice := r.bridge("alice", h)
+	alice.text("board", false, nil)
+	r.role("lead", "alice/a1")
+	alice.text("board_post", false, map[string]any{"title": "Guide", "done_when": "published", "owner": "lead"})
+	h.setID("a2")
+	alice.text("board_post", false, map[string]any{"job": 1, "text": "hello"})
+	if by := r.card(1).Posts[0].By.Session; by != "a2" {
+		t.Errorf("the post is by %s", by)
+	}
+	wants(t, alice.text("board_post", true, map[string]any{"job": 1, "state": "running"}), "you are alice/a2")
+}
+
+func TestADaemonWithoutABoardIsNamedByTheTools(t *testing.T) {
+	r := newBoardRoom(t, func(next http.Handler) http.Handler {
+		mux := http.NewServeMux()
+		mux.Handle("/v1/board", http.NotFoundHandler())
+		mux.Handle("/v1/board/", http.NotFoundHandler())
+		mux.Handle("/", next)
+		return mux
+	})
+	alice := r.bridge("alice", inConversation("a1"))
+	for name, args := range map[string]map[string]any{"board": nil, "board_post": {"job": 1, "text": "hello"}} {
+		if got := alice.text(name, true, args); got != "this birdie has no board yet; it needs a newer daemon" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
