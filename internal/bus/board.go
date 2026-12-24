@@ -1,0 +1,1032 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The board holds jobs: a short card, short posts and decisions. It never
+// starts, assigns or closes a job by itself. A post that tags a role becomes
+// an ordinary message to whoever holds that role, through Bus.Send.
+
+const (
+	JobReady   = "ready"
+	JobRunning = "running"
+	JobWaiting = "waiting"
+	JobDone    = "done"
+	JobDropped = "dropped"
+
+	// LinkResult is the kind of link a job needs before it can be done.
+	LinkResult = "result"
+
+	maxTitle    = 100
+	maxDoneWhen = 300
+	maxStands   = 500
+	maxNext     = 200
+	maxWaitsFor = 150
+	maxWaits    = 10
+	maxTarget   = 200
+	maxLinks    = 10
+	maxLinkText = 500
+	maxPost     = 500
+	maxTags     = 5
+
+	boardLines  = 30 // jobs in one answer
+	latestPosts = 10 // posts on a card, unless all are asked for
+	searchHits  = 3  // matches shown for one job
+)
+
+var jobStates = []string{JobReady, JobRunning, JobWaiting, JobDone, JobDropped}
+
+// Role is a name others can tag, bound to one agent and one of its sessions.
+// Session is empty for an agent that has none (ACP).
+type Role struct {
+	Name    string    `json:"name"`
+	Agent   string    `json:"agent"`
+	Session string    `json:"session,omitempty"`
+	SetAt   time.Time `json:"set_at"`
+	// SessionName and Here are looked up when the role is read. Here says
+	// whether its holder is running now.
+	SessionName string `json:"session_name,omitempty"`
+	Here        bool   `json:"here"`
+}
+
+type JobLink struct {
+	Kind    string `json:"kind"`
+	Address string `json:"address"`
+}
+
+// Writer is who wrote something on the board: the agent from its token, and
+// the session it reported.
+type Writer struct {
+	Agent   string `json:"agent"`
+	Session string `json:"session,omitempty"`
+}
+
+func (w Writer) String() string { return Address{Agent: w.Agent, Session: w.Session}.String() }
+
+// Job is a card on the board.
+type Job struct {
+	Number   int64     `json:"number"`
+	Title    string    `json:"title"`
+	DoneWhen string    `json:"done_when"`
+	Owner    string    `json:"owner"`
+	State    string    `json:"state"`
+	Stands   string    `json:"stands,omitempty"`
+	StandsAt time.Time `json:"stands_at,omitzero"`
+	StandsBy Writer    `json:"stands_by,omitzero"`
+	Next     string    `json:"next,omitempty"`
+	WaitsFor []string  `json:"waits_for,omitempty"`
+	Target   string    `json:"target,omitempty"`
+	Links    []JobLink `json:"links,omitempty"`
+	Repo     string    `json:"repo,omitempty"`
+	Created  time.Time `json:"created_at"`
+	OpenedBy Writer    `json:"opened_by"`
+	Updated  time.Time `json:"updated_at"`
+	// UpdatedBy last changed the card. Updated also moves with each post and decision.
+	UpdatedBy Writer `json:"updated_by"`
+	// Holder is the owner role as it is now; nil when nobody holds it.
+	Holder *Role `json:"holder,omitempty"`
+}
+
+type Post struct {
+	Number int64     `json:"number"`
+	Job    int64     `json:"job"`
+	By     Writer    `json:"by"`
+	Text   string    `json:"text"`
+	At     time.Time `json:"at"`
+}
+
+// Decision is what somebody decided about a job. Who decided is the writer, or
+// the sender of the birdie message it refers to; never what the text claims.
+type Decision struct {
+	Number      int64     `json:"number"`
+	Job         int64     `json:"job"`
+	Who         Writer    `json:"who"`
+	Text        string    `json:"text"`
+	Target      string    `json:"target,omitempty"`
+	Conditions  string    `json:"conditions,omitempty"`
+	NotApproved string    `json:"not_approved,omitempty"`
+	MessageID   string    `json:"message_id,omitempty"`
+	Replaces    int64     `json:"replaces,omitempty"`
+	ReplacedBy  int64     `json:"replaced_by,omitempty"`
+	RecordedBy  Writer    `json:"recorded_by"`
+	At          time.Time `json:"at"`
+}
+
+// CardInput changes the fields that are set. WaitsFor replaces the list.
+// Links are added; one without an address removes the links of its kind.
+type CardInput struct {
+	Session  string    `json:"session,omitempty"`
+	Title    *string   `json:"title,omitempty"`
+	DoneWhen *string   `json:"done_when,omitempty"`
+	Owner    *string   `json:"owner,omitempty"`
+	State    *string   `json:"state,omitempty"`
+	Stands   *string   `json:"stands,omitempty"`
+	Next     *string   `json:"next,omitempty"`
+	WaitsFor *[]string `json:"waits_for,omitempty"`
+	Target   *string   `json:"target,omitempty"`
+	Links    []JobLink `json:"links,omitempty"`
+}
+
+type PostInput struct {
+	Session  string `json:"session,omitempty"`
+	Text     string `json:"text"`
+	Priority string `json:"priority,omitempty"`
+}
+
+type DecisionInput struct {
+	Session     string `json:"session,omitempty"`
+	Text        string `json:"text"`
+	Target      string `json:"target,omitempty"`
+	Conditions  string `json:"conditions,omitempty"`
+	NotApproved string `json:"not_approved,omitempty"`
+	MessageID   string `json:"message_id,omitempty"`
+	Replaces    int64  `json:"replaces,omitempty"`
+}
+
+// Ring says whether a tagged role got a message, and if not, why.
+type Ring struct {
+	Role      string `json:"role"`
+	Rang      bool   `json:"rang"`
+	To        string `json:"to,omitempty"`
+	MessageID string `json:"message_id,omitempty"`
+	Note      string `json:"note"`
+}
+
+type BoardResult struct {
+	Job      Job       `json:"job"`
+	Post     *Post     `json:"post,omitempty"`
+	Decision *Decision `json:"decision,omitempty"`
+	Rings    []Ring    `json:"rings,omitempty"`
+}
+
+type BoardFilter struct {
+	Repo, Issue, Owner, State string
+	// All also lists done and dropped jobs.
+	All bool
+}
+
+type BoardList struct {
+	Jobs []Job `json:"jobs"`
+	More int   `json:"more,omitempty"`
+}
+
+type JobCard struct {
+	Job       Job        `json:"job"`
+	Decisions []Decision `json:"decisions"`
+	Posts     []Post     `json:"posts"` // latest first
+	Older     int        `json:"older,omitempty"`
+}
+
+type BoardHit struct {
+	Where string `json:"where"`
+	Text  string `json:"text"`
+}
+
+type BoardMatch struct {
+	Job  Job        `json:"job"`
+	Hits []BoardHit `json:"hits"`
+	More int        `json:"more,omitempty"`
+}
+
+type BoardSearch struct {
+	Matches []BoardMatch `json:"matches"`
+	More    int          `json:"more,omitempty"`
+}
+
+// BoardStore keeps the board. Writes that belong together are one transaction.
+type BoardStore interface {
+	SetRole(ctx context.Context, r Role) error
+	DeleteRole(ctx context.Context, name string) error
+	Roles(ctx context.Context) ([]Role, error)
+
+	// CreateJob, UpdateJob, AddPost and AddDecision return what they stored
+	// with its number, and move the job's Updated.
+	CreateJob(ctx context.Context, j Job, p Post) (Job, Post, error)
+	UpdateJob(ctx context.Context, j Job, p Post) (Post, error)
+	AddPost(ctx context.Context, p Post) (Post, error)
+	AddDecision(ctx context.Context, d Decision) (Decision, error)
+	Job(ctx context.Context, number int64) (Job, error)
+	// Jobs lists every job, latest change first.
+	Jobs(ctx context.Context) ([]Job, error)
+	// Posts and Decisions list those of a job, or of every job for 0, oldest first.
+	Posts(ctx context.Context, job int64) ([]Post, error)
+	Decisions(ctx context.Context, job int64) ([]Decision, error)
+}
+
+var (
+	// A role name ends in a letter or digit, so "@name." at the end of a sentence still names it.
+	rolePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$`)
+	linkKind    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}$`)
+	tagPattern  = regexp.MustCompile(`@[\p{L}\p{N}._-]+`)
+	repoTarget  = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[#@,:\s]|$)`)
+	repoLink    = regexp.MustCompile(`^https://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[/?#]|$)`)
+	issueFilter = regexp.MustCompile(`^(?:(?:https://[^/\s]+/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/issues/|/pull/|#)|#)?([0-9]+)$`)
+)
+
+// boardAuthor checks that a may use the board and that the session it reports
+// is one of its own. Sessions of one agent share a token, so the session
+// catches mistakes, not attacks.
+func (b *Bus) boardAuthor(ctx context.Context, a Agent, session string) (Writer, error) {
+	if err := boardAccess(a); err != nil {
+		return Writer{}, err
+	}
+	if session != "" {
+		if _, err := b.store.GetSession(ctx, a.Name, session); errors.Is(err, ErrNotFound) {
+			return Writer{}, fmt.Errorf("%w: birdie doesn't know session %q of %s; birdie session list shows the ids", ErrInvalid, session, a.Name)
+		} else if err != nil {
+			return Writer{}, err
+		}
+	}
+	return Writer{Agent: a.Name, Session: session}, nil
+}
+
+// boardAccess keeps the board from agents that a remote service runs.
+func boardAccess(a Agent) error {
+	if a.Delivery == "webhook" {
+		return fmt.Errorf("%w: %s is run by a remote service (webhook), and those have no access to the board", ErrForbidden, a.Name)
+	}
+	return nil
+}
+
+// SetRole binds a role to the agent and the one session that address names
+// right now. Only the machine's own command calls it; no API route does.
+func (b *Bus) SetRole(ctx context.Context, name, address string) (Role, error) {
+	name = strings.TrimPrefix(name, "@")
+	if !rolePattern.MatchString(name) {
+		return Role{}, fmt.Errorf("%w: bad role name %q (lowercase letters, digits, . _ -, ending in a letter or digit)", ErrInvalid, name)
+	}
+	addr, err := ParseAddress(address)
+	if err != nil {
+		return Role{}, err
+	}
+	if addr.Node != "" {
+		return Role{}, fmt.Errorf("%w: a role can only be held on this machine", ErrInvalid)
+	}
+	a, err := b.store.GetAgent(ctx, addr.Agent)
+	if errors.Is(err, ErrNotFound) {
+		return Role{}, fmt.Errorf("%w: unknown agent %q", ErrNotFound, addr.Agent)
+	} else if err != nil {
+		return Role{}, err
+	}
+	if err := boardAccess(a); err != nil {
+		return Role{}, err
+	}
+	r := Role{Name: name, Agent: a.Name, SetAt: b.now().UTC()}
+	if a.Delivery == DeliveryPull {
+		if addr.Session == "" {
+			live, err := b.Sessions(ctx, a)
+			if err != nil {
+				return Role{}, err
+			}
+			return Role{}, &AddressError{Code: SessionRequired, Msg: "a role belongs to one session; give its address", Live: refs(a, live), kind: ErrInvalid}
+		}
+		s, others, err := b.findSession(ctx, a, addr)
+		if err != nil {
+			return Role{}, err
+		}
+		if len(others) > 0 {
+			return Role{}, &AddressError{Code: RecipientAmbiguous, Msg: fmt.Sprintf("several running sessions are named %s; give the whole address of one", addr.Session), Live: append(refs(a, []Session{s}), others...), kind: ErrInvalid}
+		}
+		r.Session = s.ID
+	} else if addr.Session != "" {
+		return Role{}, fmt.Errorf("%w: %s has no sessions; give its name alone", ErrInvalid, a.Name)
+	}
+	if err := b.store.SetRole(ctx, r); err != nil {
+		return Role{}, err
+	}
+	b.lookupHolder(ctx, &r)
+	return r, nil
+}
+
+func (b *Bus) RemoveRole(ctx context.Context, name string) error {
+	name = strings.TrimPrefix(name, "@")
+	err := b.store.DeleteRole(ctx, name)
+	if errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("%w: no role %q", ErrNotFound, name)
+	}
+	return err
+}
+
+// Roles lists who holds what, and whether each holder is there now.
+func (b *Bus) Roles(ctx context.Context, a Agent) ([]Role, error) {
+	if err := boardAccess(a); err != nil {
+		return nil, err
+	}
+	return b.roles(ctx)
+}
+
+func (b *Bus) roles(ctx context.Context) ([]Role, error) {
+	roles, err := b.store.Roles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range roles {
+		b.lookupHolder(ctx, &roles[i])
+	}
+	return roles, nil
+}
+
+func (b *Bus) lookupHolder(ctx context.Context, r *Role) {
+	if _, err := b.store.GetAgent(ctx, r.Agent); err != nil {
+		return
+	}
+	if r.Session == "" {
+		r.Here = true // birdie starts it for each message
+		return
+	}
+	s, err := b.store.GetSession(ctx, r.Agent, r.Session)
+	if err != nil {
+		return
+	}
+	r.SessionName, r.Here = s.Name, b.running(ctx, r.Agent, r.Session)
+}
+
+func holds(r Role, w Writer) bool {
+	return r.Agent == w.Agent && (r.Session == "" || r.Session == w.Session)
+}
+
+func findRole(roles []Role, name string) (Role, bool) {
+	i := slices.IndexFunc(roles, func(r Role) bool { return r.Name == name })
+	if i < 0 {
+		return Role{}, false
+	}
+	return roles[i], true
+}
+
+func unknownRole(name string, roles []Role) error {
+	if len(roles) == 0 {
+		return fmt.Errorf("%w: there is no role @%s; no roles are set yet (birdie role set NAME ADDRESS, on this machine)", ErrInvalid, name)
+	}
+	known := make([]string, len(roles))
+	for i, r := range roles {
+		known[i] = "@" + r.Name
+	}
+	return fmt.Errorf("%w: there is no role @%s; the roles are %s", ErrInvalid, name, strings.Join(known, ", "))
+}
+
+func tooLong(what string, limit int) error {
+	return fmt.Errorf("%w: %s is over %d characters; put the long version in an issue or file and link it", ErrInvalid, what, limit)
+}
+
+// limited trims s and refuses it when it is over limit.
+func limited(what, s string, limit int) (string, error) {
+	if s = strings.TrimSpace(s); utf8.RuneCountInString(s) > limit {
+		return "", tooLong(what, limit)
+	}
+	return s, nil
+}
+
+// line is limited for a field that is shown on one line.
+func line(what, s string, limit int) (string, error) {
+	return limited(what, strings.Join(strings.Fields(s), " "), limit)
+}
+
+// boardTags returns the roles that text tags, in order, each once. An @ inside
+// a word, URL or path is no tag.
+func boardTags(text string) []string {
+	var tags []string
+	for _, word := range strings.Fields(text) {
+		if strings.Contains(word, "://") {
+			continue
+		}
+		last := -1 // where the tag before ended, so @one/@two is two tags and not a path
+		for _, at := range tagPattern.FindAllStringIndex(word, -1) {
+			prefix := word[:at[0]]
+			before, _ := utf8.DecodeLastRuneInString(prefix)
+			after := word[at[1]:]
+			next, _ := utf8.DecodeRuneInString(strings.TrimPrefix(after, "/"))
+			name := strings.ToLower(strings.TrimRight(word[at[0]+1:at[1]], "._-"))
+			inWord := (strings.ContainsFunc(prefix, wordRune) && (wordRune(before) || strings.ContainsRune(".-+@~\\", before))) ||
+				(before == '/' && last != at[0]-1)
+			inPath := strings.HasPrefix(after, "@") || (strings.HasPrefix(after, "/") && (wordRune(next) || next == '.'))
+			if inWord || inPath || name == "" {
+				continue
+			}
+			last = at[1]
+			if !slices.Contains(tags, name) {
+				tags = append(tags, name)
+			}
+		}
+	}
+	return tags
+}
+
+func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
+
+func checkLink(l JobLink) (JobLink, error) {
+	l.Kind, l.Address = strings.ToLower(strings.TrimSpace(l.Kind)), strings.TrimSpace(l.Address)
+	if !linkKind.MatchString(l.Kind) {
+		return l, fmt.Errorf("%w: bad link kind %q (a short word, such as result, pr, issue or file)", ErrInvalid, l.Kind)
+	}
+	if l.Address == "" {
+		return l, nil
+	}
+	if utf8.RuneCountInString(l.Address) > maxLinkText {
+		return l, tooLong("a link", maxLinkText)
+	}
+	ok := strings.HasPrefix(l.Address, "/") && !strings.ContainsFunc(l.Address, unicode.IsControl)
+	if u, err := url.Parse(l.Address); err == nil && u.Scheme == "https" && u.Host != "" {
+		ok = !strings.ContainsFunc(l.Address, unicode.IsSpace)
+	}
+	if !ok {
+		return l, fmt.Errorf("%w: link %q must be an https:// URL or an absolute path", ErrInvalid, l.Address)
+	}
+	return l, nil
+}
+
+func jobRepo(j Job) string {
+	for _, address := range append([]string{j.Target}, linkAddresses(j)...) {
+		for _, p := range []*regexp.Regexp{repoTarget, repoLink} {
+			if m := p.FindStringSubmatch(address); m != nil {
+				return strings.TrimSuffix(m[1], ".git")
+			}
+		}
+	}
+	return ""
+}
+
+func linkAddresses(j Job) []string {
+	out := make([]string, len(j.Links))
+	for i, l := range j.Links {
+		out[i] = l.Address
+	}
+	return out
+}
+
+// applyCard returns j with in applied, and what changed in words.
+func applyCard(j Job, in CardInput, w Writer, now time.Time, roles []Role) (Job, []string, error) {
+	var changes []string
+	change := func(what, from, to string) {
+		switch {
+		case from == to:
+		case to == "":
+			changes = append(changes, what+" cleared")
+		case from == "" || what == "stands" || what == "next":
+			changes = append(changes, what+": "+to)
+		default:
+			changes = append(changes, what+" "+from+" -> "+to)
+		}
+	}
+	if in.State != nil {
+		state := strings.ToLower(strings.TrimSpace(*in.State))
+		if !slices.Contains(jobStates, state) {
+			return j, nil, fmt.Errorf("%w: state must be one of %s", ErrInvalid, strings.Join(jobStates, ", "))
+		}
+		change("state", j.State, state)
+		j.State = state
+	}
+	if in.Owner != nil {
+		owner := strings.TrimPrefix(strings.TrimSpace(*in.Owner), "@")
+		if _, ok := findRole(roles, owner); !ok {
+			return j, nil, unknownRole(owner, roles)
+		}
+		if owner != j.Owner {
+			from := ""
+			if j.Owner != "" {
+				from = "@" + j.Owner
+			}
+			change("owner", from, "@"+owner)
+		}
+		j.Owner = owner
+	}
+	for _, f := range []struct {
+		what  string
+		in    *string
+		field *string
+		limit int
+	}{
+		{"title", in.Title, &j.Title, maxTitle},
+		{"done when", in.DoneWhen, &j.DoneWhen, maxDoneWhen},
+		{"next", in.Next, &j.Next, maxNext},
+		{"target", in.Target, &j.Target, maxTarget},
+	} {
+		if f.in == nil {
+			continue
+		}
+		value, err := line(f.what, *f.in, f.limit)
+		if err != nil {
+			return j, nil, err
+		}
+		change(f.what, *f.field, value)
+		*f.field = value
+	}
+	if in.Stands != nil {
+		stands, err := limited("stands", *in.Stands, maxStands)
+		if err != nil {
+			return j, nil, err
+		}
+		change("stands", j.Stands, stands)
+		// Saying again that it still stands so is news too.
+		if stands != "" && stands == j.Stands {
+			changes = append(changes, "stands confirmed")
+		}
+		j.Stands, j.StandsAt, j.StandsBy = stands, now, w
+	}
+	if in.WaitsFor != nil {
+		var waits []string
+		for _, entry := range *in.WaitsFor {
+			entry, err := line("an entry of waits for", entry, maxWaitsFor)
+			if err != nil {
+				return j, nil, err
+			}
+			if entry != "" {
+				waits = append(waits, entry)
+			}
+		}
+		if len(waits) > maxWaits {
+			return j, nil, fmt.Errorf("%w: waits for holds at most %d entries; put the long version in an issue or file and link it", ErrInvalid, maxWaits)
+		}
+		change("waits for", strings.Join(j.WaitsFor, "; "), strings.Join(waits, "; "))
+		j.WaitsFor = waits
+	}
+	links := slices.Clone(j.Links)
+	for _, l := range in.Links {
+		l, err := checkLink(l)
+		if err != nil {
+			return j, nil, err
+		}
+		if l.Address == "" {
+			links = slices.DeleteFunc(links, func(old JobLink) bool { return old.Kind == l.Kind })
+		} else if !slices.Contains(links, l) {
+			links = append(links, l)
+		}
+	}
+	if len(links) > maxLinks {
+		return j, nil, fmt.Errorf("%w: a job holds at most %d links; put the rest in an issue or file and link it", ErrInvalid, maxLinks)
+	}
+	for _, l := range links {
+		if !slices.Contains(j.Links, l) {
+			changes = append(changes, "link "+l.Kind+": "+l.Address)
+		}
+	}
+	for _, l := range j.Links {
+		if !slices.Contains(links, l) {
+			changes = append(changes, "link "+l.Kind+" removed: "+l.Address)
+		}
+	}
+	j.Links = links
+
+	if j.Title == "" || j.DoneWhen == "" || j.Owner == "" {
+		return j, nil, fmt.Errorf("%w: a job needs a title, a done-when and an owner role", ErrInvalid)
+	}
+	if j.State == JobDone && !slices.ContainsFunc(j.Links, func(l JobLink) bool { return l.Kind == LinkResult }) {
+		return j, nil, fmt.Errorf("%w: a done job needs a link of kind %s, so others can see what came out of it", ErrInvalid, LinkResult)
+	}
+	j.Repo = jobRepo(j)
+	return j, changes, nil
+}
+
+// OpenJob puts a new job on the board and rings its owner.
+func (b *Bus) OpenJob(ctx context.Context, a Agent, in CardInput) (BoardResult, error) {
+	w, err := b.boardAuthor(ctx, a, in.Session)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	roles, err := b.roles(ctx)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	now := b.now().UTC()
+	if in.State == nil {
+		state := JobReady
+		in.State = &state
+	}
+	j, _, err := applyCard(Job{Created: now, OpenedBy: w}, in, w, now, roles)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	j.Updated, j.UpdatedBy = now, w
+	j, p, err := b.store.CreateJob(ctx, j, Post{By: w, At: now, Text: fmt.Sprintf("opened, state %s, owner @%s", j.State, j.Owner)})
+	if err != nil {
+		return BoardResult{}, err
+	}
+	rings := b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
+	setHolder(&j, roles)
+	return BoardResult{Job: j, Post: &p, Rings: rings}, nil
+}
+
+// SetJob changes a card. Who may: the holder of the owner role, whoever opened
+// the job, and the configured owners.
+func (b *Bus) SetJob(ctx context.Context, a Agent, number int64, in CardInput) (BoardResult, error) {
+	w, err := b.boardAuthor(ctx, a, in.Session)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	// One change at a time, so none is made on a card that another just replaced.
+	b.boardMu.Lock()
+	defer b.boardMu.Unlock()
+	old, err := b.job(ctx, number)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	roles, err := b.roles(ctx)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	if !b.mayChange(ctx, old, w, roles) {
+		return BoardResult{}, fmt.Errorf("%w: only the holder of @%s, the session that opened job %d or a configured owner can change its card; you are %s. Post on the job instead, and tag @%s", ErrForbidden, old.Owner, number, w, old.Owner)
+	}
+	now := b.now().UTC()
+	j, changes, err := applyCard(old, in, w, now, roles)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	if len(changes) == 0 {
+		return BoardResult{}, fmt.Errorf("%w: nothing to change on job %d", ErrInvalid, number)
+	}
+	j.Updated, j.UpdatedBy = now, w
+	p, err := b.store.UpdateJob(ctx, j, Post{Job: number, By: w, At: now, Text: strings.Join(changes, "\n")})
+	if err != nil {
+		return BoardResult{}, err
+	}
+	var rings []Ring
+	if j.Owner != old.Owner {
+		rings = b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
+	}
+	setHolder(&j, roles)
+	return BoardResult{Job: j, Post: &p, Rings: rings}, nil
+}
+
+func (b *Bus) mayChange(ctx context.Context, j Job, w Writer, roles []Role) bool {
+	if r, ok := findRole(roles, j.Owner); ok && holds(r, w) {
+		return true
+	}
+	if j.OpenedBy == w {
+		return true
+	}
+	raw, err := b.store.GetState(ctx, DecisionFormKey)
+	return slices.Contains(ReadDecisionFormConfig(raw, err, b.log).Owners, w.Agent)
+}
+
+// PostToJob adds a post, then rings the roles it tags. A ring that is refused
+// leaves the post standing.
+func (b *Bus) PostToJob(ctx context.Context, a Agent, number int64, in PostInput) (BoardResult, error) {
+	w, err := b.boardAuthor(ctx, a, in.Session)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	switch in.Priority {
+	case "":
+		in.Priority = "p3"
+	case "p1", "p3":
+	default:
+		return BoardResult{}, fmt.Errorf("%w: a post rings at p3 or p1; send a stop sign (p0) as a direct message", ErrInvalid)
+	}
+	text, err := limited("a post", in.Text, maxPost)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	if text == "" {
+		return BoardResult{}, fmt.Errorf("%w: a post needs text", ErrInvalid)
+	}
+	j, err := b.job(ctx, number)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	roles, err := b.roles(ctx)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	tags := boardTags(text)
+	for _, tag := range tags {
+		if _, ok := findRole(roles, tag); !ok {
+			return BoardResult{}, unknownRole(tag, roles)
+		}
+	}
+	if len(tags) > maxTags {
+		return BoardResult{}, fmt.Errorf("%w: a post can tag at most %d roles", ErrInvalid, maxTags)
+	}
+	p, err := b.store.AddPost(ctx, Post{Job: number, By: w, Text: text, At: b.now().UTC()})
+	if err != nil {
+		return BoardResult{}, err
+	}
+	rings := b.ring(ctx, w, j, p, tags, in.Priority, roles, "A post tags you as @%s.")
+	setHolder(&j, roles)
+	return BoardResult{Job: j, Post: &p, Rings: rings}, nil
+}
+
+// ring sends one ordinary message to each tagged role's holder, from the
+// author. It never picks another session: the one the role names gets it, or
+// nobody does.
+func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, priority string, roles []Role, why string) []Ring {
+	// The post is stored, so a caller that hangs up must not cost a ring.
+	ctx = context.WithoutCancel(ctx)
+	var rings []Ring
+	sent := map[Writer]Ring{}
+	for _, tag := range tags {
+		r, _ := findRole(roles, tag)
+		holder := Writer{Agent: r.Agent, Session: r.Session}
+		out := Ring{Role: tag, To: holder.String()}
+		if earlier, ok := sent[holder]; ok {
+			earlier.Role = tag
+			rings = append(rings, earlier)
+			continue
+		}
+		if m, err := b.ringHolder(ctx, w, r, priority, ringText(w, j, p, fmt.Sprintf(why, tag), roles)); err != nil {
+			out.Note = err.Error()
+		} else {
+			out.Rang, out.MessageID, out.Note = true, m.ID, m.Note
+		}
+		sent[holder] = out
+		rings = append(rings, out)
+	}
+	return rings
+}
+
+func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, priority, text string) (Message, error) {
+	if holds(r, w) {
+		return Message{}, errors.New("you hold this role")
+	}
+	to, err := b.store.GetAgent(ctx, r.Agent)
+	if errors.Is(err, ErrNotFound) {
+		return Message{}, fmt.Errorf("nobody holds it: the agent %s is gone; birdie role set %s ADDRESS gives it to another", r.Agent, r.Name)
+	} else if err != nil {
+		return Message{}, err
+	}
+	if err := boardAccess(to); err != nil {
+		return Message{}, err
+	}
+	if r.Session != "" {
+		// Bus.Send takes an id that it has forgotten for a name, which could be another session's.
+		if _, err := b.store.GetSession(ctx, r.Agent, r.Session); errors.Is(err, ErrNotFound) {
+			return Message{}, fmt.Errorf("nobody holds it: its session %s is gone; birdie role set %s ADDRESS gives it to another", r.Session, r.Name)
+		} else if err != nil {
+			return Message{}, err
+		}
+	}
+	return b.Send(ctx, w.Agent, SendInput{
+		To: Address{Agent: r.Agent, Session: r.Session}.String(), FromSession: w.Session,
+		Priority: priority, Kind: "fyi", Content: text,
+	})
+}
+
+func ringText(w Writer, j Job, p Post, why string, roles []Role) string {
+	text := fmt.Sprintf("Board job %d: %s\n%s\n\n%s\n\nAnswer on the board: birdie board post %d \"TEXT\". The card: birdie board show %d.",
+		j.Number, j.Title, why, p.Text, j.Number, j.Number)
+	for _, own := range roles {
+		if own.Agent == w.Agent && own.Session == w.Session {
+			return text + fmt.Sprintf(" To ring the author, tag @%s in it.", own.Name)
+		}
+	}
+	return text
+}
+
+// Decide records a decision about a job.
+func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInput) (BoardResult, error) {
+	w, err := b.boardAuthor(ctx, a, in.Session)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	d := Decision{Job: number, Who: w, RecordedBy: w, MessageID: strings.TrimSpace(in.MessageID), Replaces: in.Replaces, At: b.now().UTC()}
+	for _, f := range []struct {
+		what  string
+		in    string
+		field *string
+		limit int
+	}{
+		{"a decision", in.Text, &d.Text, maxPost},
+		{"target", in.Target, &d.Target, maxTarget},
+		{"conditions", in.Conditions, &d.Conditions, maxPost},
+		{"not approved", in.NotApproved, &d.NotApproved, maxPost},
+	} {
+		if *f.field, err = limited(f.what, f.in, f.limit); err != nil {
+			return BoardResult{}, err
+		}
+	}
+	if d.Text == "" {
+		return BoardResult{}, fmt.Errorf("%w: a decision needs text", ErrInvalid)
+	}
+	j, err := b.job(ctx, number)
+	if err != nil {
+		return BoardResult{}, err
+	}
+	if d.MessageID != "" {
+		m, err := b.store.GetMessage(ctx, d.MessageID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return BoardResult{}, err
+		}
+		// One answer for both, so it doesn't tell whether somebody else's message exists.
+		if err != nil || (m.From != w.Agent && m.To != w.Agent) {
+			return BoardResult{}, fmt.Errorf("%w: you neither sent nor received a message %q", ErrForbidden, d.MessageID)
+		}
+		if IsSystemSender(m.From) {
+			return BoardResult{}, fmt.Errorf("%w: %q is a notice from birdie, which decides nothing", ErrInvalid, d.MessageID)
+		}
+		d.Who = Writer{Agent: m.From, Session: m.FromSession}
+	}
+	b.boardMu.Lock()
+	defer b.boardMu.Unlock()
+	if d.Replaces != 0 {
+		decisions, err := b.decisions(ctx, number)
+		if err != nil {
+			return BoardResult{}, err
+		}
+		i := slices.IndexFunc(decisions, func(old Decision) bool { return old.Number == d.Replaces })
+		if i < 0 {
+			return BoardResult{}, fmt.Errorf("%w: job %d has no decision D%d to replace", ErrInvalid, number, d.Replaces)
+		}
+		if by := decisions[i].ReplacedBy; by != 0 {
+			return BoardResult{}, fmt.Errorf("%w: D%d was already replaced by D%d; replace that one", ErrInvalid, d.Replaces, by)
+		}
+	}
+	if d, err = b.store.AddDecision(ctx, d); err != nil {
+		return BoardResult{}, err
+	}
+	return BoardResult{Job: j, Decision: &d}, nil
+}
+
+func (b *Bus) job(ctx context.Context, number int64) (Job, error) {
+	j, err := b.store.Job(ctx, number)
+	if errors.Is(err, ErrNotFound) {
+		return j, fmt.Errorf("%w: the board has no job %d", ErrNotFound, number)
+	}
+	return j, err
+}
+
+// decisions lists a job's decisions (all jobs' for 0), oldest first, each with the one that replaced it.
+func (b *Bus) decisions(ctx context.Context, number int64) ([]Decision, error) {
+	list, err := b.store.Decisions(ctx, number)
+	if err != nil {
+		return nil, err
+	}
+	at := map[int64]int{}
+	for i, d := range list {
+		at[d.Number] = i
+	}
+	for _, d := range list {
+		if i, ok := at[d.Replaces]; ok {
+			list[i].ReplacedBy = d.Number
+		}
+	}
+	return list, nil
+}
+
+func setHolder(j *Job, roles []Role) {
+	if r, ok := findRole(roles, j.Owner); ok {
+		j.Holder = &r
+	}
+}
+
+// Board lists jobs, latest change first.
+func (b *Bus) Board(ctx context.Context, a Agent, f BoardFilter) (BoardList, error) {
+	if err := boardAccess(a); err != nil {
+		return BoardList{}, err
+	}
+	if f.State != "" && !slices.Contains(jobStates, f.State) {
+		return BoardList{}, fmt.Errorf("%w: state must be one of %s", ErrInvalid, strings.Join(jobStates, ", "))
+	}
+	var issue *regexp.Regexp
+	if f.Issue != "" {
+		m := issueFilter.FindStringSubmatch(strings.TrimSpace(f.Issue))
+		if m == nil {
+			return BoardList{}, fmt.Errorf("%w: issue must be a number, owner/name#number or a link to it", ErrInvalid)
+		}
+		repo := `` // any repository
+		if m[1] != "" {
+			repo = `(?:^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(m[1])
+		}
+		issue = regexp.MustCompile(`(?i)` + repo + `(?:#|/issues/|/pull/)` + m[2] + `(?:[^0-9]|$)`)
+	}
+	jobs, err := b.store.Jobs(ctx)
+	if err != nil {
+		return BoardList{}, err
+	}
+	roles, err := b.roles(ctx)
+	if err != nil {
+		return BoardList{}, err
+	}
+	owner := strings.TrimPrefix(f.Owner, "@")
+	out := BoardList{Jobs: []Job{}}
+	for _, j := range jobs {
+		closed := j.State == JobDone || j.State == JobDropped
+		if (f.State != "" && j.State != f.State) || (f.State == "" && closed && !f.All) ||
+			(owner != "" && j.Owner != owner) || (f.Repo != "" && !strings.EqualFold(j.Repo, f.Repo)) ||
+			(issue != nil && !slices.ContainsFunc(append(linkAddresses(j), j.Target), issue.MatchString)) {
+			continue
+		}
+		if len(out.Jobs) == boardLines {
+			out.More++
+			continue
+		}
+		setHolder(&j, roles)
+		out.Jobs = append(out.Jobs, j)
+	}
+	return out, nil
+}
+
+// Card returns a job with its decisions and its latest posts.
+func (b *Bus) Card(ctx context.Context, a Agent, number int64, all bool) (JobCard, error) {
+	if err := boardAccess(a); err != nil {
+		return JobCard{}, err
+	}
+	j, err := b.job(ctx, number)
+	if err != nil {
+		return JobCard{}, err
+	}
+	roles, err := b.roles(ctx)
+	if err != nil {
+		return JobCard{}, err
+	}
+	setHolder(&j, roles)
+	decisions, err := b.decisions(ctx, number)
+	if err != nil {
+		return JobCard{}, err
+	}
+	posts, err := b.store.Posts(ctx, number)
+	if err != nil {
+		return JobCard{}, err
+	}
+	slices.Reverse(posts)
+	card := JobCard{Job: j, Decisions: decisions, Posts: posts}
+	if !all && len(posts) > latestPosts {
+		card.Posts, card.Older = posts[:latestPosts], len(posts)-latestPosts
+	}
+	return card, nil
+}
+
+// SearchBoard finds the cards, posts and decisions that hold every word of
+// query. The board is small, so it reads all of it.
+func (b *Bus) SearchBoard(ctx context.Context, a Agent, query string) (BoardSearch, error) {
+	if err := boardAccess(a); err != nil {
+		return BoardSearch{}, err
+	}
+	words := strings.Fields(strings.ToLower(query))
+	if len(words) == 0 {
+		return BoardSearch{}, fmt.Errorf("%w: give the words to search for", ErrInvalid)
+	}
+	jobs, err := b.store.Jobs(ctx)
+	if err != nil {
+		return BoardSearch{}, err
+	}
+	posts, err := b.store.Posts(ctx, 0)
+	if err != nil {
+		return BoardSearch{}, err
+	}
+	decisions, err := b.decisions(ctx, 0)
+	if err != nil {
+		return BoardSearch{}, err
+	}
+	roles, err := b.roles(ctx)
+	if err != nil {
+		return BoardSearch{}, err
+	}
+	found := map[int64]*BoardMatch{}
+	look := func(job int64, where string, parts ...string) {
+		text := strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
+		lower := strings.ToLower(text)
+		for _, word := range words {
+			if !strings.Contains(lower, word) {
+				return
+			}
+		}
+		m := found[job]
+		if m == nil {
+			m = &BoardMatch{}
+			found[job] = m
+		}
+		if len(m.Hits) == searchHits {
+			m.More++
+			return
+		}
+		m.Hits = append(m.Hits, BoardHit{Where: where, Text: text})
+	}
+	for _, j := range jobs {
+		look(j.Number, "card", append([]string{j.Title, j.DoneWhen, j.Stands, j.Next, strings.Join(j.WaitsFor, "; "), j.Target}, linkAddresses(j)...)...)
+	}
+	for _, d := range slices.Backward(decisions) {
+		where := "D" + strconv.FormatInt(d.Number, 10)
+		if d.ReplacedBy != 0 {
+			where += fmt.Sprintf(" (replaced by D%d)", d.ReplacedBy)
+		}
+		look(d.Job, where, d.Text, d.Target, d.Conditions, d.NotApproved)
+	}
+	for _, p := range slices.Backward(posts) {
+		look(p.Job, "post", p.Text)
+	}
+	out := BoardSearch{Matches: []BoardMatch{}}
+	for _, j := range jobs {
+		m := found[j.Number]
+		if m == nil {
+			continue
+		}
+		if len(out.Matches) == boardLines {
+			out.More++
+			continue
+		}
+		setHolder(&j, roles)
+		m.Job = j
+		out.Matches = append(out.Matches, *m)
+	}
+	return out, nil
+}

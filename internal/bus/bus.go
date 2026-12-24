@@ -104,6 +104,7 @@ type Bus struct {
 	lastExpire    time.Time
 
 	replyMu      sync.Mutex
+	boardMu      sync.Mutex
 	mu           sync.Mutex
 	positions    map[[2]string]claimPosition
 	waiters      map[string]map[chan struct{}]struct{}
