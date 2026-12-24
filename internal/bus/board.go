@@ -192,8 +192,10 @@ func newRing(role string, to Writer, m Message, err error) Ring {
 // OpenQuestion is a ring that asked the writer of a post something, and that
 // has no answer yet.
 type OpenQuestion struct {
-	From      string `json:"from"`
-	MessageID string `json:"message_id"`
+	From string `json:"from"`
+	// MessageID is empty until the question is delivered, so nobody answers
+	// one they haven't read.
+	MessageID string `json:"message_id,omitempty"`
 }
 
 type BoardResult struct {
@@ -786,6 +788,9 @@ func (b *Bus) PostToJob(ctx context.Context, a Agent, number int64, in PostInput
 	}
 	var asked Message
 	if in.Answers = strings.TrimSpace(in.Answers); in.Answers != "" {
+		if a.Delivery == "acp" {
+			return BoardResult{}, fmt.Errorf("%w: your final text goes to the asker as the answer; leave out answers", ErrInvalid)
+		}
 		if asked, err = b.askedOf(ctx, w, number, in.Answers); err != nil {
 			return BoardResult{}, err
 		}
@@ -822,7 +827,11 @@ func (b *Bus) PostToJob(ctx context.Context, a Agent, number int64, in PostInput
 			res.Note = "couldn't look for open questions to you: " + err.Error()
 		}
 		for _, m := range open {
-			res.Open = append(res.Open, OpenQuestion{From: Writer{Agent: m.From, Session: m.FromSession}.String(), MessageID: m.ID})
+			q := OpenQuestion{From: Writer{Agent: m.From, Session: m.FromSession}.String()}
+			if m.Status != StatusQueued && m.Status != StatusClaimed {
+				q.MessageID = m.ID
+			}
+			res.Open = append(res.Open, q)
 		}
 	}
 	return res, nil
@@ -840,12 +849,25 @@ func (b *Bus) askedOf(ctx context.Context, w Writer, job int64, id string) (Mess
 	}
 	switch about := m.Meta[BoardRingKey]; about {
 	case strconv.FormatInt(job, 10):
-		return m, nil
 	case "":
 		return Message{}, fmt.Errorf("%w: message %s isn't from the board; reply to it directly", ErrInvalid, id)
 	default:
 		return Message{}, fmt.Errorf("%w: message %s is about job %s, not job %d", ErrInvalid, id, about, job)
 	}
+	thread, err := b.store.Thread(ctx, m.ThreadID, w.Agent) // with traces
+	if err != nil {
+		return Message{}, err
+	}
+	for _, t := range thread {
+		if t.ID != id {
+			continue
+		}
+		switch t.state(b.now()) {
+		case StatusDelivered, StatusReplied, StatusClaimed: // Hermes holds what its turn has shown as claimed
+			return m, nil
+		}
+	}
+	return Message{}, fmt.Errorf("%w: message %s hasn't reached you yet; read it on the card (job %d)", ErrForbidden, id, job)
 }
 
 // ring sends one ordinary message to each tagged role's holder, from the

@@ -587,8 +587,9 @@ birdie board show 1                               # the card, decisions, latest 
   words, clearing a field and the list of roles need the command.
 - **An answer names its question.** With `answers: MESSAGE_ID` (`--answers
   MSG_ID`) a post also goes to whoever sent you that message from the board, as
-  the reply to it. A direct reply does as well. A post without it answers
-  nothing; the result names the questions to you on that job that are still open.
+  the reply to it. A direct reply does as well. A question that hasn't reached you
+  yet can't be answered. A post without `answers` answers nothing; the result
+  names the questions to you on that job that are still open or on their way.
   An agent that birdie starts over ACP just answers: its final text is the reply.
 - Inside a Claude Code or Codex shell, birdie takes the agent and session from
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a

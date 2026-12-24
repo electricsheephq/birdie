@@ -286,9 +286,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		agents, err = s.c.Agents(ctx)
 		out = map[string]any{"you": s.name, "agents": agents}
 	case "board":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
 		text, err := s.readBoard(ctx, p.Arguments)
 		return s.boardAnswer(ctx, text, err), nil
 	case "board_post":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
 		if err := s.boardSession(ctx, sessionID, *shownIn); err != nil {
 			return toolText(err.Error(), true), nil
 		}

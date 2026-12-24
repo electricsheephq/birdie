@@ -92,6 +92,73 @@ func TestAPostWithoutAnAnswerFromBirdieMayHaveBeenMade(t *testing.T) {
 	}
 }
 
+func TestALostAnswerToOpeningAJobSaysToListTheBoard(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/board" {
+			panic(http.ErrAbortHandler)
+		}
+		io.WriteString(w, "{}")
+	}))
+	defer api.Close()
+	srv := New(client.New(api.URL, "tok"), "alice", "test", false, log.New(io.Discard, "", 0))
+	srv.host = &codexHost{noPush: true, fallback: procSession()}
+	text, refused := srv.boardPost(t, `{"title":"Guide","done_when":"published","owner":"lead"}`)
+	if !refused || !strings.HasPrefix(text, "The job may have been opened") || !strings.HasSuffix(text, "List the jobs with the board tool before you try again.") {
+		t.Errorf("%q", text)
+	}
+}
+
+// One limit holds for all of a call: its write is reported though a read after
+// it stalls, and a step that no time is left for wasn't done.
+func TestTheTimeLimitCoversTheWholeCall(t *testing.T) {
+	defer func(was time.Duration) { boardTimeout = was }(boardTimeout)
+	boardTimeout = 300 * time.Millisecond
+	stall := func(r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}
+	const card, posted = `{"job":{"number":1},"post":{"text":"next: x"}}`, `{"job":{"number":1},"post":{"id":1}}`
+	for _, c := range []struct {
+		name, stalls, args, want string
+		refused                  bool
+	}{
+		{"the unread count", "/v1/unread", `{"job":1,"text":"hello"}`, "\nposted on job 1;", false},
+		{"the names for a decision", "/v1/agents", `{"job":1,"message_id":"msg_1"}`, "\nrecorded D1 on job 1;", false},
+		{"the post after a card change", "/v1/board/1/posts", `{"job":1,"next":"x","text":"hello","message_id":"msg_1"}`, "\nchanged job 1: next: x\nThe post may have been made", true},
+		{"the session report", "/v1/sessions/t1", `{"job":1,"text":"hello"}`, "no time was left for it", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case c.stalls:
+					stall(r)
+				case "/v1/board/1":
+					io.WriteString(w, card)
+				case "/v1/board/1/posts":
+					io.WriteString(w, posted)
+				case "/v1/board/1/decisions":
+					io.WriteString(w, `{"job":{"number":1},"decision":{"number":1}}`)
+				default:
+					io.WriteString(w, "{}")
+				}
+			}))
+			defer api.Close()
+			srv := New(client.New(api.URL, "tok"), "alice", "test", false, log.New(io.Discard, "", 0))
+			srv.host = &codexHost{noPush: true, fallback: procSession()}
+			srv.host.Observe(json.RawMessage(`{"threadId":"t1"}`))
+			srv.c.SetSession("t1") // so the report is the board's own
+			began := time.Now()
+			text, refused := srv.boardPost(t, c.args)
+			if refused != c.refused || !strings.Contains("\n"+text, c.want) {
+				t.Errorf("refused = %v: %q", refused, text)
+			}
+			if took := time.Since(began); took > 3*boardTimeout {
+				t.Errorf("it took %v", took)
+			}
+		})
+	}
+}
+
 // A daemon from before questions stores the post and ignores both arguments.
 func TestAnOlderDaemonThatIgnoresAskAndAnswersIsNamed(t *testing.T) {
 	srv := boardServer(t, func(w http.ResponseWriter, r *http.Request) {

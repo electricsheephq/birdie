@@ -47,11 +47,11 @@ func (b Board) words(command, tools string) string {
 // note says what is missing when birdie doesn't know the session that wrote.
 
 func (b Board) Opened(w io.Writer, res bus.BoardResult, note string) {
-	result(w, fmt.Sprintf("opened job %d", res.Job.Number), res, note)
+	b.result(w, fmt.Sprintf("opened job %d", res.Job.Number), res, note)
 }
 
 func (b Board) Changed(w io.Writer, res bus.BoardResult, note string) {
-	result(w, fmt.Sprintf("changed job %d: %s", res.Job.Number, boardLine(res.Post.Text)), res, note)
+	b.result(w, fmt.Sprintf("changed job %d: %s", res.Job.Number, boardLine(res.Post.Text)), res, note)
 }
 
 func (b Board) Posted(w io.Writer, in bus.PostInput, res bus.BoardResult, note string) {
@@ -59,8 +59,12 @@ func (b Board) Posted(w io.Writer, in bus.PostInput, res bus.BoardResult, note s
 	if len(res.Rings) == 0 && res.Answer == nil {
 		done += "; no role tagged, so nobody was rung"
 	}
-	result(w, done, res, note)
+	b.result(w, done, res, note)
 	for _, q := range res.Open {
+		if q.MessageID == "" {
+			fmt.Fprintf(w, "a question to you from %s is on its way; read the card before you post on it\n", q.From)
+			continue
+		}
 		fmt.Fprintf(w, "still open: a question to you from %s; to answer it, post with %s %s\n", q.From, b.words("--answers", "answers:"), q.MessageID)
 	}
 	// A daemon from before asking and answering stores the post and says nothing.
@@ -73,11 +77,11 @@ func (b Board) Posted(w io.Writer, in bus.PostInput, res bus.BoardResult, note s
 }
 
 func (b Board) Decided(w io.Writer, res bus.BoardResult, note string) {
-	result(w, fmt.Sprintf("recorded D%d on job %d; nobody was rung", res.Decision.Number, res.Job.Number), res, note)
+	b.result(w, fmt.Sprintf("recorded D%d on job %d; nobody was rung", res.Decision.Number, res.Job.Number), res, note)
 	b.decision(w, "", *res.Decision)
 }
 
-func result(w io.Writer, done string, res bus.BoardResult, note string) {
+func (b Board) result(w io.Writer, done string, res bus.BoardResult, note string) {
 	fmt.Fprintln(w, done)
 	rang := false
 	if r := res.Answer; r != nil && r.Rang {
@@ -94,7 +98,8 @@ func result(w io.Writer, done string, res bus.BoardResult, note string) {
 		}
 	}
 	if res.Note != "" {
-		fmt.Fprintln(w, res.Note)
+		const command = "use birdie board post"
+		fmt.Fprintln(w, strings.ReplaceAll(res.Note, command, b.words(command, "tag the role in text")))
 	}
 	if note != "" {
 		if rang {

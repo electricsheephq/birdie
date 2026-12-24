@@ -61,7 +61,7 @@ func (s *Server) readBoard(ctx context.Context, raw json.RawMessage) (string, er
 		Search, Owner, Repo, Issue, State string
 		All                               bool
 	}
-	if err := boardArguments(raw, &a); err != nil {
+	if _, err := boardArguments(raw, &a); err != nil {
 		return "", err
 	}
 	var out strings.Builder
@@ -89,13 +89,13 @@ func (s *Server) readBoard(ctx context.Context, raw json.RawMessage) (string, er
 	return strings.TrimSpace(out.String()), nil
 }
 
-// boardTimeout bounds each write, so a stalled daemon gets an answer that says
-// what to check before the client gives up on the call.
+// boardTimeout bounds a call with all its reads and writes, so with a stalled
+// daemon it still says what to check before the client gives up on it.
 var boardTimeout = 10 * time.Second
 
 // postToBoard writes on the board for conversation session. What needs several
 // calls is done in order, the card first, and stops at the first failure.
-func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session string) (string, error) {
+func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session string) (text string, err error) {
 	var a struct {
 		Job *int64
 		bus.CardInput
@@ -104,8 +104,19 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 		MessageID               string `json:"message_id"`
 		Replaces                int64
 	}
-	if err := boardArguments(raw, &a); err != nil {
+	blanks, err := boardArguments(raw, &a)
+	if err != nil {
 		return "", err
+	}
+	if len(blanks) > 0 {
+		defer func() {
+			left := "\n" + strings.Join(blanks, ", ") + ": blank, left as it is"
+			if err != nil {
+				err = fmt.Errorf("%w%s", err, left)
+			} else {
+				text += left
+			}
+		}()
 	}
 	switch {
 	case a.Replaces != 0 && a.MessageID == "":
@@ -121,7 +132,7 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 	changes := card.Title != nil || card.DoneWhen != nil || card.Owner != nil || card.State != nil || card.Stands != nil ||
 		card.Next != nil || card.WaitsFor != nil || card.Target != nil || len(card.Links) > 0
 	var out strings.Builder
-	board := s.showBoard(ctx)
+	board := show.Board{Tools: true}
 	steps := []struct {
 		what, done string
 		wanted     bool
@@ -157,7 +168,7 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 			}
 			res, err := s.c.Decide(ctx, job, in)
 			if err == nil {
-				board.Decided(&out, res, "")
+				s.showBoard(ctx).Decided(&out, res, "")
 			}
 			return err
 		}},
@@ -168,14 +179,20 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 			continue
 		}
 		wanted = true
-		stepCtx, cancel := context.WithTimeout(ctx, boardTimeout)
-		err := step.do(stepCtx)
-		cancel()
+		late := ctx.Err() != nil
+		err := errors.New("no time was left for it, birdie is slow to answer")
+		if !late {
+			err = step.do(ctx)
+		}
 		if err == nil {
 			continue
 		}
-		if maybeDone(err) {
-			err = fmt.Errorf("%s may have been %s, but birdie's answer didn't come: %w\nRead the card with the board tool before you try again.", step.what, step.done, err)
+		if !late && maybeDone(err) {
+			look := "Read the card"
+			if job == 0 {
+				look = "List the jobs"
+			}
+			err = fmt.Errorf("%s may have been %s, but birdie's answer didn't come: %w\n%s with the board tool before you try again.", step.what, step.done, err, look)
 		} else if out.Len() > 0 {
 			err = fmt.Errorf("%s wasn't %s: %w", step.what, step.done, err)
 		}
@@ -199,12 +216,12 @@ func maybeDone(err error) bool {
 }
 
 // boardArguments reads a tool's arguments into a. Models fill optional ones
-// with blanks, so a blank counts as left out.
-func boardArguments(raw json.RawMessage, a any) error {
+// with blanks, so a blank counts as left out; their names are returned.
+func boardArguments(raw json.RawMessage, a any) (blanks []string, err error) {
 	var given map[string]any
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &given); err != nil {
-			return fmt.Errorf("invalid arguments: %w", err)
+			return nil, fmt.Errorf("invalid arguments: %w", err)
 		}
 	}
 	for key, value := range given {
@@ -214,13 +231,28 @@ func boardArguments(raw json.RawMessage, a any) error {
 		}
 		if blank(value) {
 			delete(given, key)
+			if value != nil {
+				blanks = append(blanks, key)
+			}
+		}
+	}
+	slices.Sort(blanks)
+	links, _ := given["links"].([]any)
+	for _, value := range links {
+		link, _ := value.(map[string]any)
+		unknown := false
+		for key := range link {
+			unknown = unknown || key != "kind" && key != "address"
+		}
+		if blank(link["address"]) || unknown {
+			return nil, errors.New("each link needs a kind and an address, and takes nothing else")
 		}
 	}
 	raw, _ = json.Marshal(given)
 	if err := json.Unmarshal(raw, a); err != nil {
-		return fmt.Errorf("invalid arguments: %w", err)
+		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
-	return nil
+	return blanks, nil
 }
 
 func blank(value any) bool {
@@ -231,8 +263,6 @@ func blank(value any) bool {
 		return strings.TrimSpace(v) == ""
 	case []any:
 		return len(v) == 0
-	case map[string]any: // a link
-		return blank(v["address"])
 	}
 	return false
 }
@@ -253,8 +283,12 @@ func (s *Server) boardSession(ctx context.Context, session string, conv uint64) 
 		return nil
 	}
 	// The bus takes a post only from a session it knows, and the last report
-	// may still be on its way or have met a daemon that was down.
-	s.syncSession(context.WithoutCancel(ctx), h)
+	// may still be on its way or have met a daemon that was down. It isn't cut
+	// short if the call is cancelled, only by the call's time limit.
+	deadline, _ := ctx.Deadline()
+	report, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancel()
+	s.syncSession(report, h)
 	switch err := s.check(session, conv); {
 	case errors.Is(err, errUnsure):
 		return errors.New("Birdie can't tell which conversation this is right now (it can't read Claude Code's session registry), so nothing was posted. Try again shortly.")
@@ -277,8 +311,6 @@ func (s *Server) boardSession(ctx context.Context, session string, conv uint64) 
 }
 
 func (s *Server) showBoard(ctx context.Context) show.Board {
-	ctx, cancel := context.WithTimeout(ctx, boardTimeout)
-	defer cancel()
 	agents, _ := s.c.Agents(ctx) // without them, sessions show by their ids
 	return show.Board{Sessions: show.SessionNames(agents), Now: time.Now(), Tools: true}
 }

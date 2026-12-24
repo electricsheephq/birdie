@@ -580,6 +580,7 @@ func TestAnOrdinaryTagIsNoOpenQuestion(t *testing.T) {
 	if res := d.post("bob", job, "thanks"); len(res.Open) != 0 || res.Answer != nil {
 		t.Errorf("result = %+v", res)
 	}
+	d.inbox("bob", "bob-1")
 	if res, err := d.answer("bob", job, id, "There is a mistake in it."); err != nil || !res.Answer.Rang {
 		t.Errorf("result = %+v, %v", res, err)
 	}
@@ -623,36 +624,124 @@ func TestAnAnswerThatDoesNotFitStoresNothing(t *testing.T) {
 	}
 }
 
-func TestAQuestionStaysOpenUntilItsAnswerWhateverBecameOfItsDelivery(t *testing.T) {
-	for _, state := range []string{"queued", "claimed", "lapsed lease"} {
-		t.Run(state, func(t *testing.T) {
+// Bob reads that a question is there, and says yes to one he hasn't read.
+func TestAQuestionThatHasNotReachedItsHolderCannotBeAnswered(t *testing.T) {
+	for _, c := range []struct {
+		state              string
+		hinted, answerable bool
+	}{{"queued", true, false}, {"claimed", true, true}, {"lapsed lease", true, false}, {"expired", false, false}, {"failed", false, false}} {
+		t.Run(c.state, func(t *testing.T) {
 			d := newBoard(t)
 			now := time.Now()
 			d.b.Now = func() time.Time { return now }
 			job := d.open("alice", "lead").Job.Number
 			id := d.ask("alice", job, "@docs is it safe to publish?").MessageID
-			if state != "queued" {
+			switch c.state {
+			case "claimed", "lapsed lease":
 				if got, err := d.b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "bob-1", Lease: time.Minute}); err != nil || len(got) != 1 {
 					t.Fatal(got, err)
 				}
-			}
-			if state == "lapsed lease" {
-				now = now.Add(2 * time.Minute)
-				d.report("alice", "alice-1", "desk")
-				d.report("bob", "bob-1", "desk")
-			}
-			if res := d.post("bob", job, "Chapter two is half done."); openQuestions(res) != id || len(d.inbox("alice", "alice-1")) != 0 || d.status(id) == bus.StatusReplied {
-				t.Errorf("a note = %+v, the question is %s", res, d.status(id))
-			}
-			if state != "claimed" { // it still comes
-				if got := d.inbox("bob", "bob-1"); len(got) != 1 || got[0].ID != id {
-					t.Fatalf("bob got %+v", got)
+				if c.state == "lapsed lease" {
+					now = now.Add(2 * time.Minute)
+				}
+			case "failed":
+				if err := d.st.RecordFailure(t.Context(), id, "gone", now, true); err != nil {
+					t.Fatal(err)
+				}
+			case "expired":
+				if err := d.b.EndSession(t.Context(), "bob", "bob-1"); err != nil {
+					t.Fatal(err)
+				}
+				later := now.Add(time.Hour)
+				if held, _, err := d.st.SettleHeld(t.Context(), bus.HoldQuery{Expire: true, Now: later, Before: later, Limit: 9}, func([]bus.HeldMessage) []bus.Message { return nil }); err != nil || len(held) != 1 {
+					t.Fatal(held, err)
 				}
 			}
-			if res, err := d.answer("bob", job, id, "Yes, it is."); err != nil || !res.Answer.Rang || d.status(id) != bus.StatusReplied || len(res.Open) != 0 {
+			d.report("alice", "alice-1", "desk")
+			d.report("bob", "bob-1", "desk")
+			res := d.post("bob", job, "Chapter two is half done.")
+			if hinted := len(res.Open) == 1 && res.Open[0].From == "alice/alice-1"; hinted != c.hinted || openQuestions(res) != "" {
+				t.Errorf("open questions = %+v; want none with an id", res.Open)
+			}
+			before := d.status(id)
+			res, err := d.answer("bob", job, id, "Yes.")
+			if c.answerable {
+				if err != nil || !res.Answer.Rang || d.status(id) != bus.StatusReplied || len(res.Open) != 0 {
+					t.Errorf("the answer = %+v, %v", res, err)
+				}
+				return
+			}
+			refused(t, err, bus.ErrForbidden, "hasn't reached you yet; read it on the card (job 1)")
+			got := slices.DeleteFunc(d.inbox("alice", "alice-1"), func(m bus.Message) bool { return m.From == bus.SystemSender })
+			if len(got) != 0 || d.status(id) != before {
+				t.Errorf("alice got %+v, and the question is %s", got, d.status(id))
+			}
+			if card, _ := d.b.Card(t.Context(), d.agent("bob"), job, false); card.Posts[0].Text == "Yes." {
+				t.Error("the refused answer was posted")
+			}
+			if !c.hinted {
+				return
+			}
+			if got := d.inbox("bob", "bob-1"); len(got) != 1 || got[0].ID != id { // it still comes
+				t.Fatalf("bob got %+v", got)
+			}
+			if res := d.post("bob", job, "One more note."); openQuestions(res) != id {
+				t.Errorf("open questions = %+v", res.Open)
+			}
+			if res, err := d.answer("bob", job, id, "Yes, it is."); err != nil || !res.Answer.Rang {
 				t.Errorf("the answer = %+v, %v", res, err)
 			}
 		})
+	}
+}
+
+// As for "Shown, not answered": an answer to something earlier isn't one to this.
+func TestALateAnswerToAnEarlierQuestionLeavesTheLaterOneOpen(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	askBack := func(agent, id, text string) string {
+		d.inbox(agent, agent+"-1")
+		res, err := d.b.PostToJob(t.Context(), d.agent(agent), job, bus.PostInput{Session: agent + "-1", Text: text, Ask: true, Answers: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Answer.MessageID
+	}
+	first := d.ask("alice", job, "@docs which chapter first?").MessageID
+	second := askBack("alice", askBack("bob", first, "@lead which do you need?"), "@docs the second; when?")
+	d.inbox("bob", "bob-1")
+	if _, err := d.b.Send(t.Context(), "bob", bus.SendInput{InReplyTo: first, FromSession: "bob-1", Content: "the third, then"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := d.post("bob", job, "A note."); openQuestions(res) != second {
+		t.Errorf("open questions = %+v, want %s", res.Open, second)
+	}
+}
+
+// hangsUp cancels the caller's request as soon as its post is stored.
+type hangsUp struct {
+	*store.SQLite
+	cancel context.CancelFunc
+}
+
+func (s hangsUp) AddPost(ctx context.Context, p bus.Post) (bus.Post, error) {
+	defer s.cancel()
+	return s.SQLite.AddPost(ctx, p)
+}
+
+func TestACallerThatHangsUpAfterThePostDoesNotCostTheAnswer(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	id := d.ask("alice", job, "@docs is it ready?").MessageID
+	d.inbox("bob", "bob-1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b := bus.New(hangsUp{d.st, cancel}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := b.PostToJob(ctx, d.agent("bob"), job, bus.PostInput{Session: "bob-1", Text: "It is.", Answers: id}); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.inbox("alice", "alice-1"); ctx.Err() == nil || len(got) != 1 || got[0].InReplyTo != id {
+		t.Errorf("alice got %+v", got)
 	}
 }
 
@@ -696,6 +785,7 @@ func TestAnAnswerCanAskBack(t *testing.T) {
 	d := newBoard(t)
 	job := d.open("alice", "lead").Job.Number
 	id := d.ask("alice", job, "@docs which chapter first?").MessageID
+	d.inbox("bob", "bob-1")
 	res, err := d.b.PostToJob(t.Context(), d.agent("bob"), job, bus.PostInput{Session: "bob-1", Text: "@lead which do you need?", Ask: true, Answers: id})
 	if err != nil || res.Answer == nil || res.Answer.Kind != "question" || res.Rings[0].MessageID != res.Answer.MessageID {
 		t.Fatalf("asking back = %+v, %v", res, err)
@@ -770,6 +860,14 @@ func TestAQuestionToAnAgentThatBirdieStartsDoesNotSendItToTheBoard(t *testing.T)
 	if err != nil || len(res.Open) != 0 {
 		t.Errorf("it's told to answer on the board: %+v, %v", res, err)
 	}
+	// Its answer would go out twice. And to carol without a session it isn't hers.
+	_, err = d.b.PostToJob(t.Context(), d.agent("runner"), job, bus.PostInput{Text: "It passed.", Answers: m.ID})
+	refused(t, err, bus.ErrInvalid, "your final text goes to the asker as the answer")
+	if err := d.st.MarkDelivered(t.Context(), m.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.b.PostToJob(t.Context(), d.agent("carol"), job, bus.PostInput{Text: "It passed.", Answers: m.ID})
+	refused(t, err, bus.ErrForbidden, "came to you, carol;")
 	if _, err := d.b.Send(t.Context(), "runner", bus.SendInput{To: "alice", InReplyTo: m.ID, Content: "It passed."}); err != nil { // as the ACP adapter does
 		t.Fatal(err)
 	}

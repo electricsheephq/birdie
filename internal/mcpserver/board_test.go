@@ -232,8 +232,12 @@ func TestAJobGoesFromOpenToDoneWithTheTools(t *testing.T) {
 	if got := r.inbox("bob", "b1"); len(got) != 0 {
 		t.Fatalf("a post without a tag sent %+v", got)
 	}
+	if noted := alice.text("board_post", false, map[string]any{"job": 1, "stands": "@docs has it"}); !strings.HasSuffix(noted, "tags in card fields ring nobody; tag the role in text") {
+		t.Errorf("a tag in a card field: %q", noted)
+	}
 	asked := alice.text("board_post", false, map[string]any{"job": 1, "text": "@docs is the outline fine?", "ask": true})
 	wants(t, asked, "posted on job 1\n@docs: rang bob/b1 (msg_")
+	wants(t, bob.text("board_post", false, map[string]any{"job": 1, "text": "Hello."}), "\na question to you from alice/a1 is on its way; read the card before you post on it")
 	ring := r.inbox("bob", "b1")
 	if len(ring) != 1 || ring[0].Meta["kind"] != "question" || ring[0].FromSession != "a1" {
 		t.Fatalf("the holder should get exactly one question: %+v", ring)
@@ -346,15 +350,24 @@ func TestBlankArgumentsCountAsLeftOut(t *testing.T) {
 		in.Next, in.WaitsFor, in.Links = ptr("a review"), &[]string{"bob"}, []bus.JobLink{{Kind: bus.LinkResult, Address: "https://example.com/a"}}
 	})
 	got := alice.text("board_post", false, map[string]any{"job": job, "text": "A note.", "title": "", "done_when": " ", "owner": "", "state": "", "stands": "", "next": "",
-		"waits_for": []string{""}, "target": "", "links": []any{map[string]any{"kind": "result", "address": ""}}, "ask": false, "answers": "", "priority": "", "message_id": "", "replaces": 0})
-	if want := show.Data + "\nposted on job 1; no role tagged, so nobody was rung"; got != want {
+		"waits_for": []string{""}, "target": "", "links": nil, "ask": false, "answers": "", "priority": "", "message_id": "", "replaces": 0})
+	if want := show.Data + "\nposted on job 1; no role tagged, so nobody was rung\nanswers, done_when, message_id, next, owner, priority, stands, state, target, title, waits_for: blank, left as it is"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	if c := r.card(job); c.Job.Title != "Guide" || c.Job.Next != "a review" || len(c.Job.WaitsFor) != 1 || len(c.Job.Links) != 1 || len(c.Posts) != 2 {
 		t.Errorf("the card changed: %+v", c)
 	}
 	wants(t, alice.text("board", false, map[string]any{"job": nil, "search": "", "repo": " ", "issue": "", "owner": "", "state": ""}), "1 · ready")
-	wants(t, alice.text("board_post", true, map[string]any{"job": job, "text": " "}), "nothing to do")
+	wants(t, alice.text("board_post", true, map[string]any{"job": job, "text": " "}), "nothing to do", "\ntext: blank, left as it is")
+	for name, link := range map[string]any{"no address": map[string]any{"kind": "result"}, "a blank address": map[string]any{"kind": "result", "address": " "},
+		"another key": map[string]any{"kind": "pr", "address": "https://example.com/1", "title": "x"}, "no object": "https://example.com/1"} {
+		if got := alice.text("board_post", true, map[string]any{"job": job, "text": "A note.", "links": []any{link}}); got != "each link needs a kind and an address, and takes nothing else" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if c := r.card(job); len(c.Job.Links) != 1 || len(c.Posts) != 2 {
+		t.Errorf("a refused link changed something: %+v", c)
+	}
 }
 
 func TestBoardTextCannotPassForAMessage(t *testing.T) {

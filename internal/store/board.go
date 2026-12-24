@@ -251,12 +251,10 @@ func (s *SQLite) Decisions(ctx context.Context, job int64) ([]bus.Decision, erro
 }
 
 func (s *SQLite) OpenQuestions(ctx context.Context, job int64, w bus.Writer) ([]bus.Message, error) {
-	// Answered is judged as in SettleTelling: any later message back on the thread.
 	return collect(scanMessage)(s.db.QueryContext(ctx, `SELECT `+msgCols+` FROM messages m
 		WHERE m.recipient = ?1 AND m.to_session = ?2 AND m.status NOT IN ('failed', 'expired')
 			AND json_extract(m.meta, '$.`+bus.BoardRingKey+`') = ?3 AND json_extract(m.meta, '$.kind') = 'question'
-			AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
-				AND (m.sender != m.recipient OR r.from_session != m.from_session))
+			AND `+unanswered+`
 		ORDER BY m.seq`, w.Agent, w.Session, strconv.FormatInt(job, 10)))
 }
 
