@@ -1,4 +1,4 @@
-import { QueryCache, QueryClient, keepPreviousData, useQuery } from '@tanstack/react-query';
+import { QueryCache, QueryClient, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { connection } from '../lib/connection';
 import { ApiFailure, api } from './client';
@@ -9,6 +9,8 @@ export const queryClient = new QueryClient({
   queryCache: new QueryCache(),
   defaultOptions: {
     queries: {
+      // birdie is on this machine, so it answers without a network too.
+      networkMode: 'always',
       // Keep showing what we had while birdie is away; the banner says it's stale.
       retry: (count, err) => !(err instanceof ApiFailure && err.status >= 400 && err.status < 500) && count < 2,
       retryDelay: (n) => Math.min(1000 * 2 ** n, 8000),
@@ -60,14 +62,26 @@ export function useTools(enabled: boolean) {
 // The event stream carries messages and sessions, not board changes, so the board is asked again.
 const BOARD_REFETCH = 15000;
 
+// What needs somebody comes first.
+const OPEN: JobState[] = ['waiting', 'running', 'ready'];
+export const FINISHED: JobState[] = ['done', 'dropped'];
+
 /** Each state is a list of its own, so a job that has waited long isn't cut off behind newer ones. */
-export function useBoard(states: JobState[]) {
+async function lists(states: JobState[]) {
+  const got = await Promise.all(states.map(api.board));
+  return states.map((state, i) => ({ state, ...got[i] }));
+}
+
+/** The open jobs. The finished ones come too when asked for, or when nothing is open. */
+export function useBoard(finished: boolean, enabled: boolean) {
   return useQuery({
-    queryKey: ['board', 'list'],
+    queryKey: ['board', 'list', finished],
     queryFn: async () => {
-      const lists = await Promise.all(states.map(api.board));
-      return states.map((state, i) => ({ state, ...lists[i] }));
+      if (finished) return lists([...OPEN, ...FINISHED]);
+      const open = await lists(OPEN);
+      return open.some((g) => g.jobs.length) ? open : [...open, ...(await lists(FINISHED))];
     },
+    enabled,
     refetchInterval: BOARD_REFETCH,
   });
 }
@@ -78,15 +92,14 @@ export function useBoardSearch(q: string) {
     queryFn: () => api.searchBoard(q),
     enabled: !!q,
     refetchInterval: BOARD_REFETCH,
-    placeholderData: keepPreviousData,
   });
 }
 
-export function useJob(number: string, all: boolean) {
+export function useJob(number: string, all: boolean, enabled: boolean) {
   return useQuery({
     queryKey: ['board', 'job', number, all],
     queryFn: () => api.job(number, all),
+    enabled,
     refetchInterval: BOARD_REFETCH,
-    placeholderData: keepPreviousData,
   });
 }

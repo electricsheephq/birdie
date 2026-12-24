@@ -96,11 +96,10 @@ func TestTheBoardListsOpenJobsAndFiltersThem(t *testing.T) {
 		in.Links = []bus.JobLink{{Kind: bus.LinkResult, Address: "https://example.com/guide"}}
 	})
 	for path, want := range map[string]string{
-		"/ui/api/board":                "Waits, Runs",
-		"/ui/api/board?all=1":          "Finished, Waits, Runs",
-		"/ui/api/board?state=waiting":  "Waits",
-		"/ui/api/board?state=done":     "Finished",
-		"/ui/api/board?owner=somebody": "",
+		"/ui/api/board":               "Waits, Runs",
+		"/ui/api/board?state=waiting": "Waits",
+		"/ui/api/board?state=done":    "Finished",
+		"/ui/api/board?state=ready":   "",
 	} {
 		list = bus.BoardList{}
 		r.read(path, &list)
@@ -156,8 +155,17 @@ func TestACardShowsDecisionsAndTheLatestPosts(t *testing.T) {
 	if len(card.Posts) != 13 || card.Older != 0 || !card.Posts[12].Auto {
 		t.Errorf("all: %d posts, %d older", len(card.Posts), card.Older)
 	}
-	r.wantStatus(http.MethodGet, "/ui/api/board/99", http.StatusNotFound)
-	r.wantStatus(http.MethodGet, "/ui/api/board/nope", http.StatusNotFound)
+	for path, want := range map[string]string{
+		"/ui/api/board/99":   "the board has no job 99",
+		"/ui/api/board/nope": `a job is named by its number, not "nope"`,
+	} {
+		var refused struct{ Error string }
+		resp := r.do(http.MethodGet, path, "", nil)
+		decode(t, resp, &refused)
+		if resp.StatusCode != http.StatusNotFound || !strings.Contains(refused.Error, want) {
+			t.Errorf("%s: %s %q, want 404 with %q", path, resp.Status, refused.Error, want)
+		}
+	}
 }
 
 func TestSearchFindsCardsPostsAndDecisions(t *testing.T) {

@@ -10,13 +10,12 @@ import (
 
 // The board's rules are in the bus. The web app only reads it.
 
-// reader is who the page reads as: you, at this machine, signed in.
+// reader is who the page reads as: the owner, signed in at this machine, who
+// always reads. It isn't looked up, so no setting of the agent "me" can change that.
 var reader = bus.Agent{Name: Me}
 
 func (s *server) board(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	list, err := s.Bus.Board(r.Context(), reader, bus.BoardFilter{
-		Repo: q.Get("repo"), Issue: q.Get("issue"), Owner: q.Get("owner"), State: q.Get("state"), All: q.Get("all") == "1"})
+	list, err := s.Bus.Board(r.Context(), reader, bus.BoardFilter{State: r.URL.Query().Get("state")})
 	s.boardAnswer(w, list, err)
 }
 
@@ -41,6 +40,8 @@ func (s *server) boardAnswer(w http.ResponseWriter, v any, err error) {
 		writeJSON(w, http.StatusOK, v)
 	case errors.Is(err, bus.ErrNotFound):
 		s.fail(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, bus.ErrForbidden):
+		s.fail(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, bus.ErrInvalid):
 		s.fail(w, http.StatusBadRequest, err.Error())
 	default:

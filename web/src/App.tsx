@@ -87,8 +87,8 @@ function SignedIn() {
 
   useEffect(() => {
     const names = { dashboard: 'birdie', agents: 'Agents · birdie', messages: 'Messages · birdie', board: 'Board · birdie' };
-    document.title = names[route.page];
-  }, [route.page]);
+    document.title = route.page === 'board' && route.job ? 'Job ' + route.job + ' · birdie' : names[route.page];
+  }, [route]);
 
   return (
     <div className="app">

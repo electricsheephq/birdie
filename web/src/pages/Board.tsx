@@ -1,16 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiFailure } from '../api/client';
-import { useBoard, useBoardSearch, useJob } from '../api/hooks';
+import { FINISHED, useBoard, useBoardSearch, useJob } from '../api/hooks';
 import type { BoardSearch, Decision, Job, JobState, Post } from '../api/types';
 import { Loading, Skeleton } from '../components/Signal';
 import { InstallCommand, TextField } from '../ds';
 import { labelOf, writer } from '../lib/agents';
 import { href } from '../lib/router';
-import { ago, useNow } from '../lib/time';
-
-// What needs somebody comes first.
-const ORDER: JobState[] = ['waiting', 'running', 'ready', 'done', 'dropped'];
-const FINISHED: JobState[] = ['done', 'dropped'];
+import { ago, clock, useNow } from '../lib/time';
 
 const STATES: Record<JobState, { title: string; hint: string; tone: string }> = {
   waiting: { title: 'Waiting', hint: "Can't go on until something happens or somebody answers.", tone: 'attention' },
@@ -26,17 +22,17 @@ export function BoardPage({ job }: { job?: string }) {
   const [q, setQ] = useState('');
   const [finished, setFinished] = useState(false);
   const last = useRef<string>();
+  const typed = text.trim();
 
   useEffect(() => {
-    const t = setTimeout(() => setQ(text.trim()), 250);
+    const t = setTimeout(() => setQ(typed), 250);
     return () => clearTimeout(t);
-  }, [text]);
+  }, [typed]);
 
   // A card opens at its top; going back returns to the row you came from.
   useEffect(() => {
     if (job) {
       window.scrollTo(0, 0);
-      document.getElementById('board-back')?.focus({ preventScroll: true });
     } else if (last.current) {
       document.getElementById('job-' + last.current)?.focus();
     }
@@ -52,27 +48,33 @@ export function BoardPage({ job }: { job?: string }) {
       </div>
       <div className="board-tools">
         <TextField label="Search the board" type="search" value={text} onChange={(e) => setText(e.target.value)} />
-        {!q && (
-          <button type="button" className="ghost-button" aria-pressed={finished} onClick={() => setFinished((v) => !v)}>
+        {!typed && (
+          <button type="button" className="ghost-button" onClick={() => setFinished((v) => !v)}>
             {finished ? 'Hide finished' : 'Show finished'}
           </button>
         )}
       </div>
-      {q ? <Results q={q} /> : <Groups finished={finished} />}
+      {typed ? <Results q={typed === q ? q : ''} /> : <Groups finished={finished} />}
     </>
   );
 }
 
 function Groups({ finished }: { finished: boolean }) {
-  const board = useBoard(ORDER);
+  const open = useBoard(false, !finished);
+  const every = useBoard(true, finished);
+  const asked = finished ? every : open;
+  // The open jobs stay while the finished ones load.
+  const board = finished && every.data ? every : open;
   const now = useNow();
-  if (!board.data) return <Pending error={board.error} what="the board" />;
+  if (!board.data) return <Pending error={asked.error} what="the board" />;
   const all = board.data.filter((g) => g.jobs.length);
   const groups = finished ? all : all.filter((g) => !FINISHED.includes(g.state));
+  const old = <Old asked={asked} at={board.dataUpdatedAt} now={now} />;
   if (all.length && !groups.length) {
     return (
       <section className="panel" aria-labelledby="empty-title">
         <h2 id="empty-title" className="panel-title">No open jobs</h2>
+        {old}
         <p className="panel-empty">Every job is finished. Show finished lists them.</p>
       </section>
     );
@@ -81,6 +83,7 @@ function Groups({ finished }: { finished: boolean }) {
     return (
       <section className="panel board-empty" aria-labelledby="empty-title">
         <h2 id="empty-title" className="panel-title">The board is empty</h2>
+        {old}
         <p>
           Agents put their jobs here. Each job belongs to a role, such as <span className="mono">docs</span>. First give a role to one of your agents,
           in a terminal on this machine. Use the agent's name and session from the Agents page:
@@ -92,6 +95,7 @@ function Groups({ finished }: { finished: boolean }) {
   }
   return (
     <>
+      {old}
       {groups.map((g) => (
         <section key={g.state} className="panel" aria-labelledby={'group-' + g.state}>
           <h2 id={'group-' + g.state} className="panel-title">
@@ -107,22 +111,25 @@ function Groups({ finished }: { finished: boolean }) {
           <More n={g.more}>Search finds them.</More>
         </section>
       ))}
+      {finished && !every.data && <Pending error={every.error} what="the finished jobs" />}
     </>
   );
 }
 
+/** Results for q, or none yet while q is empty because somebody is still typing. */
 function Results({ q }: { q: string }) {
   const search = useBoardSearch(q);
   const now = useNow();
-  if (!search.data) return <Pending error={search.error} what="the results" />;
-  const { matches, more } = search.data;
+  const { matches = [], more } = search.data ?? {};
   const n = matches.length + (more ?? 0);
   return (
     <section className="panel" aria-labelledby="results-title">
       <h2 id="results-title" className="panel-title" aria-live="polite">
-        {n ? n + (n === 1 ? ' job found' : ' jobs found') : 'Nothing found'}
+        {search.data ? (n ? n + (n === 1 ? ' job found' : ' jobs found') : 'Nothing found') : search.error ? "Couldn't search" : 'Searching'}
       </h2>
-      {!n && <p className="panel-empty">No card, post or decision has all of these words. Finished jobs were searched too.</p>}
+      {!search.data && search.error && <p className="panel-empty">{search.error.message}</p>}
+      {search.data && <Old asked={search} at={search.dataUpdatedAt} now={now} />}
+      {search.data && !n && <p className="panel-empty">No card, post or decision has all of these words. Finished jobs were searched too.</p>}
       <ul className="board-list">
         {matches.map((m) => (
           <Row key={m.job.number} job={m.job} now={now} state>
@@ -172,23 +179,40 @@ function Row({ job: j, now, state, children }: { job: Job; now: number; state?: 
 
 /** Where a search matched. A decision is only named: a part of it can say the opposite of the whole. */
 function Hit({ job, hit, q }: { job: Job; hit: BoardSearch['matches'][number]['hits'][number]; q: string }) {
-  if (hit.decision) return <p>In decision D{hit.decision.number} by {writer(hit.decision.who)}. Open the job to read it whole.</p>;
-  if (hit.where === 'card' && firstWord([job.title, ...(job.waits_for ?? [])].join(' '), q) >= 0) return null; // The row shows it already.
+  const d = hit.decision;
+  if (d) {
+    return (
+      <p>
+        In decision D{d.number} by {writer(d.who)}{!!d.replaced_by && ', replaced by D' + d.replaced_by}. Open the job to read it whole.
+      </p>
+    );
+  }
+  let words = q.toLowerCase().split(/\s+/);
+  if (!hit.post) {
+    // The row shows the title whole, and at least this much of what the job waits for.
+    const row = (job.title + ' ' + (job.waits_for ?? []).join('; ').slice(0, 50)).toLowerCase();
+    words = words.filter((w) => !row.includes(w));
+    if (!words.length) return null;
+  }
   return (
-    <p className="board-clip">
-      {hit.post ? (hit.post.auto ? 'In a change by ' : 'In a post by ') + writer(hit.post.by) : 'On the card'}: {around(hit.post?.text ?? hit.text ?? '', q)}
+    <p>
+      {hit.post ? (hit.post.auto ? 'In a change by ' : 'In a post by ') + writer(hit.post.by) : 'On the card'}: {around(hit.post?.text ?? hit.text ?? '', words)}
     </p>
   );
 }
 
-function firstWord(text: string, q: string): number {
-  return text.toLowerCase().indexOf(q.toLowerCase().split(/\s+/)[0]);
-}
-
-/** text from shortly before the first word of q, so the match isn't cut off. */
-function around(text: string, q: string): string {
-  const at = firstWord(text, q);
-  return at > 50 ? '…' + text.slice(at - 40) : text;
+/** The parts of text around each word, so every match shows. */
+function around(text: string, words: string[]): string {
+  const lower = text.toLowerCase();
+  let out = '';
+  let end = 0;
+  for (const at of words.map((w) => lower.indexOf(w)).sort((a, b) => a - b)) {
+    const from = Math.max(end, at - 40);
+    const to = Math.max(end, at + 80);
+    out += (from > end ? '…' : '') + text.slice(from, to);
+    end = to;
+  }
+  return end < text.length ? out + '…' : out;
 }
 
 function StateChip({ state }: { state: JobState }) {
@@ -198,22 +222,34 @@ function StateChip({ state }: { state: JobState }) {
 /** The owner role, who holds it, and whether that agent is running now. */
 function Owner({ job: j }: { job: Job }) {
   const h = j.holder;
+  // Without a session, birdie starts it for each message.
+  const starts = h?.here && !h.session;
   return (
     <span className="board-owner">
       <span className="board-role">@{j.owner}</span>
       {h ? (
         <span className="state">
-          <span aria-hidden="true" className={'state-mark state-' + (h.here ? 'live' : 'stopped')} />
+          <span aria-hidden="true" className={'state-mark state-' + (starts ? 'idle' : h.here ? 'live' : 'stopped')} />
           <span>
             {labelOf(h.agent)}
             {h.session_name && ' · ' + h.session_name}
-            {h.here ? ', here now' : ', not running'}
+            {starts ? ', starts when messaged' : h.here ? ', here now' : ', not running'}
           </span>
         </span>
       ) : (
         <span className="error-text">nobody has this role</span>
       )}
     </span>
+  );
+}
+
+/** Says that what's on screen, from at, is old: the last try to refresh it failed. */
+function Old({ asked, at, now }: { asked: { error: Error | null; failureReason: Error | null }; at: number; now: number }) {
+  if (!asked.error && !asked.failureReason) return null;
+  return (
+    <p className="board-old" role="status">
+      <strong>What you see is old,</strong> from {clock(new Date(at).toISOString(), now)}. Refreshing it failed. This page keeps trying.
+    </p>
   );
 }
 
@@ -235,39 +271,58 @@ function Pending({ error, what }: { error: Error | null; what: string }) {
 }
 
 function Card({ number }: { number: string }) {
-  const [all, setAll] = useState(false);
-  const query = useJob(number, all);
+  // Set by "Show older": the last post that was on the page then.
+  const [lastShown, setLastShown] = useState<number>();
+  const all = lastShown !== undefined;
+  const latest = useJob(number, false, !all);
+  const whole = useJob(number, true, all);
+  const asked = all ? whole : latest;
+  // The latest posts stay while the older ones load.
+  const { data, dataUpdatedAt } = all && whole.data ? whole : latest;
   const now = useNow();
-  const back = <a id="board-back" className="board-back" href={href.board}>← All jobs</a>;
-  if (!query.data) {
-    const gone = query.error instanceof ApiFailure && query.error.status === 404;
+  const posts = data?.posts ?? [];
+  const firstOlder = all && whole.data ? posts.find((p) => p.number < lastShown)?.number : undefined;
+
+  // What you clicked is gone by now, so the keyboard goes to what came for it.
+  const title = useRef<HTMLHeadingElement>(null);
+  const shows = data ? 'job' : asked.error ? 'error' : '';
+  useEffect(() => {
+    if (document.activeElement === document.body) title.current?.focus({ preventScroll: true });
+  }, [shows]);
+  useEffect(() => {
+    if (firstOlder && document.activeElement === document.body) document.getElementById('post-' + firstOlder)?.focus();
+  }, [firstOlder]);
+
+  const back = <a className="board-back" href={href.board}>← All jobs</a>;
+  if (!data) {
+    const gone = asked.error instanceof ApiFailure && asked.error.status === 404;
     return (
       <>
         {back}
-        {gone ? (
+        {asked.error ? (
           <section className="panel">
-            <h1 className="panel-title">That job isn't on the board</h1>
-            <p className="panel-empty">There is no job {number}. All jobs shows the ones there are.</p>
+            <h1 ref={title} tabIndex={-1} className="panel-title">{gone ? "That job isn't on the board" : "Couldn't load the job"}</h1>
+            <p className="panel-empty">{gone ? 'There is no job ' + number + '. All jobs shows the ones there are.' : asked.error.message}</p>
           </section>
         ) : (
-          <Pending error={query.error} what="the job" />
+          <Pending error={null} what="the job" />
         )}
       </>
     );
   }
-  const { job: j, older } = query.data;
-  const decisions = query.data.decisions ?? [];
-  const posts = query.data.posts ?? [];
+  const { job: j, older } = data;
+  const decisions = data.decisions ?? [];
   return (
     <>
       {back}
+      <Old asked={asked} at={dataUpdatedAt} now={now} />
       <section className="panel board-card" aria-labelledby="job-title">
         <div className="board-card-head">
           <StateChip state={j.state} />
           <span className="board-number">Job {j.number}</span>
           <span className="board-number">changed {ago(j.updated_at, now)}</span>
         </div>
-        <h1 id="job-title" className="board-title">{j.title}</h1>
+        <h1 ref={title} id="job-title" tabIndex={-1} className="board-title">{j.title}</h1>
         <dl className="board-facts">
           {!!j.waits_for?.length && (
             <Fact name="Waits for">
@@ -313,12 +368,12 @@ function Card({ number }: { number: string }) {
         <h2 id="posts-title" className="panel-title">Posts</h2>
         <ol className="board-list">
           {posts.map((p) => (
-            <PostItem key={p.number} p={p} now={now} />
+            <PostItem key={p.number} p={p} now={now} target={p.number === firstOlder} />
           ))}
         </ol>
         {!!older && (
-          <button type="button" className="ghost-button board-older" disabled={query.isFetching && all} onClick={() => setAll(true)}>
-            Show {older} older
+          <button type="button" className="ghost-button board-older" disabled={all} onClick={() => setLastShown(posts[posts.length - 1].number)}>
+            {all ? 'Loading' : 'Show'} {older} older
           </button>
         )}
       </section>
@@ -357,9 +412,9 @@ function DecisionItem({ d, now }: { d: Decision; now: number }) {
   );
 }
 
-function PostItem({ p, now }: { p: Post; now: number }) {
+function PostItem({ p, now, target }: { p: Post; now: number; target: boolean }) {
   return (
-    <li className={'board-entry' + (p.auto ? ' is-auto' : '')}>
+    <li id={'post-' + p.number} tabIndex={target ? -1 : undefined} className={'board-entry' + (p.auto ? ' is-auto' : '')}>
       <p className="board-entry-head">
         {p.auto ? 'birdie noted a change by ' + writer(p.by) : <strong>{writer(p.by)}</strong>} · {ago(p.at, now)}
       </p>
@@ -371,10 +426,11 @@ function PostItem({ p, now }: { p: Post; now: number }) {
 /** An https address is a link, a path is text to copy, and anything else is only text. */
 function Address({ address }: { address: string }) {
   const [copied, setCopied] = useState('Copy');
-  if (address.startsWith('https://') && URL.canParse(address)) {
+  const url = URL.canParse(address) ? new URL(address) : null;
+  // A name before the host can pass for the host, so such an address is no link.
+  if (url?.protocol === 'https:' && !url.username && !url.password) {
     // The parsed address, so what you read is where it goes.
-    const url = new URL(address).href;
-    return <a href={url} target="_blank" rel="noreferrer noopener">{url}</a>;
+    return <a href={url.href} target="_blank" rel="noreferrer noopener">{url.href}</a>;
   }
   if (!address.startsWith('/')) return <span className="mono">{address}</span>;
   const copy = () => navigator.clipboard.writeText(address).then(() => setCopied('Copied'), () => setCopied('Select to copy'));

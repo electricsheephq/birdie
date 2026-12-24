@@ -315,6 +315,11 @@
 .board-role { font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 24px; }
 .board-hits { margin-top: 4px; padding-left: 12px; border-left: 2px solid var(--divider); display: flex; flex-direction: column; gap: 4px; }
 
+/* As in the banner: old data is marked, not hidden. */
+.board-old { margin: 0; padding: 12px 16px; border: 1px solid var(--danger); border-radius: var(--radius-sm); background: var(--surface); font-size: 15px; }
+.board-old strong { color: var(--danger); }
+.panel .board-old { margin: 8px 0; }
+
 .board-back { align-self: flex-start; font-family: var(--font-mono); font-size: 13px; font-weight: 500; }
 .board-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .board-title { margin: 8px 0 12px; font-family: var(--font-display); font-size: 30px; line-height: 1.15; font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; }
