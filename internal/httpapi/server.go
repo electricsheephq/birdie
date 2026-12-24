@@ -82,6 +82,7 @@ func (s *server) send(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	bus.ClearDecisionFormMeta(in.Meta)
+	delete(in.Meta, bus.BoardRingKey)
 	m, err := s.b.Send(r.Context(), a.Name, in)
 	if err != nil {
 		s.fail(w, err)

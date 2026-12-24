@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS board_posts (
 	agent   TEXT NOT NULL,
 	session TEXT NOT NULL,
 	text    TEXT NOT NULL,
+	auto    BOOLEAN NOT NULL,
 	at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS board_posts_job ON board_posts(job, number);
@@ -62,7 +63,8 @@ CREATE TABLE IF NOT EXISTS board_decisions (
 	replaces     INTEGER NOT NULL,
 	by_agent     TEXT NOT NULL,
 	by_session   TEXT NOT NULL,
-	at           INTEGER NOT NULL
+	at           INTEGER NOT NULL,
+	said_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS board_decisions_job ON board_decisions(job, number);
 `
@@ -70,8 +72,8 @@ CREATE INDEX IF NOT EXISTS board_decisions_job ON board_decisions(job, number);
 const (
 	jobFields = `title, done_when, owner, state, stands, stands_at, stands_agent, stands_session, next, waits_for, target, links, repo,
 		created_at, created_agent, created_session, updated_at, updated_agent, updated_session`
-	postFields     = `job, agent, session, text, at`
-	decisionFields = `job, who_agent, who_session, text, target, conditions, not_approved, message_id, replaces, by_agent, by_session, at`
+	postFields     = `job, agent, session, text, auto, at`
+	decisionFields = `job, who_agent, who_session, text, target, conditions, not_approved, message_id, replaces, by_agent, by_session, at, said_at`
 )
 
 func (s *SQLite) SetRole(ctx context.Context, r bus.Role) error {
@@ -165,8 +167,8 @@ func (s *SQLite) AddPost(ctx context.Context, p bus.Post) (bus.Post, error) {
 
 func (s *SQLite) AddDecision(ctx context.Context, d bus.Decision) (bus.Decision, error) {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO board_decisions (`+decisionFields+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			d.Job, d.Who.Agent, d.Who.Session, d.Text, d.Target, d.Conditions, d.NotApproved, d.MessageID, d.Replaces, d.RecordedBy.Agent, d.RecordedBy.Session, d.At.UnixMilli())
+		res, err := tx.ExecContext(ctx, `INSERT INTO board_decisions (`+decisionFields+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			d.Job, d.Who.Agent, d.Who.Session, d.Text, d.Target, d.Conditions, d.NotApproved, d.MessageID, d.Replaces, d.RecordedBy.Agent, d.RecordedBy.Session, d.At.UnixMilli(), d.Said.UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -179,7 +181,7 @@ func (s *SQLite) AddDecision(ctx context.Context, d bus.Decision) (bus.Decision,
 }
 
 func insertPost(ctx context.Context, tx *sql.Tx, p *bus.Post) error {
-	res, err := tx.ExecContext(ctx, `INSERT INTO board_posts (`+postFields+`) VALUES (?, ?, ?, ?, ?)`, p.Job, p.By.Agent, p.By.Session, p.Text, p.At.UnixMilli())
+	res, err := tx.ExecContext(ctx, `INSERT INTO board_posts (`+postFields+`) VALUES (?, ?, ?, ?, ?, ?)`, p.Job, p.By.Agent, p.By.Session, p.Text, p.Auto, p.At.UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -231,7 +233,7 @@ func (s *SQLite) Posts(ctx context.Context, job int64) ([]bus.Post, error) {
 	return collect(func(r scanner) (bus.Post, error) {
 		var p bus.Post
 		var at int64
-		err := r.Scan(&p.Number, &p.Job, &p.By.Agent, &p.By.Session, &p.Text, &at)
+		err := r.Scan(&p.Number, &p.Job, &p.By.Agent, &p.By.Session, &p.Text, &p.Auto, &at)
 		p.At = unixMilli(at)
 		return p, err
 	})(s.db.QueryContext(ctx, `SELECT number, `+postFields+` FROM board_posts WHERE ?1 = 0 OR job = ?1 ORDER BY number`, job))
@@ -240,9 +242,9 @@ func (s *SQLite) Posts(ctx context.Context, job int64) ([]bus.Post, error) {
 func (s *SQLite) Decisions(ctx context.Context, job int64) ([]bus.Decision, error) {
 	return collect(func(r scanner) (bus.Decision, error) {
 		var d bus.Decision
-		var at int64
-		err := r.Scan(&d.Number, &d.Job, &d.Who.Agent, &d.Who.Session, &d.Text, &d.Target, &d.Conditions, &d.NotApproved, &d.MessageID, &d.Replaces, &d.RecordedBy.Agent, &d.RecordedBy.Session, &at)
-		d.At = unixMilli(at)
+		var at, said int64
+		err := r.Scan(&d.Number, &d.Job, &d.Who.Agent, &d.Who.Session, &d.Text, &d.Target, &d.Conditions, &d.NotApproved, &d.MessageID, &d.Replaces, &d.RecordedBy.Agent, &d.RecordedBy.Session, &at, &said)
+		d.At, d.Said = unixMilli(at), unixMilli(said)
 		return d, err
 	})(s.db.QueryContext(ctx, `SELECT number, `+decisionFields+` FROM board_decisions WHERE ?1 = 0 OR job = ?1 ORDER BY number`, job))
 }

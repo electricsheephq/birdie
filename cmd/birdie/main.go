@@ -71,7 +71,8 @@ Usage:
   birdie board open --title T --done-when T --owner ROLE [card flags]
   birdie board set N [card flags]
   birdie board post N TEXT [--priority p1]
-  birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--message MSG_ID] [--replaces D]
+  birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--replaces D]
+  birdie board decide N --message MSG_ID [--replaces D]
   birdie role set NAME ADDRESS | rm NAME [--db PATH]
   birdie version
 

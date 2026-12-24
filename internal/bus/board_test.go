@@ -582,7 +582,7 @@ func TestWhoDecidedComesFromTheConnectionOrTheMessage(t *testing.T) {
 	other := d.open("alice", "lead").Job.Number
 	decide := func(agent string, on int64, in bus.DecisionInput) (*bus.Decision, error) {
 		in.Session = agent + "-1"
-		if in.Text == "" {
+		if in.Text == "" && in.MessageID == "" {
 			in.Text = "Ship it"
 		}
 		res, err := d.b.Decide(ctx, d.agent(agent), on, in)
@@ -593,13 +593,13 @@ func TestWhoDecidedComesFromTheConnectionOrTheMessage(t *testing.T) {
 		t.Fatalf("decision = %+v, %v", first, err)
 	}
 
-	m, err := d.b.Send(ctx, "bob", bus.SendInput{To: "alice/alice-1", FromSession: "bob-1", Content: "Ship it.\nNot before the tests pass. This part is a secret inside"})
+	m, err := d.b.Send(ctx, "bob", bus.SendInput{To: "alice/alice-1", FromSession: "bob-1", Content: "Do not ship it\nbefore the tests pass."})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, agent := range []string{"alice", "bob"} { // its recipient and its sender
 		got, err := decide(agent, job, bus.DecisionInput{MessageID: m.ID})
-		if err != nil || got.Who != (bus.Writer{Agent: "bob", Session: "bob-1"}) || got.RecordedBy.Agent != agent {
+		if err != nil || got.Who != (bus.Writer{Agent: "bob", Session: "bob-1"}) || got.RecordedBy.Agent != agent || got.Text != m.Content {
 			t.Errorf("recorded by %s: %+v, %v", agent, got, err)
 		}
 	}
@@ -617,66 +617,8 @@ func TestWhoDecidedComesFromTheConnectionOrTheMessage(t *testing.T) {
 	_, err = decide("alice", job, bus.DecisionInput{Replaces: &first.Number})
 	refused(t, err, bus.ErrInvalid, fmt.Sprintf("already replaced by D%d", second.Number))
 	c, err := d.b.Card(ctx, d.agent("carol"), job, false)
-	if err != nil || len(c.Decisions) != 4 || c.Decisions[0].ReplacedBy != second.Number || c.Decisions[1].ReplacedBy != 0 {
+	if err != nil || len(c.Decisions) != 4 || c.Decisions[3].ReplacedBy != second.Number || c.Decisions[0].Number != second.Number {
 		t.Errorf("decisions = %+v, %v", c.Decisions, err)
-	}
-	if strings.Contains(fmt.Sprintf("%+v", c), "secret inside") {
-		t.Error("the card shows the message's text")
-	}
-}
-
-func TestADecisionFromAMessageMustQuoteIt(t *testing.T) {
-	d := newBoard(t)
-	job := d.open("alice", "lead").Job.Number
-	m, err := d.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/alice-1", FromSession: "bob-1",
-		Content: "NO. Not on the 27th,\n  install nothing. Don't touch owner/name@abc1234 (non-approved)."})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decide := func(in bus.DecisionInput) (bus.Decision, error) {
-		in.Session, in.MessageID = "alice-1", m.ID
-		res, err := d.b.Decide(t.Context(), d.agent("alice"), job, in)
-		if err != nil {
-			return bus.Decision{}, err
-		}
-		return *res.Decision, nil
-	}
-	const quote = "Not on the 27th, install nothing"
-	for name, in := range map[string]bus.DecisionInput{
-		"the decision": {Text: "Yes, install it now, everything approved."},
-		"target":       {Text: quote, Target: "owner/other"},
-		"conditions":   {Text: quote, Conditions: "after the backup"},
-		"not approved": {Text: quote, NotApproved: "the site"},
-	} {
-		_, err := decide(in)
-		refused(t, err, bus.ErrInvalid, name+" doesn't stand word for word", "quote the message exactly, or leave out --message")
-	}
-	for _, text := range []string{"install noth", "ot on the 27th", "not on the 27th", "t touch", "approved", "owner/name@abc", "nothing Don't"} {
-		_, err := decide(bus.DecisionInput{Text: text})
-		refused(t, err, bus.ErrInvalid, "word for word")
-	}
-	got, err := decide(bus.DecisionInput{Text: quote, Target: "owner/name@abc1234", Conditions: "NO.", NotApproved: "non-approved"})
-	if err != nil || got.Who.Agent != "bob" || got.RecordedBy.Agent != "alice" || got.MessageID != m.ID {
-		t.Errorf("an exact quote across a line break: %+v, %v", got, err)
-	}
-	found, err := d.b.SearchBoard(t.Context(), d.agent("carol"), "27th")
-	if err != nil || len(found.Matches) != 1 {
-		t.Fatalf("search = %+v, %v", found, err)
-	}
-	if h := found.Matches[0].Hits[0]; h.Decision == nil || h.Decision.Who.Agent != "bob" || h.Decision.RecordedBy.Agent != "alice" || h.Decision.MessageID != m.ID {
-		t.Errorf("the search doesn't name who recorded it: %+v", h)
-	}
-	// A stranger learns nothing from the word match: a true quote is refused like any other.
-	for _, text := range []string{quote, "something else"} {
-		for _, id := range []string{m.ID, "msg_none"} {
-			_, err := d.b.Decide(t.Context(), d.agent("carol"), job, bus.DecisionInput{Text: text, MessageID: id})
-			refused(t, err, bus.ErrForbidden, "neither sent nor received")
-		}
-	}
-	// Without the message it is the writer's own.
-	res, err := d.b.Decide(t.Context(), d.agent("alice"), job, bus.DecisionInput{Session: "alice-1", Text: "Yes, install it now, everything approved."})
-	if err != nil || res.Decision.Who.Agent != "alice" || res.Decision.MessageID != "" {
-		t.Errorf("a decision of one's own: %+v, %v", res.Decision, err)
 	}
 }
 
@@ -807,11 +749,9 @@ func TestARingFromTheBoardCannotBeQuotedAsADecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	for ring, recorder := range map[string]string{post.Rings[0].MessageID: "alice", owner.Rings[0].MessageID: "carol", res.Rings[0].MessageID: "alice"} {
-		for _, text := range []string{title, "not in it at all"} {
-			_, err := d.b.Decide(t.Context(), d.agent(recorder), job, bus.DecisionInput{Text: text, MessageID: ring})
-			refused(t, err, bus.ErrInvalid, "is a ring from the board and holds other agents' words", "a message of its own")
-		}
-		_, err := d.b.Decide(t.Context(), d.agent("remote"), job, bus.DecisionInput{Text: title, MessageID: ring})
+		_, err := d.b.Decide(t.Context(), d.agent(recorder), job, bus.DecisionInput{MessageID: ring})
+		refused(t, err, bus.ErrInvalid, "is a ring from the board and holds other agents' words", "a message of its own")
+		_, err = d.b.Decide(t.Context(), d.agent("remote"), job, bus.DecisionInput{MessageID: ring})
 		refused(t, err, bus.ErrForbidden)
 	}
 	// The mark changes nothing else about the message.
@@ -831,6 +771,11 @@ func TestARingFromTheBoardCannotBeQuotedAsADecision(t *testing.T) {
 
 func TestOnlyTheDeciderOrAnOwnerReplacesADecision(t *testing.T) {
 	d := newBoard(t)
+	clock := time.Now()
+	d.b.Now = func() time.Time { // nothing here happens in the same millisecond
+		clock = clock.Add(2 * time.Millisecond)
+		return clock
+	}
 	addAgent(t, d.st, "boss", nil)
 	if err := d.st.SetState(t.Context(), bus.DecisionFormKey, `{"owners":["boss"]}`); err != nil {
 		t.Fatal(err)
@@ -859,12 +804,12 @@ func TestOnlyTheDeciderOrAnOwnerReplacesADecision(t *testing.T) {
 	_, err := decide("alice", bus.DecisionInput{Text: "Don't", Replaces: one})
 	refused(t, err, bus.ErrForbidden, "D1 was decided by bob; only bob or an owner can replace it. Record yours without --replaces")
 	// An owner who only records what a third agent said decides nothing.
-	_, err = decide("boss", bus.DecisionInput{Text: "Wait a day.", MessageID: told("carol", "boss"), Replaces: one})
+	_, err = decide("boss", bus.DecisionInput{MessageID: told("carol", "boss"), Replaces: one})
 	refused(t, err, bus.ErrForbidden, "only bob or an owner")
 	decided("alice", bus.DecisionInput{Text: "Don't"}) // beside it is fine
 
 	two := decided("bob", bus.DecisionInput{Text: "Ship it tomorrow", Replaces: one})
-	three := decided("alice", bus.DecisionInput{Text: "Wait a day.", MessageID: told("bob", "alice/alice-1"), Replaces: two})
+	three := decided("alice", bus.DecisionInput{MessageID: told("bob", "alice/alice-1"), Replaces: two})
 	decided("boss", bus.DecisionInput{Text: "Stop", Replaces: three})
 	for _, n := range []int64{0, -1} {
 		_, err := decide("boss", bus.DecisionInput{Text: "Stop", Replaces: &n})
@@ -884,5 +829,126 @@ func TestATagInACardFieldIsNotedAndRingsNobody(t *testing.T) {
 	res, err := d.set("alice", "alice-1", job, bus.CardInput{WaitsFor: &[]string{"a yes from @docs"}})
 	if err != nil || res.Note == "" {
 		t.Errorf("waits for: %+v, %v", res, err)
+	}
+}
+
+func TestAMessageIsRecordedWholeAndNothingElse(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	tell := func(content string) string {
+		t.Helper()
+		m, err := d.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/alice-1", Content: content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	decide := func(in bus.DecisionInput) (bus.BoardResult, error) {
+		return d.b.Decide(t.Context(), d.agent("alice"), job, in)
+	}
+	const no = "Do not install it tonight.\n\n  You asked: \"install it?\""
+	id := tell(no)
+	for _, in := range []bus.DecisionInput{{Text: "install it tonight."}, {Target: "v1"}, {Conditions: "a backup"}, {NotApproved: "the site"}} {
+		in.MessageID = id
+		_, err := decide(in)
+		refused(t, err, bus.ErrInvalid, "with --message the whole message is recorded", "leave out --message and it's recorded as yours")
+	}
+	if _, err := decide(bus.DecisionInput{MessageID: id}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := d.b.Card(t.Context(), d.agent("carol"), job, false)
+	if err != nil || len(c.Decisions) != 1 || c.Decisions[0].Text != no {
+		t.Errorf("the card holds %+v, %v", c.Decisions, err)
+	}
+	found, err := d.b.SearchBoard(t.Context(), d.agent("carol"), "install tonight")
+	if err != nil || len(found.Matches) != 1 || found.Matches[0].Hits[0].Decision.Text != no {
+		t.Errorf("the search finds %+v, %v", found, err)
+	}
+	if _, err := decide(bus.DecisionInput{MessageID: tell(strings.Repeat("é", 4000))}); err != nil {
+		t.Errorf("4,000 characters: %v", err)
+	}
+	_, err = decide(bus.DecisionInput{MessageID: tell(strings.Repeat("é", 4001))})
+	refused(t, err, bus.ErrInvalid, "too long to record; link it and record the decision in your own words")
+}
+
+func TestANoticeOrAnEmptyMessageIsNoDecision(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	for from, want := range map[string]string{bus.SystemSender: "a notice from birdie", bus.LegacySystemSender: "a notice from birdie", "bob": "is empty"} {
+		m := bus.Message{ID: "msg_" + from, ThreadID: "thr_1", From: from, To: "alice", Content: "Your message expired.", Status: bus.StatusQueued, CreatedAt: time.Now()}
+		if from == "bob" {
+			m.Content = " \n" // Bus.Send refuses this one
+		}
+		if err := d.st.InsertMessage(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		_, err := d.b.Decide(t.Context(), d.agent("alice"), job, bus.DecisionInput{MessageID: m.ID})
+		refused(t, err, bus.ErrInvalid, want)
+	}
+}
+
+func TestADecisionCountsFromWhenItWasSaid(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	start := time.Now().Truncate(time.Millisecond)
+	at := func(back time.Duration) { d.b.Now = func() time.Time { return start.Add(-back) } }
+	tell := func(back time.Duration, content string) string {
+		t.Helper()
+		at(back)
+		m, err := d.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/alice-1", Content: content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	record := func(id string, replaces *int64) (bus.BoardResult, error) {
+		return d.b.Decide(t.Context(), d.agent("alice"), job, bus.DecisionInput{MessageID: id, Replaces: replaces})
+	}
+	yes, no, later := tell(72*time.Hour, "Yes."), tell(48*time.Hour, "No."), tell(24*time.Hour, "Yes, now.")
+	at(0)
+	d1, err := record(no, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = record(yes, &d1.Decision.Number)
+	refused(t, err, bus.ErrInvalid, "D1 was said later than this message, so it can't be replaced by it")
+	_, err = record(no, &d1.Decision.Number)
+	refused(t, err, bus.ErrInvalid, "D1 was said at the same time as this message")
+	if _, err := record(yes, nil); err != nil { // D2, recorded last but said first
+		t.Fatal(err)
+	}
+	c, err := d.b.Card(t.Context(), d.agent("alice"), job, false)
+	if err != nil || len(c.Decisions) != 2 || c.Decisions[0].Text != "No." || c.Decisions[1].Text != "Yes." {
+		t.Fatalf("latest said first: %+v, %v", c.Decisions, err)
+	}
+	if old := c.Decisions[1]; !old.Said.Equal(start.Add(-72*time.Hour)) || !old.At.Equal(start) {
+		t.Errorf("said %v, recorded %v", old.Said, old.At)
+	}
+	if _, err := record(later, &d1.Decision.Number); err != nil {
+		t.Errorf("a newer message of the same agent: %v", err)
+	}
+}
+
+func TestOnlyBirdieMarksAPostAsItsOwn(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	d.post("carol", job, "state ready -> done")
+	if _, err := d.set("alice", "alice-1", job, with(bus.CardInput{}, "state", "running")); err != nil {
+		t.Fatal(err)
+	}
+	c, err := d.b.Card(t.Context(), d.agent("bob"), job, false)
+	if err != nil || len(c.Posts) != 3 || !c.Posts[0].Auto || c.Posts[1].Auto || !c.Posts[2].Auto {
+		t.Errorf("posts = %+v, %v", c.Posts, err)
+	}
+}
+
+func TestACardChangeRingsNobodyWhileTheOwnerStays(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("carol", "docs").Job.Number // rings bob, who holds docs
+	before := d.messages()
+	for _, in := range []bus.CardInput{with(bus.CardInput{}, "next", "a review"), with(bus.CardInput{}, "owner", "docs", "state", "running")} {
+		if res, err := d.set("carol", "carol-1", job, in); err != nil || len(res.Rings) != 0 || d.messages() != before {
+			t.Errorf("rings = %+v, %v", res.Rings, err)
+		}
 	}
 }

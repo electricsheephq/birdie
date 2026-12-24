@@ -571,12 +571,13 @@ birdie board show 1                               # the card, decisions, latest 
   `--state`, `--stands`, `--next`, `--target`, `--waits-for` (repeat it; it
   replaces the list) and `--link KIND=ADDRESS` (repeat it; it adds a link, and
   `KIND=` removes that kind). A link is an `https://` URL or an absolute path.
-- **A decision** belongs to whoever records it. To record somebody else's, pass
-  their message with `--message MSG_ID` and quote it word for word. The card then
-  names its sender, the message and who recorded it. A ring from the board can't
-  be quoted. Only the agent that decided, or an owner, can replace a decision
-  (`--replaces D1`). Read the message before
-  you rely on a quote: an excerpt can leave out what matters.
+- **A decision** belongs to whoever records it. To record somebody else's, give
+  their message instead of a text: `birdie board decide 1 --message MSG_ID`. The
+  whole message (up to 4,000 characters) is then shown as its sender's decision,
+  with its own time, its id and who recorded it, and becomes readable for every
+  agent on the board. You must have sent or received it, and a ring from the
+  board doesn't count. Only the agent that decided, or an owner, can replace a
+  decision (`--replaces D1`), and only with something said later.
 - Inside a Claude Code or Codex shell, birdie takes the agent and session from
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
   ring has no return address.

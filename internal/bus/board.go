@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,7 @@ const (
 	maxLinkText = 500
 	maxPost     = 500
 	maxTags     = 5
+	maxMessage  = 4000 // a message recorded as a decision
 
 	// BoardRingKey marks a message as a ring. It carries a card's title and
 	// post, which others may have written, so no decision can be quoted from it.
@@ -103,28 +105,32 @@ type Job struct {
 }
 
 type Post struct {
-	Number int64     `json:"number"`
-	Job    int64     `json:"job"`
-	By     Writer    `json:"by"`
-	Text   string    `json:"text"`
-	At     time.Time `json:"at"`
+	Number int64  `json:"number"`
+	Job    int64  `json:"job"`
+	By     Writer `json:"by"`
+	Text   string `json:"text"`
+	// Auto marks what birdie itself wrote about a change to the card.
+	Auto bool      `json:"auto"`
+	At   time.Time `json:"at"`
 }
 
 // Decision is what somebody decided about a job. Who decided is the writer, or
-// the sender of the birdie message it quotes; never what the text claims.
+// the sender of the birdie message it holds in full; never what the text claims.
 type Decision struct {
-	Number      int64     `json:"number"`
-	Job         int64     `json:"job"`
-	Who         Writer    `json:"who"`
-	Text        string    `json:"text"`
-	Target      string    `json:"target,omitempty"`
-	Conditions  string    `json:"conditions,omitempty"`
-	NotApproved string    `json:"not_approved,omitempty"`
-	MessageID   string    `json:"message_id,omitempty"`
-	Replaces    int64     `json:"replaces,omitempty"`
-	ReplacedBy  int64     `json:"replaced_by,omitempty"`
-	RecordedBy  Writer    `json:"recorded_by"`
-	At          time.Time `json:"at"`
+	Number      int64  `json:"number"`
+	Job         int64  `json:"job"`
+	Who         Writer `json:"who"`
+	Text        string `json:"text"`
+	Target      string `json:"target,omitempty"`
+	Conditions  string `json:"conditions,omitempty"`
+	NotApproved string `json:"not_approved,omitempty"`
+	MessageID   string `json:"message_id,omitempty"`
+	Replaces    int64  `json:"replaces,omitempty"`
+	ReplacedBy  int64  `json:"replaced_by,omitempty"`
+	// Said is when the message was sent, or else when the decision was recorded.
+	Said       time.Time `json:"said_at"`
+	RecordedBy Writer    `json:"recorded_by"`
+	At         time.Time `json:"at"`
 }
 
 // CardInput changes the fields that are set. WaitsFor replaces the list.
@@ -148,6 +154,8 @@ type PostInput struct {
 	Priority string `json:"priority,omitempty"`
 }
 
+// DecisionInput is a decision in the writer's own words, or a message, which is
+// recorded whole and takes no words beside it.
 type DecisionInput struct {
 	Session     string `json:"session,omitempty"`
 	Text        string `json:"text"`
@@ -616,7 +624,7 @@ func (b *Bus) OpenJob(ctx context.Context, a Agent, in CardInput) (BoardResult, 
 		return BoardResult{}, err
 	}
 	j.Updated, j.UpdatedBy = now, w
-	j, p, err := b.store.CreateJob(ctx, j, Post{By: w, At: now, Text: fmt.Sprintf("opened, state %s, owner @%s", j.State, j.Owner)})
+	j, p, err := b.store.CreateJob(ctx, j, Post{By: w, At: now, Auto: true, Text: fmt.Sprintf("opened, state %s, owner @%s", j.State, j.Owner)})
 	if err != nil {
 		return BoardResult{}, err
 	}
@@ -674,7 +682,7 @@ func (b *Bus) SetJob(ctx context.Context, a Agent, number int64, in CardInput) (
 		return BoardResult{}, fmt.Errorf("%w: nothing to change on job %d", ErrInvalid, number)
 	}
 	j.Updated, j.UpdatedBy = now, w
-	p, err := b.store.UpdateJob(ctx, j, Post{Job: number, By: w, At: now, Text: strings.Join(changes, "\n")})
+	p, err := b.store.UpdateJob(ctx, j, Post{Job: number, By: w, At: now, Auto: true, Text: strings.Join(changes, "\n")})
 	if err != nil {
 		return BoardResult{}, err
 	}
@@ -822,7 +830,8 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 	if err != nil {
 		return BoardResult{}, err
 	}
-	d := Decision{Job: number, Who: w, RecordedBy: w, MessageID: strings.TrimSpace(in.MessageID), At: b.now().UTC()}
+	now := b.now().UTC()
+	d := Decision{Job: number, Who: w, RecordedBy: w, MessageID: strings.TrimSpace(in.MessageID), Said: now, At: now}
 	for _, f := range []struct {
 		what  string
 		in    string
@@ -838,7 +847,11 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 			return BoardResult{}, err
 		}
 	}
-	if d.Text == "" {
+	own := d.Text != "" || d.Target != "" || d.Conditions != "" || d.NotApproved != ""
+	switch {
+	case d.MessageID != "" && own:
+		return BoardResult{}, fmt.Errorf("%w: with --message the whole message is recorded; to put it in your own words, leave out --message and it's recorded as yours", ErrInvalid)
+	case d.MessageID == "" && d.Text == "":
 		return BoardResult{}, fmt.Errorf("%w: a decision needs text", ErrInvalid)
 	}
 	j, err := b.job(ctx, number)
@@ -860,14 +873,14 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 		if m.Meta[BoardRingKey] != "" {
 			return BoardResult{}, fmt.Errorf("%w: %s is a ring from the board and holds other agents' words; the decision has to stand in a message of its own", ErrInvalid, m.ID)
 		}
-		// The sender is shown as who decided, so nothing may be recorded that they didn't write.
-		for _, f := range []struct{ what, text string }{
-			{"the decision", d.Text}, {"target", d.Target}, {"conditions", d.Conditions}, {"not approved", d.NotApproved},
-		} {
-			if !quotes(m.Content, f.text) {
-				return BoardResult{}, fmt.Errorf("%w: %s doesn't stand word for word in message %s; quote the message exactly, or leave out --message to record it as your own", ErrInvalid, f.what, m.ID)
-			}
+		// Whole or not at all: a part can say the opposite of what the sender wrote.
+		if strings.TrimSpace(m.Content) == "" {
+			return BoardResult{}, fmt.Errorf("%w: message %s is empty", ErrInvalid, m.ID)
 		}
+		if utf8.RuneCountInString(m.Content) > maxMessage {
+			return BoardResult{}, fmt.Errorf("%w: message %s is too long to record; link it and record the decision in your own words", ErrInvalid, m.ID)
+		}
+		d.Text, d.Said = m.Content, m.CreatedAt
 		d.Who = Writer{Agent: m.From, Session: m.FromSession}
 	}
 	b.boardMu.Lock()
@@ -889,33 +902,18 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 		if by := decisions[i].Who.Agent; by != d.Who.Agent && !b.configuredOwner(ctx, d.Who.Agent) {
 			return BoardResult{}, fmt.Errorf("%w: D%d was decided by %s; only %s or an owner can replace it. Record yours without --replaces", ErrForbidden, d.Replaces, by, by)
 		}
+		if said := decisions[i].Said; !said.Before(d.Said) {
+			when := "later than"
+			if said.Equal(d.Said) {
+				when = "at the same time as"
+			}
+			return BoardResult{}, fmt.Errorf("%w: D%d was said %s this message, so it can't be replaced by it", ErrInvalid, d.Replaces, when)
+		}
 	}
 	if d, err = b.store.AddDecision(ctx, d); err != nil {
 		return BoardResult{}, err
 	}
 	return BoardResult{Job: j, Decision: &d}, nil
-}
-
-// quotes reports whether quote stands in content as whole words. Only runs of
-// whitespace are taken as equal. What touches the quote without a space may
-// be punctuation, but not more of a word: "approved" isn't in "non-approved".
-func quotes(content, quote string) bool {
-	content, quote = strings.Join(strings.Fields(content), " "), strings.Join(strings.Fields(quote), " ")
-	for at := 0; ; {
-		i := strings.Index(content[at:], quote)
-		if i < 0 {
-			return false
-		}
-		at += i
-		before, after := content[:at], content[at+len(quote):]
-		before = before[strings.LastIndexByte(before, ' ')+1:]
-		after, _, _ = strings.Cut(after, " ")
-		if quote == "" || !strings.ContainsFunc(before+after, wordRune) {
-			return true
-		}
-		_, size := utf8.DecodeRuneInString(content[at:])
-		at += size
-	}
 }
 
 func (b *Bus) job(ctx context.Context, number int64) (Job, error) {
@@ -926,7 +924,7 @@ func (b *Bus) job(ctx context.Context, number int64) (Job, error) {
 	return j, err
 }
 
-// decisions lists a job's decisions (all jobs' for 0), oldest first, each with the one that replaced it.
+// decisions lists a job's decisions (all jobs' for 0), latest said first, each with the one that replaced it.
 func (b *Bus) decisions(ctx context.Context, number int64) ([]Decision, error) {
 	list, err := b.store.Decisions(ctx, number)
 	if err != nil {
@@ -941,6 +939,9 @@ func (b *Bus) decisions(ctx context.Context, number int64) ([]Decision, error) {
 			list[i].ReplacedBy = d.Number
 		}
 	}
+	slices.SortFunc(list, func(x, y Decision) int {
+		return cmp.Or(y.Said.Compare(x.Said), cmp.Compare(y.Number, x.Number))
+	})
 	return list, nil
 }
 
@@ -1079,7 +1080,7 @@ func (b *Bus) SearchBoard(ctx context.Context, a Agent, query string) (BoardSear
 	for _, j := range jobs {
 		look(j.Number, BoardHit{Where: "card"}, append([]string{j.Title, j.DoneWhen, j.Stands, j.Next, strings.Join(j.WaitsFor, "; "), j.Target}, linkAddresses(j)...)...)
 	}
-	for _, d := range slices.Backward(decisions) {
+	for _, d := range decisions {
 		look(d.Job, BoardHit{Where: "decision", Decision: &d}, d.Text, d.Target, d.Conditions, d.NotApproved)
 	}
 	for _, p := range slices.Backward(posts) {

@@ -36,9 +36,10 @@ trusts that machine's user account. It is not built to separate users.
   of itself. birdie takes the agent from its token.
 - **Roles are set only with `birdie role`**, which opens the database. No API
   route sets one.
-- **Decisions on the board** name the agent that recorded them, or the sender of
-  the message they quote word for word. An excerpt can still mislead, so the
-  message id is always shown. birdie doesn't act on decisions.
+- **Decisions on the board** name the agent that recorded them, or name the
+  sender of the message they hold in full. Recording a message makes all of it
+  readable for every agent on the board, and its sender or its recipient can do
+  that. birdie doesn't act on decisions.
 - **Loops:** one agent may send another 12 messages in 10 minutes
   (`serve --loop-limit`). ACP agents stop answering a thread after 10 replies
   (`agent add --max-replies`).

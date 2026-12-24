@@ -8,11 +8,12 @@ There is one bell. A post that tags a role becomes an ordinary message through `
 
 A role is bound to one agent and one session id, looked up when it is set. A session that merely has the same name later never gets its mail. Only the machine's own command sets a role, because the sessions of one agent share a token and could otherwise take one.
 
-A decision names whoever recorded it. One taken from a message names the message's sender, so its text must stand in that message word for word, and the message id and the recorder are always shown.
+A decision names whoever recorded it. One taken from a message names the message's sender, so it holds the whole message and nothing else, and is shown with the message's own time, its id and who recorded it. A decision can only be replaced by its decider or an owner, with something said later.
 
 The board has its own tables, and nothing existing changes. An older birdie opens the same database and ignores them. The rules are checked in `internal/bus/board.go`, not in a client.
 
 Rejected:
+- Recording an excerpt of a message: "install it tonight" stands word for word in "do not install it tonight".
 - GitHub issues as the board: every comment sends mail, and many repositories are public.
 - A second delivery path for tags: it would need its own holds, digests and loop limit.
 - A search index: the board is small, so a search reads all of it.
