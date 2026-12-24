@@ -41,10 +41,10 @@ func writeTranscript(t *testing.T, folder, text string) {
 }
 
 func TestABusyClaudeWhoseTurnIsOverCountsAsIdle(t *testing.T) {
-	started := promptAt(50 * time.Second)
-	over := started + answerAt(20*time.Second, "end_turn")
-	sidechain := strings.Replace(answerAt(20*time.Second, "end_turn"), `"isSidechain":false`, `"isSidechain":true`, 1)
-	padding := strings.Repeat(entryAt(55*time.Second, "system", `,"content":"`+strings.Repeat("x", 1000)+`"`), 400)
+	started := promptAt(55 * time.Second)
+	over := started + answerAt(40*time.Second, "end_turn")
+	sidechain := strings.Replace(answerAt(40*time.Second, "end_turn"), `"isSidechain":false`, `"isSidechain":true`, 1)
+	padding := strings.Repeat(entryAt(58*time.Second, "system", `,"content":"`+strings.Repeat("x", 1000)+`"`), 400)
 	huge := `,"message":{"content":"` + strings.Repeat("x", transcriptTail) + `","stop_reason":"end_turn"}`
 	for name, c := range map[string]struct {
 		text string
@@ -52,22 +52,22 @@ func TestABusyClaudeWhoseTurnIsOverCountsAsIdle(t *testing.T) {
 	}{
 		"turn over":                       {over, true},
 		"turn over in a long transcript":  {padding + over, true},
-		"turn over, then notes on it":     {over + entryAt(20*time.Second, "attachment", `,"attachment":{"type":"hook_success"}`) + entryAt(17*time.Second, "system", `,"subtype":"turn_duration"`) + bookkeeping, true},
-		"turn running":                    {over + promptAt(16*time.Second), false},
-		"tool call pending":               {started + answerAt(20*time.Second, "tool_use"), false},
-		"end_turn 12 seconds ago":         {started + answerAt(12*time.Second, "end_turn"), false},
-		"end_turn followed after 12 s":    {started + answerAt(40*time.Second, "end_turn") + answerAt(28*time.Second, "tool_use"), false},
+		"turn over, then notes on it":     {over + entryAt(40*time.Second, "attachment", `,"attachment":{"type":"hook_success"}`) + entryAt(37*time.Second, "system", `,"subtype":"turn_duration"`) + bookkeeping, true},
+		"turn running":                    {over + promptAt(35*time.Second), false},
+		"tool call pending":               {started + answerAt(40*time.Second, "tool_use"), false},
+		"end_turn 26 seconds ago":         {started + answerAt(26*time.Second, "end_turn"), false},
+		"end_turn followed after 15 s":    {started + answerAt(50*time.Second, "end_turn") + answerAt(35*time.Second, "tool_use"), false},
 		"end_turn older than the status":  {answerAt(61*time.Second, "end_turn"), false},
 		"message waiting for a Stop hook": {over + `{"type":"queue-operation","operation":"enqueue","sessionId":"desk"}` + "\n", false},
-		"last line half written":          {over + strings.TrimSuffix(promptAt(16*time.Second), "\"}\n"), false},
+		"last line half written":          {over + strings.TrimSuffix(promptAt(35*time.Second), "\"}\n"), false},
 		"last line without its newline":   {strings.TrimSuffix(over, "\n"), false},
 		"last entry not JSON":             {over + "made up\n", false},
-		"huge last entry":                 {started + entryAt(20*time.Second, "assistant", huge), false},
+		"huge last entry":                 {started + entryAt(40*time.Second, "assistant", huge), false},
 		"another conversation":            {strings.ReplaceAll(over, `"desk"`, `"old"`), false},
 		"sidechain entry last":            {over + sidechain, false},
 		"only a sidechain ended":          {started + sidechain, false},
-		"unknown part of the chain":       {over + entryAt(16*time.Second, "something-new", ""), false},
-		"no time":                         {started + strings.Replace(answerAt(20*time.Second, "end_turn"), `"timestamp"`, `"when"`, 1), false},
+		"unknown part of the chain":       {over + entryAt(35*time.Second, "something-new", ""), false},
+		"no time":                         {started + strings.Replace(answerAt(40*time.Second, "end_turn"), `"timestamp"`, `"when"`, 1), false},
 		"no conversation in it":           {bookkeeping, false},
 		"empty":                           {"", false},
 	} {
@@ -133,7 +133,7 @@ func claudeWithStatus(t *testing.T, status string) func(over bool) {
 		if err != nil || at != wantAt || info.State != wantState || info.ID != "desk" {
 			t.Fatalf("position = %q, %v, session = %+v, want %s and %s", at, err, info, wantAt, wantState)
 		}
-		if ago := time.Since(info.ActiveAt); over && (ago < 19*time.Second || ago > 40*time.Second) {
+		if ago := time.Since(info.ActiveAt); over && (ago < 39*time.Second || ago > 59*time.Second) {
 			t.Fatalf("active %s ago, want since the turn's end", ago)
 		}
 	}
@@ -150,7 +150,7 @@ func TestAP1ReachesAClaudeWhoseSubagentStillRuns(t *testing.T) {
 	f := newClaudeInbox(t, "idle")
 	poll := f.poll(t, "boundary")
 	f.busyFor(time.Minute)
-	writeTranscript(t, "-made-up", promptAt(50*time.Second)+answerAt(20*time.Second, "end_turn"))
+	writeTranscript(t, "-made-up", promptAt(55*time.Second)+answerAt(40*time.Second, "end_turn"))
 	poll.resume <- nil
 	poll = f.poll(t, "boundary")
 	p1 := f.send(t, "alice", "p1", "answer")
@@ -165,7 +165,7 @@ func TestAP1WaitsForARunningTurnOfAClaudeWithASubagent(t *testing.T) {
 	f := newClaudeInbox(t, "idle")
 	poll := f.poll(t, "boundary")
 	f.busyFor(time.Minute)
-	over := promptAt(50*time.Second) + answerAt(20*time.Second, "end_turn")
+	over := promptAt(55*time.Second) + answerAt(40*time.Second, "end_turn")
 	writeTranscript(t, "-made-up", over)
 	poll.resume <- nil
 	poll = f.poll(t, "boundary")

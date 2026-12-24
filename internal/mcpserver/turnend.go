@@ -13,9 +13,9 @@ import (
 // over. The session's transcript tells the two apart.
 
 // turnQuiet is how long nothing may follow an end_turn before the turn counts
-// as over. A turn can go on after one: a Stop hook sends it on, or the model
-// adds to its answer, 12 seconds later at most in 1,097 finished turns.
-const turnQuiet = 15 * time.Second
+// as over. A turn can go on after one: its last answer is still growing, 25.4
+// seconds later at most in 36,398 finished turns, or a Stop hook sends it on.
+const turnQuiet = 30 * time.Second
 
 // transcriptTail is how much of the transcript's end is read. Transcripts grow
 // to hundreds of megabytes.
