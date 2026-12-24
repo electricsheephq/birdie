@@ -457,8 +457,9 @@ func (s *SQLite) HasNotice(ctx context.Context, threadID, agent, kind string) (b
 	return exists, err
 }
 
-// receiver is the session that has message m: the one that took it, else the one it's for.
-const receiver = `CASE WHEN m.taken_by != '' AND m.status != 'queued' THEN m.taken_by ELSE m.to_session END`
+// receiver is the session that has message m: the one that took it, unless its
+// sender took it back, else the one it's for.
+const receiver = `CASE WHEN m.taken_by != '' AND NOT (m.sender = m.recipient AND m.taken_by = m.from_session) AND m.status != 'queued' THEN m.taken_by ELSE m.to_session END`
 
 func (s *SQLite) Receiver(ctx context.Context, id string) (string, error) {
 	var session string

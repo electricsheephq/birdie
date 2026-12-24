@@ -354,3 +354,25 @@ func TestAReplyToANoteToOneselfAnswersIt(t *testing.T) {
 		t.Fatalf("state %q, want replied", r.State)
 	}
 }
+
+func TestAFollowUpStillGoesToAClosedSessionWhoseMailTheSenderTookBack(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	report(t, b, "bob", "id-a", "a", bus.TierPush, now)
+	report(t, b, "bob", "id-b", "b", bus.TierPush, now)
+	first := holdSend(t, b, "bob", bus.SendInput{To: "bob/b", FromSession: "id-a", Content: "text"})
+	if err := b.EndSession(t.Context(), "bob", "id-b"); err != nil {
+		t.Fatal(err)
+	}
+	// With birdie's note that the other session closed.
+	got, err := b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "id-a", Thread: first.ThreadID})
+	if err != nil || len(got) == 0 || got[0].ID != first.ID {
+		t.Fatalf("took %+v, %v, want its own message first", got, err)
+	}
+	for _, in := range []bus.SendInput{{To: "bob", ThreadID: first.ThreadID}, {InReplyTo: first.ID}} {
+		in.FromSession, in.Content = "id-a", "one more thing"
+		if got := holdSend(t, b, "bob", in); got.ToSession != "id-b" {
+			t.Errorf("%+v went to %q, want id-b", in, got.ToSession)
+		}
+	}
+}
