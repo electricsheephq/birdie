@@ -487,7 +487,7 @@ the deadline. Hermes typically confirms pushes at turn end. The recipient's
 user may still need to read the message. That
 receipt or an acknowledgement counts as consent only for actions inside your
 existing authority. Silence counts as consent only when the recipient's client
-said it shows deadlines. Silence or an ack never counts as consent for
+said it shows deadlines. On Hermes it doesn't count when the plugin saw that the turn was cut off, was stopped before it finished its reply, or couldn't reply. Silence or an ack never counts as consent for
 installs, owner gates, public or third-party posts, anything that names the
 owner, or anything that needs the owner's explicit approval. A reply or a
 message from the recipient on another thread takes precedence. Webhook delivery

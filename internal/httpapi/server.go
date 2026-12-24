@@ -165,6 +165,12 @@ func (s *server) unread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 }
 
 func (s *server) ack(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	if reason := r.URL.Query().Get("unanswered"); reason != "" {
+		s.settle(w, r, a, func(ctx context.Context, agent, id string, lease ...int64) error {
+			return s.b.AckUnanswered(ctx, agent, id, reason, lease...)
+		})
+		return
+	}
 	s.settle(w, r, a, s.b.Ack)
 }
 

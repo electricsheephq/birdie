@@ -315,6 +315,33 @@ func TestAnswersToAnEndedAskerGoToTheExplicitRunningSession(t *testing.T) {
 	}
 }
 
+// A session without birdie can still send from the command line, and then nothing says where an answer goes.
+func TestAnAnswerWithoutAReturnAddressSaysThatNoOneGetsIt(t *testing.T) {
+	ctx := t.Context()
+	b, st := newBus(t)
+	addAgent(t, st, "eva", nil)
+	addAgent(t, st, "claude", nil)
+	report(t, b, "claude", "one", "one", bus.TierPush, time.Now())
+	report(t, b, "claude", "two", "two", bus.TierPush, time.Now())
+	q, err := b.Send(ctx, "claude", bus.SendInput{To: "eva", Content: "question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := b.Send(ctx, "eva", bus.SendInput{InReplyTo: q.ID, Content: "yes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.Note, "no open session gets this by itself") || !strings.Contains(a.Note, "wait_for_reply on this thread") {
+		t.Errorf("note = %q", a.Note)
+	}
+	if got := take(t, b, "claude", "one"); len(got) != 0 {
+		t.Errorf("an inbox check got %+v", got)
+	}
+	if got, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "claude", Session: "one", Thread: q.ThreadID, Lease: time.Minute}); err != nil || len(got) != 1 {
+		t.Errorf("a wait on the thread got %+v, %v", got, err)
+	}
+}
+
 // An answer sent after its session closed must not reach a session opened
 // since, however recent: issue #1.
 func TestAnswerToAClosedSessionWaitsForIt(t *testing.T) {
@@ -336,7 +363,7 @@ func TestAnswerToAClosedSessionWaitsForIt(t *testing.T) {
 	if err != nil || a.ToSession != "oneshot" {
 		t.Fatalf("answer = %+v, %v", a, err)
 	}
-	if !strings.Contains(a.Note, "oneshot is no longer open") || !strings.Contains(a.Note, "unless one waits on this thread") {
+	if !strings.Contains(a.Note, "oneshot has no birdie right now") || !strings.Contains(a.Note, "unless one waits on this thread") {
 		t.Fatalf("note = %q", a.Note)
 	}
 

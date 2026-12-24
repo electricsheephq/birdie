@@ -888,24 +888,16 @@ var defangMessage = strings.NewReplacer("<"+messageTag, "<_"+messageTag, "</"+me
 const informationFooter = "For information: reply only if it needs something from you."
 
 func triageInformation(m bus.Message) bool {
-	kind := m.Meta["kind"]
-	// Questions and deadlines keep their own instructions, whatever kind the sender gave them.
-	return m.Digest && informational(m, kind)
-}
-
-func informational(m bus.Message, kind string) bool {
-	return !bus.IsSystemSender(m.From) && !bus.AsksQuestions(m) && m.Meta["proceed_at"] == "" && (kind == "fyi" || kind == "status")
+	return m.Digest && bus.Informational(m)
 }
 
 // noReplyNeeded is what an fyi or status message says instead of asking for an answer, or "" if
-// it may need one: it names a wanted result, is urgent, or reports a problem. Birdie infers some
-// kinds, so this can't say that the sender chose it.
+// it may need one. Birdie infers some kinds, so this can't say that the sender chose it.
 func noReplyNeeded(m bus.Message) string {
-	kind, state := m.Meta["kind"], m.Meta["state"]
-	if !informational(m, kind) || m.Meta["wanted"] != "" || m.Priority == "p0" || state == "blocked" || state == "failing" {
+	if !bus.NeedsNoReply(m) {
 		return ""
 	}
-	return fmt.Sprintf("This is marked %s, so it needs no reply unless it asks you for something or you object.", kind)
+	return fmt.Sprintf("This is marked %s, so it needs no reply unless it asks you for something or you object.", m.Meta["kind"])
 }
 
 func triageNotes(m bus.Message) string {
