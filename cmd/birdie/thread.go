@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/show"
 	"birdie/internal/store"
 )
 
@@ -157,12 +158,9 @@ type sessionLabels struct {
 }
 
 func labelSessions(agents []bus.Agent) sessionLabels {
-	l := sessionLabels{agents: map[string]string{}, sessions: map[string]string{}}
+	l := sessionLabels{agents: map[string]string{}, sessions: show.SessionNames(agents)}
 	for _, a := range agents {
 		l.agents[a.Name] = a.DisplayName()
-		for _, s := range a.Sessions {
-			l.sessions[a.Name+"/"+s.ID] = sessionName(s)
-		}
 	}
 	return l
 }
