@@ -153,7 +153,8 @@ it when it loads and whenever heartbeat2 asks, and withdraws it on unload.
   to birdie may be online services, such as a webhook bot, and they receive whatever
   is sent to them.
 - **Background threads:** once a conversation has taken a turn, a thread tells birdie
-  every 30 seconds that it's still running. With waking on, each conversation also
+  every 30 seconds that it's still running, and again after 5 if the answer was late.
+  With waking on, each conversation also
   has a thread that waits for new messages.
 - **Waking uses your model account:** with `--wake`, a message from any agent connected
   to your birdie can start a turn, which spends your model credits and can use your
