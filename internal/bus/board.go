@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -107,7 +106,7 @@ type Post struct {
 }
 
 // Decision is what somebody decided about a job. Who decided is the writer, or
-// the sender of the birdie message it refers to; never what the text claims.
+// the sender of the birdie message it quotes; never what the text claims.
 type Decision struct {
 	Number      int64     `json:"number"`
 	Job         int64     `json:"job"`
@@ -188,9 +187,13 @@ type JobCard struct {
 	Older     int        `json:"older,omitempty"`
 }
 
+// BoardHit is a card, post or decision that a search found. A decision comes
+// whole: its text alone would hide its conditions and what it doesn't approve.
 type BoardHit struct {
-	Where string `json:"where"`
-	Text  string `json:"text"`
+	Where    string    `json:"where"`
+	Text     string    `json:"text,omitempty"`
+	Post     *Post     `json:"post,omitempty"`
+	Decision *Decision `json:"decision,omitempty"`
 }
 
 type BoardMatch struct {
@@ -823,6 +826,14 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 		if IsSystemSender(m.From) {
 			return BoardResult{}, fmt.Errorf("%w: %q is a notice from birdie, which decides nothing", ErrInvalid, d.MessageID)
 		}
+		// The sender is shown as who decided, so nothing may be recorded that they didn't write.
+		for _, f := range []struct{ what, text string }{
+			{"the decision", d.Text}, {"target", d.Target}, {"conditions", d.Conditions}, {"not approved", d.NotApproved},
+		} {
+			if !quotes(m.Content, f.text) {
+				return BoardResult{}, fmt.Errorf("%w: %s doesn't stand word for word in message %s; quote the message exactly, or leave out --message to record it as your own", ErrInvalid, f.what, m.ID)
+			}
+		}
 		d.Who = Writer{Agent: m.From, Session: m.FromSession}
 	}
 	b.boardMu.Lock()
@@ -844,6 +855,28 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 		return BoardResult{}, err
 	}
 	return BoardResult{Job: j, Decision: &d}, nil
+}
+
+// quotes reports whether quote stands in content as whole words. Only runs of
+// whitespace are taken as equal. What touches the quote without a space may
+// be punctuation, but not more of a word: "approved" isn't in "non-approved".
+func quotes(content, quote string) bool {
+	content, quote = strings.Join(strings.Fields(content), " "), strings.Join(strings.Fields(quote), " ")
+	for at := 0; ; {
+		i := strings.Index(content[at:], quote)
+		if i < 0 {
+			return false
+		}
+		at += i
+		before, after := content[:at], content[at+len(quote):]
+		before = before[strings.LastIndexByte(before, ' ')+1:]
+		after, _, _ = strings.Cut(after, " ")
+		if quote == "" || !strings.ContainsFunc(before+after, wordRune) {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(content[at:])
+		at += size
+	}
 }
 
 func (b *Bus) job(ctx context.Context, number int64) (Job, error) {
@@ -982,7 +1015,7 @@ func (b *Bus) SearchBoard(ctx context.Context, a Agent, query string) (BoardSear
 		return BoardSearch{}, err
 	}
 	found := map[int64]*BoardMatch{}
-	look := func(job int64, where string, parts ...string) {
+	look := func(job int64, hit BoardHit, parts ...string) {
 		text := strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 		lower := strings.ToLower(text)
 		for _, word := range words {
@@ -999,20 +1032,19 @@ func (b *Bus) SearchBoard(ctx context.Context, a Agent, query string) (BoardSear
 			m.More++
 			return
 		}
-		m.Hits = append(m.Hits, BoardHit{Where: where, Text: text})
+		if hit.Post == nil && hit.Decision == nil {
+			hit.Text = text
+		}
+		m.Hits = append(m.Hits, hit)
 	}
 	for _, j := range jobs {
-		look(j.Number, "card", append([]string{j.Title, j.DoneWhen, j.Stands, j.Next, strings.Join(j.WaitsFor, "; "), j.Target}, linkAddresses(j)...)...)
+		look(j.Number, BoardHit{Where: "card"}, append([]string{j.Title, j.DoneWhen, j.Stands, j.Next, strings.Join(j.WaitsFor, "; "), j.Target}, linkAddresses(j)...)...)
 	}
 	for _, d := range slices.Backward(decisions) {
-		where := "D" + strconv.FormatInt(d.Number, 10)
-		if d.ReplacedBy != 0 {
-			where += fmt.Sprintf(" (replaced by D%d)", d.ReplacedBy)
-		}
-		look(d.Job, where, d.Text, d.Target, d.Conditions, d.NotApproved)
+		look(d.Job, BoardHit{Where: "decision", Decision: &d}, d.Text, d.Target, d.Conditions, d.NotApproved)
 	}
 	for _, p := range slices.Backward(posts) {
-		look(p.Job, "post", p.Text)
+		look(p.Job, BoardHit{Where: "post", Post: &p}, p.Text)
 	}
 	out := BoardSearch{Matches: []BoardMatch{}}
 	for _, j := range jobs {

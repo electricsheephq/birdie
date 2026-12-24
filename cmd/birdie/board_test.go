@@ -189,9 +189,50 @@ func TestAJobGoesFromOpenToDoneOnARealDaemon(t *testing.T) {
 	wantText(t, out, "needs a link of kind result")
 	m.run(asAlice, "board", "set", "1", "--session", "a1", "--state", "done", "--link", "result=https://example.com/guide")
 	wantText(t, m.run(asAlice, "board"), "No jobs match")
-	wantText(t, m.run(asAlice, "board", "--all"), boardData, "1 · done · owner/name · @lead · Write the guide · ")
+	wantText(t, m.run(asAlice, "board", "--all"), boardData, "1 · done · owner/name · @lead (alice/a1-desk, here) · Write the guide · ")
 	card := m.run(asClaude, "board", "show", "1")
 	wantText(t, card, "State: done", "Link result: https://example.com/guide", "state ready -> done", "@maintainer-docs please check the outline.")
+}
+
+func TestAQuotedDecisionNamesItsRecorderEverywhere(t *testing.T) {
+	m := newMachine(t)
+	m.run(nil, "agent", "add", "alice")
+	m.run(nil, "agent", "add", "bob")
+	m.serve("")
+	m.client("alice", "a1")
+	bob := m.client("bob", "b1")
+	m.run(nil, "role", "set", "lead", "alice/a1")
+	asAlice := []string{"BIRDIE_NAME=alice"}
+	m.run(asAlice, "board", "open", "--session", "a1", "--title", "T", "--done-when", "D", "--owner", "lead")
+	msg, err := bob.Send(context.Background(), bus.SendInput{To: "alice/a1", Content: "NO. Not on the 27th, install nothing."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := m.try(asAlice, "board", "decide", "1", "Yes, install it now, everything approved.", "--message", msg.ID); err == nil || !strings.Contains(out, "quote the message exactly") {
+		t.Errorf("words that bob never wrote: %v\n%s", err, out)
+	}
+	recorded := m.run(asAlice, "board", "decide", "1", "Not on the 27th, install nothing.", "--message", msg.ID, "--session", "a1")
+	wantText(t, recorded, "decided by bob/b1 (recorded by alice/a1, quoted from "+msg.ID+")")
+	by := "bob · b1-desk (recorded by alice · a1-desk, quoted from " + msg.ID + ")"
+	wantText(t, m.run(asAlice, "board", "show", "1"), "D1 · "+by)
+	wantText(t, m.run(asAlice, "board", "search", "27th"), "D1 · "+by)
+}
+
+func TestADecisionAlwaysLabelsWhatIsNotApproved(t *testing.T) {
+	m := newMachine(t)
+	m.run(nil, "agent", "add", "alice")
+	m.serve("")
+	m.client("alice", "a1")
+	m.run(nil, "role", "set", "lead", "alice/a1")
+	asAlice := []string{"BIRDIE_NAME=alice"}
+	m.run(asAlice, "board", "open", "--session", "a1", "--title", "T", "--done-when", "D", "--owner", "lead", "--waits-for", "a review", "--waits-for", "a key")
+	m.run(asAlice, "board", "decide", "1", "We ship on Friday", "--conditions", "checks are green "+strings.Repeat("and more ", 40), "--not-approved", "a weekend release")
+	m.run(asAlice, "board", "decide", "1", "We ship on Monday", "--replaces", "D1")
+	today := time.Now().Format(time.DateOnly)
+	wants := []string{"D1 (replaced by D2) · alice · " + today, "We ship on Friday\n", "Conditions: checks are green", "NOT approved: a weekend release"}
+	wantText(t, m.run(asAlice, "board", "search", "Friday"), wants...)
+	wantText(t, m.run(asAlice, "board", "show", "1"), wants...)
+	wantText(t, m.run(asAlice, "board"), "@lead (alice/a1-desk, here) · T · waits for: a review; a key · ")
 }
 
 func TestARingWithoutASessionSaysThatNoAnswerComesBack(t *testing.T) {

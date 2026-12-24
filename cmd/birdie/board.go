@@ -73,7 +73,7 @@ func boardCmd(ctx context.Context, args []string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		printBoardSearch(w, found, time.Now())
+		printBoardSearch(w, found, agentLabels(ctx, c), time.Now())
 		return nil
 	case "show":
 		all := fs.Bool("all", false, "every post, not only the latest")
@@ -166,7 +166,7 @@ func boardCmd(ctx context.Context, args []string, w io.Writer) error {
 		fs.StringVar(&in.Target, "target", "", "what it is about (repo@sha, PR, version)")
 		fs.StringVar(&in.Conditions, "conditions", "", "what must hold")
 		fs.StringVar(&in.NotApproved, "not-approved", "", "what it leaves out")
-		fs.StringVar(&in.MessageID, "message", "", "the birdie message that holds the decision; its sender is shown as who decided")
+		fs.StringVar(&in.MessageID, "message", "", "the birdie message that holds the decision, quoted word for word; its sender is shown as who decided")
 		fs.Func("replaces", "the decision this one replaces, such as D7", func(s string) (err error) {
 			in.Replaces, err = strconv.ParseInt(strings.TrimLeft(s, "Dd"), 10, 64)
 			return err
@@ -188,7 +188,8 @@ func boardCmd(ctx context.Context, args []string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		printBoardResult(w, fmt.Sprintf("recorded D%d on job %d, decided by %s; nobody was rung", res.Decision.Number, number, res.Decision.Who), res, note)
+		printBoardResult(w, fmt.Sprintf("recorded D%d on job %d, decided by %s; nobody was rung", res.Decision.Number, number,
+			decidedBy(res.Decision.Who, res.Decision.RecordedBy, res.Decision.MessageID, bus.Writer.String)), res, note)
 		return nil
 	}
 	return errors.New(boardUsage)
@@ -314,13 +315,26 @@ func printBoardResult(w io.Writer, done string, res bus.BoardResult, note string
 }
 
 func roleTag(j bus.Job) string {
-	switch {
-	case j.Holder == nil:
+	if j.Holder == nil {
 		return "@" + j.Owner + " (nobody holds it)"
-	case !j.Holder.Here:
-		return "@" + j.Owner + " (away)"
 	}
-	return "@" + j.Owner
+	return fmt.Sprintf("@%s (%s, %s)", j.Owner, holderName(*j.Holder), hereOrAway(*j.Holder))
+}
+
+// holderName is short: the address with the whole id is in birdie board roles.
+func holderName(r bus.Role) string {
+	name := r.Agent
+	if r.SessionName != "" {
+		name += "/" + r.SessionName
+	}
+	return name
+}
+
+func hereOrAway(r bus.Role) string {
+	if r.Here {
+		return "here"
+	}
+	return "away"
 }
 
 func jobLine(j bus.Job, now time.Time) string {
@@ -329,12 +343,14 @@ func jobLine(j bus.Job, now time.Time) string {
 		parts = append(parts, printable(j.Repo, false))
 	}
 	text := printable(j.Title, false)
-	if j.State == bus.JobWaiting && len(j.WaitsFor) > 0 {
-		text += ", waits for " + clip(printable(strings.Join(j.WaitsFor, "; "), false), 100)
-	} else if j.Stands != "" {
+	if j.Stands != "" {
 		text += ", " + clip(printable(j.Stands, false), 100)
 	}
-	return strings.Join(append(parts, roleTag(j), text, ago(now, j.Updated)), " · ")
+	parts = append(parts, roleTag(j), text)
+	if len(j.WaitsFor) > 0 {
+		parts = append(parts, "waits for: "+clip(printable(strings.Join(j.WaitsFor, "; "), false), 100))
+	}
+	return strings.Join(append(parts, ago(now, j.Updated)), " · ")
 }
 
 func printBoard(w io.Writer, list bus.BoardList, f bus.BoardFilter, now time.Time) {
@@ -355,7 +371,7 @@ func printBoard(w io.Writer, list bus.BoardList, f bus.BoardFilter, now time.Tim
 	}
 }
 
-func printBoardSearch(w io.Writer, found bus.BoardSearch, now time.Time) {
+func printBoardSearch(w io.Writer, found bus.BoardSearch, labels sessionLabels, now time.Time) {
 	if len(found.Matches) == 0 {
 		fmt.Fprintln(w, "Nothing on the board has all of these words.")
 		return
@@ -364,7 +380,14 @@ func printBoardSearch(w io.Writer, found bus.BoardSearch, now time.Time) {
 	for _, m := range found.Matches {
 		fmt.Fprintln(w, jobLine(m.Job, now))
 		for _, h := range m.Hits {
-			fmt.Fprintf(w, "   %s: %s\n", h.Where, clip(printable(h.Text, false), 300))
+			switch {
+			case h.Decision != nil:
+				printDecision(w, "   ", *h.Decision, labels.writer, 200, now)
+			case h.Post != nil:
+				fmt.Fprintf(w, "   post · %s · %s: %s\n", labels.writer(h.Post.By), ago(now, h.Post.At), clip(printable(h.Post.Text, false), 300))
+			default:
+				fmt.Fprintf(w, "   %s: %s\n", h.Where, clip(printable(h.Text, false), 300))
+			}
 		}
 		if m.More > 0 {
 			fmt.Fprintf(w, "   +%d more in job %d\n", m.More, m.Job.Number)
@@ -375,13 +398,53 @@ func printBoardSearch(w io.Writer, found bus.BoardSearch, now time.Time) {
 	}
 }
 
+func (l sessionLabels) writer(w bus.Writer) string { return l.of(w.Agent, w.Session) }
+
+// printDecision always labels the conditions and what isn't approved, so
+// neither reads as part of the yes. A limit shortens each on its own.
+func printDecision(w io.Writer, indent string, d bus.Decision, who func(bus.Writer) string, limit int, now time.Time) {
+	replaced := ""
+	if d.ReplacedBy != 0 {
+		replaced = fmt.Sprintf(" (replaced by D%d)", d.ReplacedBy)
+	}
+	fmt.Fprintf(w, "%sD%d%s · %s · %s, %s\n", indent, d.Number, replaced, decidedBy(d.Who, d.RecordedBy, d.MessageID, who),
+		d.At.Local().Format("2006-01-02 15:04"), ago(now, d.At))
+	for _, f := range [][2]string{{"", d.Text}, {"Target: ", d.Target}, {"Conditions: ", d.Conditions}, {"NOT approved: ", d.NotApproved}} {
+		if f[1] == "" {
+			continue
+		}
+		text := boardText(f[1])
+		if limit > 0 {
+			text = clip(printable(f[1], false), limit)
+		}
+		fmt.Fprintf(w, "%s   %s%s\n", indent, f[0], text)
+	}
+}
+
+// decidedBy names who decided. A decision quoted from a
+// message always comes with the message's id, and with who recorded it when
+// that was somebody else.
+func decidedBy(by, recorder bus.Writer, message string, name func(bus.Writer) string) string {
+	var how []string
+	if recorder.Agent != "" && recorder != by {
+		how = append(how, "recorded by "+name(recorder))
+	}
+	if message != "" {
+		how = append(how, "quoted from "+printable(message, false))
+	}
+	if len(how) == 0 {
+		return name(by)
+	}
+	return name(by) + " (" + strings.Join(how, ", ") + ")"
+}
+
 // boardText shows text that may have several lines. The later ones are
 // indented, so none can pass for a line of the card.
 func boardText(s string) string { return strings.ReplaceAll(printable(s, true), "\n", "\n      ") }
 
 func printCard(w io.Writer, card bus.JobCard, labels sessionLabels, now time.Time) {
 	j := card.Job
-	who := func(b bus.Writer) string { return labels.of(b.Agent, b.Session) }
+	who := labels.writer
 	field := func(name, value string) {
 		if value != "" {
 			fmt.Fprintf(w, "%s: %s\n", name, value)
@@ -389,12 +452,8 @@ func printCard(w io.Writer, card bus.JobCard, labels sessionLabels, now time.Tim
 	}
 	fmt.Fprintln(w, boardData)
 	fmt.Fprintf(w, "Job %d: %s\n", j.Number, printable(j.Title, false))
-	owner := roleTag(j)
-	if j.Holder != nil {
-		owner += ", held by " + who(bus.Writer{Agent: j.Holder.Agent, Session: j.Holder.Session})
-	}
 	field("State", j.State)
-	field("Owner", owner)
+	field("Owner", roleTag(j))
 	field("Done when", printable(j.DoneWhen, false))
 	if j.Stands != "" {
 		field("Stands", fmt.Sprintf("%s (%s, %s)", boardText(j.Stands), who(j.StandsBy), ago(now, j.StandsAt)))
@@ -416,19 +475,7 @@ func printCard(w io.Writer, card bus.JobCard, labels sessionLabels, now time.Tim
 		fmt.Fprintln(w, "\nDecisions:")
 	}
 	for _, d := range slices.Backward(card.Decisions) {
-		replaced := ""
-		if d.ReplacedBy != 0 {
-			replaced = fmt.Sprintf(" (replaced by D%d)", d.ReplacedBy)
-		}
-		fmt.Fprintf(w, "D%d%s · %s · %s\n      %s\n", d.Number, replaced, who(d.Who), ago(now, d.At), boardText(d.Text))
-		for _, f := range [][2]string{{"Target", d.Target}, {"Conditions", d.Conditions}, {"Not approved", d.NotApproved}} {
-			if f[1] != "" {
-				fmt.Fprintf(w, "      %s: %s\n", f[0], boardText(f[1]))
-			}
-		}
-		if d.MessageID != "" {
-			fmt.Fprintf(w, "      From message %s, recorded by %s\n", d.MessageID, who(d.RecordedBy))
-		}
+		printDecision(w, "", d, who, 0, now)
 	}
 
 	fmt.Fprintln(w, "\nPosts, latest first:")
@@ -446,11 +493,7 @@ func printRoles(w io.Writer, roles []bus.Role, now time.Time) {
 		return
 	}
 	for _, r := range roles {
-		here := "here"
-		if !r.Here {
-			here = "away"
-		}
-		fmt.Fprintf(w, "@%s · %s · %s · set %s\n", r.Name, roleAddress(r), here, ago(now, r.SetAt))
+		fmt.Fprintf(w, "@%s · %s · %s · set %s\n", r.Name, roleAddress(r), hereOrAway(r), ago(now, r.SetAt))
 	}
 }
 

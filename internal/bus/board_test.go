@@ -1,0 +1,774 @@
+package bus_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"birdie/internal/bus"
+	"birdie/internal/store"
+)
+
+// boardDesk is a bus with alice, bob and carol, each with a running session
+// named desk, a remote webhook agent, and roles for alice and bob.
+type boardDesk struct {
+	*testing.T
+	b  *bus.Bus
+	st *store.SQLite
+}
+
+func newBoard(t *testing.T) boardDesk {
+	t.Helper()
+	b, st := newBus(t)
+	d := boardDesk{t, b, st}
+	for _, name := range []string{"alice", "bob", "carol"} {
+		addAgent(t, st, name, nil)
+		d.report(name, name+"-1", "desk")
+	}
+	addAgent(t, st, "remote", map[string]string{"url": "https://example.com/hook"})
+	d.role("lead", "alice/alice-1")
+	d.role("docs", "bob/bob-1")
+	return d
+}
+
+func (d boardDesk) report(agent, id, name string) {
+	d.Helper()
+	if err := d.b.ReportSession(d.Context(), agent, id, bus.SessionInput{Name: name, Tier: bus.TierPull}); err != nil {
+		d.Fatal(err)
+	}
+}
+
+func (d boardDesk) role(name, address string) bus.Role {
+	d.Helper()
+	r, err := d.b.SetRole(d.Context(), name, address)
+	if err != nil {
+		d.Fatal(err)
+	}
+	return r
+}
+
+func (d boardDesk) agent(name string) bus.Agent {
+	d.Helper()
+	a, err := d.st.GetAgent(d.Context(), name)
+	if err != nil {
+		d.Fatal(err)
+	}
+	return a
+}
+
+func (d boardDesk) open(agent, owner string) bus.BoardResult {
+	d.Helper()
+	res, err := d.b.OpenJob(d.Context(), d.agent(agent), card(bus.CardInput{Session: agent + "-1"}, "owner", owner))
+	if err != nil {
+		d.Fatal(err)
+	}
+	return res
+}
+
+// card is a job's card with every needed field, and pairs of fields to set.
+func card(in bus.CardInput, pairs ...string) bus.CardInput {
+	title, done := "Write the guide", "it is published"
+	in.Title, in.DoneWhen = &title, &done
+	return with(in, pairs...)
+}
+
+func with(in bus.CardInput, pairs ...string) bus.CardInput {
+	for i := 0; i < len(pairs); i += 2 {
+		value := pairs[i+1]
+		switch pairs[i] {
+		case "title":
+			in.Title = &value
+		case "done-when":
+			in.DoneWhen = &value
+		case "owner":
+			in.Owner = &value
+		case "state":
+			in.State = &value
+		case "stands":
+			in.Stands = &value
+		case "next":
+			in.Next = &value
+		case "target":
+			in.Target = &value
+		default:
+			panic(pairs[i])
+		}
+	}
+	return in
+}
+
+func (d boardDesk) set(agent, session string, job int64, in bus.CardInput) (bus.BoardResult, error) {
+	in.Session = session
+	return d.b.SetJob(d.Context(), d.agent(agent), job, in)
+}
+
+func (d boardDesk) post(agent string, job int64, text string) bus.BoardResult {
+	d.Helper()
+	res, err := d.b.PostToJob(d.Context(), d.agent(agent), job, bus.PostInput{Session: agent + "-1", Text: text})
+	if err != nil {
+		d.Fatal(err)
+	}
+	return res
+}
+
+func (d boardDesk) inbox(agent, session string) []bus.Message {
+	d.Helper()
+	msgs, err := d.b.ReceiveFor(d.Context(), bus.ReceiveInput{Agent: agent, Session: session})
+	if err != nil {
+		d.Fatal(err)
+	}
+	return msgs
+}
+
+// messages counts everything stored, for any recipient.
+func (d boardDesk) messages() int {
+	d.Helper()
+	all, err := d.st.DecisionMessages(d.Context(), 0, 1000)
+	if err != nil {
+		d.Fatal(err)
+	}
+	return len(all)
+}
+
+func refused(t *testing.T, err, kind error, wants ...string) {
+	t.Helper()
+	if !errors.Is(err, kind) {
+		t.Errorf("error = %v, want %v", err, kind)
+		return
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in: %v", want, err)
+		}
+	}
+}
+
+func TestBoardLimitsRefuseWhatIsOverThemAndTakeWhatFits(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	for field, limit := range map[string]int{"title": 100, "done-when": 300, "stands": 500, "next": 200, "target": 200} {
+		// The limits count characters, not bytes.
+		if _, err := d.set("alice", "alice-1", job, with(bus.CardInput{}, field, strings.Repeat("é", limit))); err != nil {
+			t.Errorf("%s at its limit: %v", field, err)
+		}
+		_, err := d.set("alice", "alice-1", job, with(bus.CardInput{}, field, strings.Repeat("é", limit+1)))
+		refused(t, err, bus.ErrInvalid, "put the long version in an issue or file and link it")
+	}
+	waits := func(n, size int) bus.CardInput {
+		return bus.CardInput{WaitsFor: ptr(slices.Repeat([]string{strings.Repeat("w", size)}, n))}
+	}
+	if _, err := d.set("alice", "alice-1", job, waits(10, 150)); err != nil {
+		t.Errorf("waits for at its limit: %v", err)
+	}
+	for _, in := range []bus.CardInput{waits(11, 1), waits(1, 151)} {
+		_, err := d.set("alice", "alice-1", job, in)
+		refused(t, err, bus.ErrInvalid, "put the long version")
+	}
+	var links []bus.JobLink
+	for i := range 10 {
+		links = append(links, bus.JobLink{Kind: "file", Address: fmt.Sprintf("/srv/%d", i)})
+	}
+	if _, err := d.set("alice", "alice-1", job, bus.CardInput{Links: links}); err != nil {
+		t.Errorf("10 links: %v", err)
+	}
+	_, err := d.set("alice", "alice-1", job, bus.CardInput{Links: []bus.JobLink{{Kind: "file", Address: "/srv/more"}}})
+	refused(t, err, bus.ErrInvalid, "at most 10 links")
+
+	d.post("carol", job, strings.Repeat("é", 500))
+	_, err = d.b.PostToJob(t.Context(), d.agent("carol"), job, bus.PostInput{Text: strings.Repeat("é", 501)})
+	refused(t, err, bus.ErrInvalid, "put the long version")
+	_, err = d.b.PostToJob(t.Context(), d.agent("carol"), job, bus.PostInput{Text: " \n"})
+	refused(t, err, bus.ErrInvalid, "needs text")
+	for _, text := range []string{"", strings.Repeat("é", 501)} {
+		_, err = d.b.Decide(t.Context(), d.agent("carol"), job, bus.DecisionInput{Text: text})
+		refused(t, err, bus.ErrInvalid)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestAJobNeedsATitleADoneWhenAndAnOwner(t *testing.T) {
+	d := newBoard(t)
+	for _, field := range []string{"title", "done-when", "owner"} {
+		in := with(card(bus.CardInput{}, "owner", "lead"), field, " ")
+		if _, err := d.b.OpenJob(t.Context(), d.agent("alice"), in); !errors.Is(err, bus.ErrInvalid) {
+			t.Errorf("without %s: %v", field, err)
+		}
+	}
+}
+
+func TestLinksAreHTTPSOrAbsolutePaths(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	for _, address := range []string{"https://example.com/a?b=c", "/srv/notes/a report.md"} {
+		if _, err := d.set("alice", "alice-1", job, bus.CardInput{Links: []bus.JobLink{{Kind: "file", Address: address}}}); err != nil {
+			t.Errorf("%s: %v", address, err)
+		}
+	}
+	for _, address := range []string{"http://example.com", "https://", "https:///x", "notes.md", "./notes.md", "javascript:alert(1)", "file:///srv/x", "https://example.com/a b", "/srv/a\nb"} {
+		_, err := d.set("alice", "alice-1", job, bus.CardInput{Links: []bus.JobLink{{Kind: "file", Address: address}}})
+		refused(t, err, bus.ErrInvalid, "https:// URL or an absolute path")
+	}
+	// Links are added; a kind without an address removes that kind.
+	res, err := d.set("alice", "alice-1", job, bus.CardInput{Links: []bus.JobLink{{Kind: "pr", Address: "https://github.com/owner/name/pull/3"}, {Kind: "file"}}})
+	if err != nil || len(res.Job.Links) != 1 || res.Job.Links[0].Kind != "pr" || res.Job.Repo != "owner/name" {
+		t.Errorf("links after a removal: %+v, %v", res.Job, err)
+	}
+}
+
+func TestDoneNeedsAResultLink(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	other := []bus.JobLink{{Kind: "pr", Address: "https://example.com/1"}}
+	result := []bus.JobLink{{Kind: "result", Address: "/srv/report.md"}}
+	_, err := d.set("alice", "alice-1", job, with(bus.CardInput{Links: other}, "state", "done"))
+	refused(t, err, bus.ErrInvalid, "needs a link of kind result")
+	_, err = d.b.OpenJob(t.Context(), d.agent("alice"), card(bus.CardInput{}, "owner", "lead", "state", "done"))
+	refused(t, err, bus.ErrInvalid, "needs a link of kind result")
+	if _, err := d.set("alice", "alice-1", job, with(bus.CardInput{Links: result}, "state", "done")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.set("alice", "alice-1", job, bus.CardInput{Links: []bus.JobLink{{Kind: "result"}}})
+	refused(t, err, bus.ErrInvalid, "needs a link of kind result")
+	_, err = d.set("alice", "alice-1", job, with(bus.CardInput{}, "state", "finished"))
+	refused(t, err, bus.ErrInvalid, "ready, running, waiting, done, dropped")
+}
+
+func TestOnlyRolesThatExistCanOwnOrBeTagged(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	before := d.messages()
+	_, err := d.b.OpenJob(t.Context(), d.agent("alice"), card(bus.CardInput{}, "owner", "nobody"))
+	refused(t, err, bus.ErrInvalid, "no role @nobody", "@docs, @lead")
+	_, err = d.b.PostToJob(t.Context(), d.agent("alice"), job, bus.PostInput{Text: "@docs and @nobody look"})
+	refused(t, err, bus.ErrInvalid, "no role @nobody", "@docs, @lead")
+	if d.messages() != before {
+		t.Error("a refused post rang somebody")
+	}
+	if c, _ := d.b.Card(t.Context(), d.agent("alice"), job, true); len(c.Posts) != 1 {
+		t.Errorf("a refused post was stored: %+v", c.Posts)
+	}
+}
+
+func TestTagsAreFoundInTextButNotInsideWordsURLsOrPaths(t *testing.T) {
+	d := newBoard(t)
+	d.role("ops.eu", "carol/carol-1")
+	job := d.open("alice", "lead").Job.Number
+	for text, want := range map[string]string{
+		"@docs please":                     "docs",
+		"Done, @docs.":                     "docs",
+		"(@docs)":                          "docs",
+		"**@docs**, _@docs_ and @docs's":   "docs",
+		"@Docs":                            "docs",
+		"-@docs":                           "docs",
+		"cc:@docs,@ops.eu...":              "docs ops.eu",
+		"@docs/@ops.eu":                    "docs ops.eu",
+		"first\n@docs":                     "docs",
+		"write to docs@example.com":        "",
+		"x@docs":                           "",
+		"import @docs/node now":            "",
+		"https://example.com/@docs":        "",
+		"see (https://user:@docs.example)": "",
+		"/srv/@docs and ./@docs":           "",
+		"@docs@example.com":                "",
+		"an @ alone, and @...":             "",
+	} {
+		res := d.post("alice", job, text)
+		var got []string
+		for _, r := range res.Rings {
+			got = append(got, r.Role)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%q tags %v, want %q", text, got, want)
+		}
+	}
+}
+
+func TestAPostTagsAtMostFiveRoles(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	var tags []string
+	for i := range 6 {
+		name := fmt.Sprintf("r%d", i)
+		d.role(name, "bob/bob-1")
+		tags = append(tags, "@"+name)
+	}
+	_, err := d.b.PostToJob(t.Context(), d.agent("alice"), job, bus.PostInput{Text: strings.Join(tags, " ")})
+	refused(t, err, bus.ErrInvalid, "at most 5")
+	res := d.post("alice", job, strings.Join(tags[:5], " ")+" @r0")
+	// One holder with five roles still gets one message.
+	if got := d.inbox("bob", "bob-1"); len(res.Rings) != 5 || len(got) != 1 {
+		t.Errorf("%d rings, %d messages; want 5 and 1", len(res.Rings), len(got))
+	}
+}
+
+func TestOnlyTheOwnerTheOpenerAndAConfiguredOwnerChangeACard(t *testing.T) {
+	d := newBoard(t)
+	addAgent(t, d.st, "boss", nil)
+	d.report("bob", "bob-2", "side")
+	d.report("carol", "carol-2", "side")
+	job := d.open("carol", "docs").Job.Number // carol opened it, bob holds the owner role
+	try := func(agent, session, next string) error {
+		_, err := d.set(agent, session, job, with(bus.CardInput{}, "next", next))
+		return err
+	}
+	for i, who := range [][2]string{{"bob", "bob-1"}, {"carol", "carol-1"}} {
+		if err := try(who[0], who[1], fmt.Sprint(i)); err != nil {
+			t.Errorf("%v may change it: %v", who, err)
+		}
+	}
+	for _, who := range [][2]string{{"alice", "alice-1"}, {"boss", ""}, {"bob", "bob-2"}, {"bob", ""}, {"carol", "carol-2"}, {"carol", ""}} {
+		refused(t, try(who[0], who[1], "no"), bus.ErrForbidden, "only the holder of @docs", "tag @docs")
+	}
+	if err := d.st.SetState(t.Context(), bus.DecisionFormKey, `{"owners":["boss"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := try("boss", "", "yes"); err != nil {
+		t.Errorf("a configured owner may change it: %v", err)
+	}
+	// Anybody with access may still post and record a decision.
+	d.post("alice", job, "a note")
+	if _, err := d.b.Decide(t.Context(), d.agent("alice"), job, bus.DecisionInput{Text: "keep it"}); err != nil {
+		t.Error(err)
+	}
+	// A session of another agent isn't yours to act as.
+	refused(t, try("alice", "bob-1", "no"), bus.ErrInvalid, "doesn't know session")
+}
+
+func TestEveryCardChangeLeavesAPost(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	before := d.messages()
+	res, err := d.set("alice", "alice-1", job, with(bus.CardInput{Links: []bus.JobLink{{Kind: "pr", Address: "https://example.com/1"}}, WaitsFor: &[]string{"a review"}},
+		"state", "running", "stands", "half way", "title", "Guide"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := res.Job
+	if j.StandsBy != (bus.Writer{Agent: "alice", Session: "alice-1"}) || j.StandsAt.IsZero() || j.UpdatedBy != j.StandsBy {
+		t.Errorf("who and when: %+v", j)
+	}
+	c, err := d.b.Card(t.Context(), d.agent("carol"), job, false)
+	if err != nil || len(c.Posts) != 2 {
+		t.Fatalf("card: %+v, %v", c, err)
+	}
+	for _, want := range []string{"state ready -> running", "title Write the guide -> Guide", "stands: half way", "waits for: a review", "link pr: https://example.com/1"} {
+		if !strings.Contains(c.Posts[0].Text, want) {
+			t.Errorf("missing %q in %q", want, c.Posts[0].Text)
+		}
+	}
+	_, err = d.set("alice", "alice-1", job, with(bus.CardInput{}, "title", "Guide"))
+	refused(t, err, bus.ErrInvalid, "nothing to change")
+	if d.messages() != before {
+		t.Error("a card change without a new owner rang somebody")
+	}
+}
+
+func TestARoleIsBoundToOneSession(t *testing.T) {
+	d := newBoard(t)
+	d.report("bob", "bob-2", "twin")
+	d.report("bob", "bob-3", "twin")
+	for address, wants := range map[string][]string{
+		"bob":           {"belongs to one session", "bob/twin#bob-2"},
+		"bob/twin":      {"several running sessions", "bob/twin#bob-3"},
+		"bob/gone":      {"no running session"},
+		"remote":        {"no access to the board"},
+		"dave/desk":     {"unknown agent"},
+		"bob/desk@host": {"only be held on this machine"},
+	} {
+		_, err := d.b.SetRole(t.Context(), "docs", address)
+		if err == nil {
+			t.Errorf("role set docs %s worked", address)
+			continue
+		}
+		for _, want := range wants {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: missing %q in %v", address, want, err)
+			}
+		}
+	}
+	for _, name := range []string{"", "Docs", "docs.", "a b", "a/b"} {
+		_, err := d.b.SetRole(t.Context(), name, "bob/bob-1")
+		refused(t, err, bus.ErrInvalid, "bad role name")
+	}
+	if r := d.role("@docs", "bob/twin#bob-3"); r.Name != "docs" || r.Session != "bob-3" || !r.Here || r.SessionName != "twin" {
+		t.Errorf("role = %+v", r)
+	}
+	if err := d.b.RemoveRole(t.Context(), "docs"); err != nil {
+		t.Error(err)
+	}
+	refused(t, d.b.RemoveRole(t.Context(), "docs"), bus.ErrNotFound, "no role")
+}
+
+func TestAReplacedSessionKeepsTheRoleAndTheNewOneGetsNothing(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	if err := d.b.EndSession(t.Context(), "bob", "bob-1"); err != nil {
+		t.Fatal(err)
+	}
+	d.report("bob", "bob-2", "desk") // the same name, and it is bob's default now
+	before := d.messages()
+	res := d.post("alice", job, "@docs look")
+	if r := res.Rings[0]; r.Rang || !strings.Contains(r.Note, bus.RecipientSessionEnded) {
+		t.Errorf("ring to an ended session: %+v", r)
+	}
+	if got := d.inbox("bob", "bob-2"); len(got) != 0 || d.messages() != before {
+		t.Errorf("the new session got %+v", got)
+	}
+	roles, err := d.b.Roles(t.Context(), d.agent("alice"))
+	if err != nil || roles[0].Name != "docs" || roles[0].Here || !roles[1].Here {
+		t.Errorf("roles = %+v, %v", roles, err)
+	}
+	c, _ := d.b.Card(t.Context(), d.agent("alice"), job, false)
+	if len(c.Posts) != 2 {
+		t.Errorf("the post should stand: %+v", c.Posts)
+	}
+	d.role("docs", "bob/desk")
+	if res := d.post("alice", job, "@docs look"); !res.Rings[0].Rang || len(d.inbox("bob", "bob-2")) != 1 {
+		t.Errorf("after a new role set: %+v", res.Rings)
+	}
+}
+
+func TestAForgottenSessionIsNotMistakenForOneWithThatName(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	// A role whose session birdie has forgotten, and a session named like its id.
+	if err := d.st.SetRole(t.Context(), bus.Role{Name: "docs", Agent: "bob", Session: "old", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	d.report("bob", "bob-2", "old")
+	res := d.post("alice", job, "@docs look")
+	if r := res.Rings[0]; r.Rang || !strings.Contains(r.Note, "nobody holds it") || len(d.inbox("bob", "bob-2")) != 0 {
+		t.Errorf("ring = %+v", r)
+	}
+	if err := d.st.DeleteAgent(t.Context(), "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if r := d.post("alice", job, "@docs look").Rings[0]; r.Rang || !strings.Contains(r.Note, "the agent bob is gone") {
+		t.Errorf("ring to a removed agent = %+v", r)
+	}
+}
+
+func TestATagRingsItsHolderOnceAndNeverTheAuthor(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	if d.messages() != 0 {
+		t.Fatal("opening a job of your own rang somebody")
+	}
+	d.post("alice", job, "no tag here")
+	if d.messages() != 0 {
+		t.Fatal("a post without a tag sent a message")
+	}
+	res := d.post("alice", job, "@docs @lead please look")
+	if len(res.Rings) != 2 || !res.Rings[0].Rang || res.Rings[1].Rang || res.Rings[1].Note != "you hold this role" {
+		t.Errorf("rings = %+v", res.Rings)
+	}
+	got := d.inbox("bob", "bob-1")
+	if len(got) != 1 || d.messages() != 1 {
+		t.Fatalf("bob got %+v", got)
+	}
+	if m := got[0]; m.From != "alice" || m.FromSession != "alice-1" || m.ToSession != "bob-1" || m.Priority != "p3" || m.Meta["kind"] != "fyi" || res.Rings[0].MessageID != m.ID {
+		t.Errorf("ring = %+v", m)
+	}
+	// Another session of the author's agent is somebody else.
+	d.report("alice", "alice-2", "side")
+	d.role("side", "alice/alice-2")
+	if res := d.post("alice", job, "@side look"); !res.Rings[0].Rang || len(d.inbox("alice", "alice-2")) != 1 {
+		t.Errorf("a sibling session: %+v", res.Rings)
+	}
+}
+
+func TestARingIsP3OrP1ButNeverP0(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	post := func(priority string) (bus.BoardResult, error) {
+		return d.b.PostToJob(t.Context(), d.agent("alice"), job, bus.PostInput{Session: "alice-1", Text: "@docs look", Priority: priority})
+	}
+	for _, priority := range []string{"p0", "p2"} {
+		_, err := post(priority)
+		refused(t, err, bus.ErrInvalid, "p3 or p1")
+	}
+	if _, err := post("p1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.inbox("bob", "bob-1"); len(got) != 1 || got[0].Priority != "p1" {
+		t.Errorf("p1 ring = %+v", got)
+	}
+}
+
+func TestANewOwnerIsRung(t *testing.T) {
+	d := newBoard(t)
+	res := d.open("alice", "docs")
+	if got := d.inbox("bob", "bob-1"); len(got) != 1 || !res.Rings[0].Rang || !strings.Contains(got[0].Content, "You own this job now, as @docs") {
+		t.Fatalf("opening for another owner: %+v", got)
+	}
+	d.role("ops", "carol/carol-1")
+	if _, err := d.set("alice", "alice-1", res.Job.Number, with(bus.CardInput{}, "owner", "@ops")); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.inbox("carol", "carol-1"); len(got) != 1 || !strings.Contains(got[0].Content, "owner @docs -> @ops") {
+		t.Errorf("the new owner got %+v", got)
+	}
+	if got := d.inbox("bob", "bob-1"); len(got) != 0 {
+		t.Errorf("the old owner got %+v", got)
+	}
+}
+
+func TestPostsStandWhenTheLoopLimitRefusesTheirRing(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	for i := range 13 {
+		r := d.post("alice", job, fmt.Sprintf("@docs %d", i)).Rings[0]
+		if want := i < 12; r.Rang != want || (!want && !strings.Contains(r.Note, "too many messages")) {
+			t.Errorf("ring %d = %+v", i+1, r)
+		}
+	}
+	c, err := d.b.Card(t.Context(), d.agent("alice"), job, true)
+	if err != nil || len(c.Posts) != 14 {
+		t.Errorf("%d posts, want 14 (%v)", len(c.Posts), err)
+	}
+	c, _ = d.b.Card(t.Context(), d.agent("alice"), job, false)
+	if len(c.Posts) != 10 || c.Older != 4 || !strings.Contains(c.Posts[0].Text, "@docs 12") {
+		t.Errorf("the short card: %d posts, %d older, first %q", len(c.Posts), c.Older, c.Posts[0].Text)
+	}
+}
+
+func TestARemoteAgentHasNoAccessToTheBoard(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	ctx, b := t.Context(), d.b
+	calls := map[string]func(a bus.Agent) error{
+		"list":   func(a bus.Agent) error { _, err := b.Board(ctx, a, bus.BoardFilter{}); return err },
+		"search": func(a bus.Agent) error { _, err := b.SearchBoard(ctx, a, "guide"); return err },
+		"show":   func(a bus.Agent) error { _, err := b.Card(ctx, a, job, false); return err },
+		"roles":  func(a bus.Agent) error { _, err := b.Roles(ctx, a); return err },
+		"open": func(a bus.Agent) error {
+			_, err := b.OpenJob(ctx, a, card(bus.CardInput{}, "owner", "lead"))
+			return err
+		},
+		"post":   func(a bus.Agent) error { _, err := b.PostToJob(ctx, a, job, bus.PostInput{Text: "hello"}); return err },
+		"decide": func(a bus.Agent) error { _, err := b.Decide(ctx, a, job, bus.DecisionInput{Text: "yes"}); return err },
+	}
+	for name, call := range calls {
+		refused(t, call(d.agent("remote")), bus.ErrForbidden, "no access to the board")
+		if err := call(d.agent("carol")); err != nil {
+			t.Errorf("%s by a local agent: %v", name, err)
+		}
+	}
+	// Not even as a configured owner, and a role it already holds isn't rung.
+	if err := d.st.SetState(ctx, bus.DecisionFormKey, `{"owners":["remote"]}`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.set("remote", "", job, with(bus.CardInput{}, "next", "x"))
+	refused(t, err, bus.ErrForbidden, "no access to the board")
+	if err := d.st.SetRole(ctx, bus.Role{Name: "docs", Agent: "remote", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	before := d.messages()
+	if r := d.post("alice", job, "@docs look").Rings[0]; r.Rang || d.messages() != before {
+		t.Errorf("board text was sent to a remote service: %+v", r)
+	}
+}
+
+func TestWhoDecidedComesFromTheConnectionOrTheMessage(t *testing.T) {
+	d := newBoard(t)
+	ctx := context.Background()
+	job := d.open("alice", "lead").Job.Number
+	other := d.open("alice", "lead").Job.Number
+	decide := func(agent string, on int64, in bus.DecisionInput) (*bus.Decision, error) {
+		in.Session = agent + "-1"
+		if in.Text == "" {
+			in.Text = "Ship it"
+		}
+		res, err := d.b.Decide(ctx, d.agent(agent), on, in)
+		return res.Decision, err
+	}
+	first, err := decide("carol", job, bus.DecisionInput{Text: "bob says: ship it", Conditions: "tests pass", NotApproved: "the site", Target: "owner/name@abc1234"})
+	if err != nil || first.Who.Agent != "carol" || first.Who.Session != "carol-1" {
+		t.Fatalf("decision = %+v, %v", first, err)
+	}
+
+	m, err := d.b.Send(ctx, "bob", bus.SendInput{To: "alice/alice-1", FromSession: "bob-1", Content: "Ship it.\nNot before the tests pass. This part is a secret inside"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"alice", "bob"} { // its recipient and its sender
+		got, err := decide(agent, job, bus.DecisionInput{MessageID: m.ID})
+		if err != nil || got.Who != (bus.Writer{Agent: "bob", Session: "bob-1"}) || got.RecordedBy.Agent != agent {
+			t.Errorf("recorded by %s: %+v, %v", agent, got, err)
+		}
+	}
+	_, mine := decide("carol", job, bus.DecisionInput{MessageID: m.ID})
+	_, none := decide("carol", job, bus.DecisionInput{MessageID: "msg_none"})
+	refused(t, mine, bus.ErrForbidden, "neither sent nor received")
+	refused(t, none, bus.ErrForbidden, "neither sent nor received")
+
+	_, err = decide("alice", other, bus.DecisionInput{Replaces: first.Number})
+	refused(t, err, bus.ErrInvalid, "has no decision D1")
+	second, err := decide("alice", job, bus.DecisionInput{Text: "Wait a day", Replaces: first.Number})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = decide("alice", job, bus.DecisionInput{Replaces: first.Number})
+	refused(t, err, bus.ErrInvalid, fmt.Sprintf("already replaced by D%d", second.Number))
+	c, err := d.b.Card(ctx, d.agent("carol"), job, false)
+	if err != nil || len(c.Decisions) != 4 || c.Decisions[0].ReplacedBy != second.Number || c.Decisions[1].ReplacedBy != 0 {
+		t.Errorf("decisions = %+v, %v", c.Decisions, err)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", c), "secret inside") {
+		t.Error("the card shows the message's text")
+	}
+}
+
+func TestADecisionFromAMessageMustQuoteIt(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	m, err := d.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/alice-1", FromSession: "bob-1",
+		Content: "NO. Not on the 27th,\n  install nothing. Don't touch owner/name@abc1234 (non-approved)."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decide := func(in bus.DecisionInput) (bus.Decision, error) {
+		in.Session, in.MessageID = "alice-1", m.ID
+		res, err := d.b.Decide(t.Context(), d.agent("alice"), job, in)
+		if err != nil {
+			return bus.Decision{}, err
+		}
+		return *res.Decision, nil
+	}
+	const quote = "Not on the 27th, install nothing"
+	for name, in := range map[string]bus.DecisionInput{
+		"the decision": {Text: "Yes, install it now, everything approved."},
+		"target":       {Text: quote, Target: "owner/other"},
+		"conditions":   {Text: quote, Conditions: "after the backup"},
+		"not approved": {Text: quote, NotApproved: "the site"},
+	} {
+		_, err := decide(in)
+		refused(t, err, bus.ErrInvalid, name+" doesn't stand word for word", "quote the message exactly, or leave out --message")
+	}
+	for _, text := range []string{"install noth", "ot on the 27th", "not on the 27th", "t touch", "approved", "owner/name@abc", "nothing Don't"} {
+		_, err := decide(bus.DecisionInput{Text: text})
+		refused(t, err, bus.ErrInvalid, "word for word")
+	}
+	got, err := decide(bus.DecisionInput{Text: quote, Target: "owner/name@abc1234", Conditions: "NO.", NotApproved: "non-approved"})
+	if err != nil || got.Who.Agent != "bob" || got.RecordedBy.Agent != "alice" || got.MessageID != m.ID {
+		t.Errorf("an exact quote across a line break: %+v, %v", got, err)
+	}
+	found, err := d.b.SearchBoard(t.Context(), d.agent("carol"), "27th")
+	if err != nil || len(found.Matches) != 1 {
+		t.Fatalf("search = %+v, %v", found, err)
+	}
+	if h := found.Matches[0].Hits[0]; h.Decision == nil || h.Decision.Who.Agent != "bob" || h.Decision.RecordedBy.Agent != "alice" || h.Decision.MessageID != m.ID {
+		t.Errorf("the search doesn't name who recorded it: %+v", h)
+	}
+	// A stranger learns nothing from the word match: a true quote is refused like any other.
+	for _, text := range []string{quote, "something else"} {
+		for _, id := range []string{m.ID, "msg_none"} {
+			_, err := d.b.Decide(t.Context(), d.agent("carol"), job, bus.DecisionInput{Text: text, MessageID: id})
+			refused(t, err, bus.ErrForbidden, "neither sent nor received")
+		}
+	}
+	// Without the message it is the writer's own.
+	res, err := d.b.Decide(t.Context(), d.agent("alice"), job, bus.DecisionInput{Session: "alice-1", Text: "Yes, install it now, everything approved."})
+	if err != nil || res.Decision.Who.Agent != "alice" || res.Decision.MessageID != "" {
+		t.Errorf("a decision of one's own: %+v, %v", res.Decision, err)
+	}
+}
+
+func TestTheListFiltersAndLeavesOutClosedJobs(t *testing.T) {
+	d := newBoard(t)
+	alice := d.agent("alice")
+	add := func(in bus.CardInput, pairs ...string) int64 {
+		t.Helper()
+		in.Session = "alice-1"
+		res, err := d.b.OpenJob(t.Context(), alice, with(card(in, "owner", "lead"), pairs...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Job.Number
+	}
+	link := func(kind, address string) bus.CardInput {
+		return bus.CardInput{Links: []bus.JobLink{{Kind: kind, Address: address}}}
+	}
+	one := add(link("issue", "https://github.com/owner/name/issues/12"))
+	two := add(bus.CardInput{}, "target", "owner/other#12", "state", "waiting")
+	three := add(link("pr", "https://github.com/owner/name/pull/123"), "owner", "docs")
+	four := add(link("result", "/srv/report.md"), "state", "done")
+	five := add(bus.CardInput{}, "state", "dropped", "target", "v1.2")
+	for _, c := range []struct {
+		f    bus.BoardFilter
+		want []int64
+	}{
+		{bus.BoardFilter{}, []int64{three, two, one}},
+		{bus.BoardFilter{All: true}, []int64{five, four, three, two, one}},
+		{bus.BoardFilter{State: "done"}, []int64{four}},
+		{bus.BoardFilter{State: "waiting"}, []int64{two}},
+		{bus.BoardFilter{Repo: "Owner/Name"}, []int64{three, one}},
+		{bus.BoardFilter{Owner: "@docs"}, []int64{three}},
+		{bus.BoardFilter{Issue: "12"}, []int64{two, one}},
+		{bus.BoardFilter{Issue: "#12", Repo: "owner/name"}, []int64{one}},
+		{bus.BoardFilter{Issue: "owner/name#12"}, []int64{one}},
+		{bus.BoardFilter{Issue: "https://github.com/owner/name/pull/123"}, []int64{three}},
+		{bus.BoardFilter{Issue: "wner/name#12"}, nil},
+	} {
+		list, err := d.b.Board(t.Context(), alice, c.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int64
+		for _, j := range list.Jobs {
+			got = append(got, j.Number)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%+v lists %v, want %v", c.f, got, c.want)
+		}
+	}
+	for _, f := range []bus.BoardFilter{{State: "open"}, {Issue: "twelve"}} {
+		_, err := d.b.Board(t.Context(), alice, f)
+		refused(t, err, bus.ErrInvalid)
+	}
+	for range 30 {
+		add(bus.CardInput{})
+	}
+	if list, _ := d.b.Board(t.Context(), alice, bus.BoardFilter{}); len(list.Jobs) != 30 || list.More != 3 {
+		t.Errorf("a long list: %d and %d more", len(list.Jobs), list.More)
+	}
+}
+
+func TestSearchFindsCardsPostsAndDecisions(t *testing.T) {
+	d := newBoard(t)
+	alice := d.agent("alice")
+	job := d.open("alice", "lead").Job.Number
+	other := d.open("alice", "lead").Job.Number
+	d.post("alice", other, "The Émail tunnel is up")
+	if _, err := d.b.Decide(t.Context(), alice, job, bus.DecisionInput{Text: "Use the tunnel", Conditions: "only at night"}); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		"TUNNEL":       fmt.Sprintf("%d decision, %d post", job, other),
+		"émail tunnel": fmt.Sprintf("%d post", other),
+		"tunnel night": fmt.Sprintf("%d decision", job),
+		"nothing":      "",
+	} {
+		found, err := d.b.SearchBoard(t.Context(), alice, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range found.Matches {
+			for _, h := range m.Hits {
+				got = append(got, fmt.Sprintf("%d %s", m.Job.Number, h.Where))
+			}
+		}
+		slices.Sort(got) // the two jobs may have changed in the same millisecond
+		if strings.Join(got, ", ") != want {
+			t.Errorf("%q finds %v, want %q", query, got, want)
+		}
+	}
+	_, err := d.b.SearchBoard(t.Context(), alice, " ")
+	refused(t, err, bus.ErrInvalid)
+}
