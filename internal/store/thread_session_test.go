@@ -64,7 +64,7 @@ func TestThreadSessionIsUnchangedForAPairThatExchangedMessages(t *testing.T) {
 		}
 		// An agent following up to itself: its own messages are the pair, so
 		// the answer is always main's.
-		self, err := st.ThreadSession(ctx, thread, "a", "a")
+		self, err := st.ThreadSession(ctx, thread, "a", "", "a")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +75,7 @@ func TestThreadSessionIsUnchangedForAPairThatExchangedMessages(t *testing.T) {
 		if self != selfBefore {
 			t.Fatalf("%s: to itself got %q, before #29 %q", thread, self, selfBefore)
 		}
-		got, err := st.ThreadSession(ctx, thread, "f", "a")
+		got, err := st.ThreadSession(ctx, thread, "f", "", "a")
 		if err != nil {
 			t.Fatal(err)
 		}

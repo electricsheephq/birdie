@@ -457,8 +457,27 @@ func (s *SQLite) HasNotice(ctx context.Context, threadID, agent, kind string) (b
 	return exists, err
 }
 
-func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, agent string) (string, error) {
+// receiver is the session that has message m: the one that took it, else the one it's for.
+const receiver = `CASE WHEN m.taken_by != '' AND m.status != 'queued' THEN m.taken_by ELSE m.to_session END`
+
+func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, fromSession, agent string) (string, error) {
 	var id string
+	if from == agent && fromSession != "" {
+		// Between sessions of one agent the names don't say who is who: it's
+		// the other session of the last message that fromSession sent or got,
+		// else the last sender. fromSession itself is left when nobody else
+		// took part, as in notes to itself.
+		err := s.db.QueryRowContext(ctx, `SELECT other FROM (
+			SELECT m.seq, `+receiver+` AS receiver, m.from_session,
+				CASE WHEN m.from_session = ?2 THEN `+receiver+` ELSE m.from_session END AS other
+			FROM messages m WHERE m.thread_id = ?3 AND m.sender = ?1 AND m.recipient = ?1)
+			WHERE other != '' ORDER BY other = ?2, ?2 IN (from_session, receiver) DESC, seq DESC LIMIT 1`,
+			agent, fromSession, threadID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return id, err
+	}
 	// The pair comes first, as it always did: the session of agent that last
 	// took part with from, or no session if they only exchanged messages
 	// without one. Only when the two never exchanged a message here does a
@@ -478,7 +497,7 @@ func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, agent string
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT CASE WHEN `+pairSession+` THEN
-		          CASE WHEN m.sender = ?2 THEN m.from_session WHEN m.taken_by != '' AND m.status != 'queued' THEN m.taken_by ELSE m.to_session END
+		          CASE WHEN m.sender = ?2 THEN m.from_session ELSE `+receiver+` END
 		        WHEN `+pair+` THEN ''
 		        WHEN m.sender = ?2 AND m.from_session != '' THEN m.from_session
 		        WHEN m.recipient = ?2 AND `+took+` THEN m.taken_by

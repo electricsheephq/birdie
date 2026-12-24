@@ -671,7 +671,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 			}
 		}
 		// An answer goes back to the session that asked.
-		if in.To == parent.From {
+		own := parent.From == parent.To && in.FromSession != "" && in.FromSession == parent.FromSession
+		if in.To == parent.From && !own {
 			pinned = parent.FromSession
 		} else if in.To == parent.To {
 			pinned = parent.ToSession
@@ -722,7 +723,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 	} else if in.InReplyTo == "" && thread != "" {
 		// A follow-up in a thread goes where an answer would.
-		if toSession, err = b.store.ThreadSession(ctx, thread, from, to.Name); err != nil {
+		if toSession, err = b.store.ThreadSession(ctx, thread, from, in.FromSession, to.Name); err != nil {
 			return Message{}, err
 		}
 	}
