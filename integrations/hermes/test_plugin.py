@@ -2,6 +2,7 @@
 context. `go test ./cmd/birdie` runs this; no Hermes or model is needed."""
 import contextlib
 import copy
+import functools
 import http.client
 import importlib.util
 import json
@@ -66,6 +67,12 @@ def pull_only(on):
     """What `birdie session pull-only hermes/... on|off` does, from another process."""
     with sqlite3.connect(DB, timeout=10) as db:
         db.execute("UPDATE sessions SET pull_only = ? WHERE agent = 'hermes'", (int(on),))
+
+
+def set_role(name, agent, session=""):
+    """What `birdie role set` does, from another process."""
+    with sqlite3.connect(DB, timeout=10) as db:
+        db.execute("INSERT OR REPLACE INTO board_roles (name, agent, session, set_at) VALUES (?, ?, ?, 0)", (name, agent, session))
 
 
 def deadline_shown(message_id):
@@ -244,6 +251,109 @@ class DrainTest(PluginCase):
         for state, lease, delivered_at in rows().values():
             self.assertEqual((state, lease), ("delivered", 0))
             self.assertTrue(delivered_at)
+
+
+class BoardTest(PluginCase):
+    def setUp(self):
+        super().setUp()
+        self.ctx, self.network = self.load()
+        self.turn(self.ctx)
+        self.session = self.network.conversation("s1").id
+        set_role("maintainer", "hermes", self.session)
+
+    def open(self, **card):
+        shown = self.call(self.ctx, "birdie_board_post", {"title": "Guide", "done_when": "published", "owner": "maintainer", **card})
+        return int(re.search(r"opened job (\d+)", shown).group(1))
+
+    def test_a_job_goes_from_open_to_done(self):
+        call = functools.partial(self.call, self.ctx)
+        job = self.open(target="owner/name#77", text="The outline is ready.", waits_for=["a review"])
+        shown = call("birdie_board", {"issue": "owner/name#77"})
+        self.assertTrue(shown.startswith(plugin.BOARD_DATA + f"\n{job} · ready · owner/name · @maintainer (hermes/"), shown)
+        self.assertNotIn(f"\n{job} · ", call("birdie_board", {"repo": "owner/other"}))
+        both = call("birdie_board_post", {"job": job, "state": "running", "stands": "Half way.", "text": "Started."})
+        self.assertTrue(both.startswith(f"{plugin.BOARD_DATA}\nchanged job {job}: state ready -> running"), both)
+        self.assertIn(f"\nposted on job {job}; no role tagged", both)
+        self.assertEqual(peer_inbox(), [])
+        half = json.loads(call("birdie_board_post", {"job": job, "next": "chapter two", "text": "@nobody look"}))["error"]
+        self.assertIn(f"changed job {job}: next: chapter two\nThe post wasn't made: ", half)
+        self.assertIn("there is no role @nobody", half)
+
+        yes = peer("POST", "/v1/messages", {"to": f"hermes/{self.session}", "content": "Publish it, but not on Friday."})["id"]
+        self.assertIn("not on Friday", call("birdie_board_post", {"job": job, "message_id": yes}))
+        card = call("birdie_board", {"job": job})
+        self.assertLess(card.index("Decisions:"), card.index("Posts, latest first:"))
+        for part in ("Stands: Half way.", " · peer · said ", f" from {yes}", "Publish it, but not on Friday.", ": Started."):
+            self.assertIn(part, card)
+        self.assertIn(f"\n{job} · ", call("birdie_board", {"search": "friday"}))
+
+        close = {"job": job, "state": "done"}
+        self.assertIn("needs a link of kind result", json.loads(call("birdie_board_post", close))["error"])
+        close["links"] = [{"kind": "result", "address": "https://example.com/guide"}]
+        self.assertIn("state running -> done", call("birdie_board_post", close))
+        self.assertNotIn(f"\n{job} · ", call("birdie_board"))
+        self.assertIn(f"\n{job} · done", call("birdie_board", {"all": True}))
+        self.assertIn("the board has no job 9999", json.loads(call("birdie_board", {"job": 9999}))["error"])
+        for args in ({"job": job}, {"job": job, "replaces": 1}, {"job": job, "ask": True}, {}):
+            self.assertIn("error", json.loads(call("birdie_board_post", args)))
+
+    def test_two_conversations_at_once_write_as_themselves(self):
+        self.turn(self.ctx, "s2")
+        sessions = {"s1": self.session, "s2": self.network.conversation("s2").id}
+        self.assertNotEqual(*sessions.values())
+        job = self.open()
+
+        def post(name):
+            for n in range(5):
+                self.call(self.ctx, "birdie_board_post", {"job": job, "text": f"{name} {n}"}, session=name)
+
+        threads = [threading.Thread(target=post, args=(name,)) for name in sessions]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        posts = [p for p in peer("GET", f"/v1/board/{job}?all=1")["posts"] if not p["auto"]]
+        self.assertEqual(len(posts), 10)
+        for p in posts:
+            self.assertEqual(p["by"], {"agent": "hermes", "session": sessions[p["text"].split()[0]]})
+        refused = json.loads(self.call(self.ctx, "birdie_board_post", {"job": job, "state": "running"}, session="s2"))["error"]
+        self.assertIn("only the holder of @maintainer", refused)
+        self.assertIn("state ready -> running", self.call(self.ctx, "birdie_board_post", {"job": job, "state": "running"}))
+
+    def test_an_unknown_conversation_is_refused_as_for_a_message(self):
+        want = self.call(self.ctx, "birdie_send_message", {"to": "peer", "content": "hello"}, session="")
+        self.assertIn("birdie needs an active Hermes conversation", want)
+        self.assertEqual(self.call(self.ctx, "birdie_board_post", {"job": 1, "text": "hello"}, session=""), want)
+
+    def test_a_birdie_that_answers_json_is_passed_on(self):
+        real = self.network.bus.call
+
+        def older(method, path, body=None, **kwargs):
+            return real(method, path.replace("view=text", ""), body, **kwargs)
+
+        with mock.patch.object(self.network.bus, "call", side_effect=older):
+            shown = self.call(self.ctx, "birdie_board_post", {"title": "Older", "done_when": "x", "owner": "maintainer", "text": "hello"})
+            data, opened, posted = shown.split("\n")
+            self.assertEqual((data, json.loads(opened)["job"]["title"]), (plugin.BOARD_DATA, "Older"))
+            job = json.loads(posted)["post"]["job"]
+            data, card = self.call(self.ctx, "birdie_board", {"job": job}).split("\n")
+            self.assertEqual((data, json.loads(card)["posts"][0]["text"]), (plugin.BOARD_DATA, "hello"))
+
+    def test_a_birdie_without_a_board_is_named(self):
+        self.network.bus.url += "/older"  # nothing is served there
+        for tool, args in (("birdie_board", {}), ("birdie_board", {"job": 1}), ("birdie_board_post", {"job": 1, "text": "hello"})):
+            self.assertEqual(json.loads(self.call(self.ctx, tool, args))["error"], "this birdie has no board yet; it needs a newer daemon")
+        self.network.bus.url = URL
+
+    def test_the_two_tools_stay_small(self):
+        def described(value):
+            if isinstance(value, dict):
+                return sum(len(v) if k == "description" else described(v) for k, v in value.items())
+            return 0
+
+        size = sum(len(tool[2]) + described(tool[3]) for tool in plugin.TOOLS if tool[0].startswith("birdie_board"))
+        self.assertGreater(size, 1000)
+        self.assertLessEqual(size, 1600)
 
 
 class DecisionFormTest(unittest.TestCase):
@@ -1107,6 +1217,32 @@ class PushRetryTest(PluginCase):
         self.call(self.ctx, "birdie_send_message", {"to": "peer", "content": "yes", "in_reply_to": ident})
         self.end_turn(completed=True)
         self.assertEqual((status(ident), self.told(ident)), ("replied", []))
+
+    def test_a_question_from_the_board_answered_with_the_board_tool_is_answered(self):
+        self.plan({"open": False})
+        set_role("maintainer", "hermes", self.conversation.id)
+        set_role("peer-lead", "peer")
+        job = peer("POST", "/v1/board", {"title": "Guide", "done_when": "published", "owner": "peer-lead"})["job"]["number"]
+        for answered in (True, False):
+            with self.subTest(answered=answered):
+                peer_inbox()
+                asked = peer("POST", f"/v1/board/{job}/posts", {"text": "@maintainer is it ready?", "ask": True})
+                ident = asked["rings"][0]["message_id"]
+                claim, = self.network.bus.inbox(self.conversation.id)
+                self.network.deliver(self.conversation, claim)
+                self.show()
+                self.assertIn("tool board_post", self.ctx.injected[-1][1])
+                if answered:
+                    shown = self.call(self.ctx, "birdie_board_post", {"job": job, "text": "@peer-lead yes, it is."})
+                    self.assertIn("answered peer (msg_", shown)
+                self.end_turn(completed=True)
+                if answered:
+                    reply, = peer_inbox()
+                    self.assertEqual((reply["in_reply_to"], reply["from"]), (ident, "hermes"))
+                    self.assertIn("yes, it is.", reply["content"])
+                    self.assertEqual((status(ident), self.told(ident)), ("replied", []))
+                else:  # the same turn without a post is told, so the case above proves something
+                    self.assertTrue(self.told(ident)[0].startswith("Shown, not answered"))
 
     def test_silence_while_a_plan_blocks_replies_is_never_consent(self):
         state = {"open": True}

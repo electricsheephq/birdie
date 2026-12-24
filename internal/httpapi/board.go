@@ -107,7 +107,8 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	s.answer(w, r, http.StatusCreated, res, err, func(b show.Board, w io.Writer) { b.Decided(w, res, "") })
 }
 
-// answer sends v, or with view=text what a tool shows its model, as {"text": ...}.
+// answer sends v, or with view=text what a tool shows its model, as
+// {"text": ...}. A write adds the job's "number", for the next call.
 func (s *server) answer(w http.ResponseWriter, r *http.Request, status int, v any, err error, text func(show.Board, io.Writer)) {
 	if err != nil {
 		s.fail(w, err)
@@ -120,7 +121,11 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request, status int, v an
 		}
 		var out strings.Builder
 		text(show.Board{Sessions: show.SessionNames(agents), Now: time.Now(), Tools: true}, &out)
-		v = map[string]string{"text": strings.TrimSpace(out.String())}
+		shown := map[string]any{"text": strings.TrimSpace(out.String())}
+		if res, ok := v.(bus.BoardResult); ok {
+			shown["number"] = res.Job.Number
+		}
+		v = shown
 	}
 	writeJSON(w, status, v)
 }
