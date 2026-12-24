@@ -63,13 +63,12 @@ const BOARD_REFETCH = 15000;
 /** Each state is a list of its own, so a job that has waited long isn't cut off behind newer ones. */
 export function useBoard(states: JobState[]) {
   return useQuery({
-    queryKey: ['board', 'list', ...states],
+    queryKey: ['board', 'list'],
     queryFn: async () => {
       const lists = await Promise.all(states.map(api.board));
       return states.map((state, i) => ({ state, ...lists[i] }));
     },
     refetchInterval: BOARD_REFETCH,
-    placeholderData: keepPreviousData,
   });
 }
 

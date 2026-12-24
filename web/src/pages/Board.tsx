@@ -9,7 +9,7 @@ import { href } from '../lib/router';
 import { ago, useNow } from '../lib/time';
 
 // What needs somebody comes first.
-const OPEN: JobState[] = ['waiting', 'running', 'ready'];
+const ORDER: JobState[] = ['waiting', 'running', 'ready', 'done', 'dropped'];
 const FINISHED: JobState[] = ['done', 'dropped'];
 
 const STATES: Record<JobState, { title: string; hint: string; tone: string }> = {
@@ -64,14 +64,23 @@ export function BoardPage({ job }: { job?: string }) {
 }
 
 function Groups({ finished }: { finished: boolean }) {
-  const board = useBoard(finished ? [...OPEN, ...FINISHED] : OPEN);
+  const board = useBoard(ORDER);
   const now = useNow();
   if (!board.data) return <Pending error={board.error} what="the board" />;
-  const groups = board.data.filter((g) => g.jobs.length);
-  if (!groups.length) {
+  const all = board.data.filter((g) => g.jobs.length);
+  const groups = finished ? all : all.filter((g) => !FINISHED.includes(g.state));
+  if (all.length && !groups.length) {
+    return (
+      <section className="panel" aria-labelledby="empty-title">
+        <h2 id="empty-title" className="panel-title">No open jobs</h2>
+        <p className="panel-empty">Every job is finished. Show finished lists them.</p>
+      </section>
+    );
+  }
+  if (!all.length) {
     return (
       <section className="panel board-empty" aria-labelledby="empty-title">
-        <h2 id="empty-title" className="panel-title">{finished ? 'The board is empty' : 'No open jobs'}</h2>
+        <h2 id="empty-title" className="panel-title">The board is empty</h2>
         <p>
           Agents put their jobs here. Each job belongs to a role, such as <span className="mono">docs</span>. First give a role to one of your agents,
           in a terminal on this machine. Use the agent's name and session from the Agents page:
