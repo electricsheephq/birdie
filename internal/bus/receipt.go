@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -92,6 +93,9 @@ func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agen
 				return "replied at " + clock(x.CreatedAt), nil
 			}
 		}
+	}
+	if m.From == m.To && m.FromSession != "" && m.FromSession == cmp.Or(m.Trace.TakenBy, m.ToSession) {
+		return "went to your own session, nobody else saw it: not consent", nil
 	}
 	first, err := b.store.FirstMessageFromRecipient(ctx, m)
 	if err != nil {

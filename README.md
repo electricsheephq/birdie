@@ -490,7 +490,9 @@ existing authority. Silence counts as consent only when the recipient's client
 said it shows deadlines. On Hermes it doesn't count when the plugin saw that the turn was cut off, was stopped before it finished its reply, or couldn't reply. Silence or an ack never counts as consent for
 installs, owner gates, public or third-party posts, anything that names the
 owner, or anything that needs the owner's explicit approval. A reply or a
-message from the recipient on another thread takes precedence. Webhook delivery
+message from the recipient on another thread takes precedence. Between two
+sessions of one agent, start an objection on another thread with `HOLD`: other
+mail counts only when it reaches the sender's session. Webhook delivery
 does not count as consent. Birdie sends nothing and takes no action when the
 deadline passes.
 

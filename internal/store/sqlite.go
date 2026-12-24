@@ -404,9 +404,9 @@ func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (
 	// Clock steps and equal timestamps cannot change send order.
 	err := s.db.QueryRowContext(ctx, `SELECT (SELECT created_at FROM messages INDEXED BY messages_sent
 		WHERE sender = ?1 AND recipient = ?2 AND seq > (SELECT seq FROM messages WHERE id = ?3)
-		AND (sender != recipient
-			OR ((?4 = '' OR (from_session != ?4 AND to_session IN ('', ?4)))
-				AND ((?5 = '' AND ?6 = '') OR from_session IN ('', ?5, ?6))))
+		AND (sender != recipient OR ?4 = '' OR (from_session != ?4 AND (to_session IN ('', ?4)
+			OR (from_session IN ('', ?5, ?6)
+				AND (to_session IN (?5, ?6) OR ltrim(content, char(9, 10, 13, 32, 42)) LIKE 'HOLD%')))))
 		ORDER BY seq LIMIT 1)`, m.To, m.From, m.ID, m.FromSession, m.ToSession, takenBy).Scan(&first)
 	if err != nil || !first.Valid {
 		return time.Time{}, err

@@ -411,8 +411,9 @@ type Store interface {
 	// Thread returns the thread's messages that agent sent or received.
 	Thread(ctx context.Context, threadID, agent string) ([]Message, error)
 	// FirstMessageFromRecipient is when m's recipient first wrote to m's sender
-	// after m, on any thread, or zero. Between sessions of one agent, both
-	// sessions have to match; one that isn't known matches.
+	// after m, on any thread, or zero. Between sessions of one agent the names
+	// say nothing, so it's a message to m's session or to none, one that m's
+	// recipient sent to itself by mistake, or its HOLD to any session.
 	FirstMessageFromRecipient(ctx context.Context, m Message) (time.Time, error)
 	Sent(ctx context.Context, agent, session string, since time.Time, open bool, limit int) ([]Message, error)
 	// HasNotice checks for a system notice without reading the thread's content.
