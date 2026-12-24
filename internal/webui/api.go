@@ -321,6 +321,9 @@ func (s *server) tools(w http.ResponseWriter, r *http.Request) {
 
 // events streams bus events as Server-Sent Events.
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	// Before the answer starts, so nothing sent once the page has it is missed.
+	ch, stop := s.Bus.Watch()
+	defer stop()
 	rc := http.NewResponseController(w)
 	// The server's write timeout is for ordinary requests; this one stays open.
 	rc.SetWriteDeadline(time.Time{})
@@ -331,8 +334,6 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, ": birdie\n\n")
 	rc.Flush()
 
-	ch, stop := s.Bus.Watch()
-	defer stop()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	l := s.currentLabels(r)
