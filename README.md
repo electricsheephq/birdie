@@ -491,8 +491,8 @@ said it shows deadlines. On Hermes it doesn't count when the plugin saw that the
 installs, owner gates, public or third-party posts, anything that names the
 owner, or anything that needs the owner's explicit approval. A reply or a
 message from the recipient on another thread takes precedence. Between two
-sessions of one agent, start an objection on another thread with `HOLD`: other
-mail counts only when it reaches the sender's session. Webhook delivery
+sessions of one agent, reply on the notice's own thread or start with `HOLD`:
+other mail counts only when it reaches the sender's session. Webhook delivery
 does not count as consent. Birdie sends nothing and takes no action when the
 deadline passes.
 

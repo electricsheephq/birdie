@@ -905,14 +905,16 @@ func TestMailBetweenOtherSessionsOfTheAgentIsNoAnswer(t *testing.T) {
 		from, to, content                string // the later message
 		counts                           bool
 	}{
-		{"two other sessions", "sender", "desk", "", "third", "fourth", "HOLD", false},
+		{"two other sessions", "sender", "desk", "", "third", "fourth", "keep hold of it", false},
 		{"the recipient to the sender", "sender", "desk", "", "desk", "sender", "wait", true},
 		{"another session to the sender", "sender", "desk", "", "third", "sender", "wait", true},
 		{"the recipient to no session", "sender", "desk", "third", "desk", "", "wait", true},
 		{"the recipient to another session", "sender", "desk", "", "desk", "third", "wait", false},
 		{"the recipient's HOLD to another session", "sender", "desk", "", "desk", "third", "\n **Hold** it", true},
-		{"the taker's HOLD to another session", "sender", "desk", "third", "third", "fourth", "HOLD", true},
-		{"no session's HOLD to another session", "sender", "desk", "third", "", "fourth", "HOLD", true},
+		{"a HOLD between two others, as after /clear", "sender", "desk", "", "third", "fourth", "Re your notice: HOLD", true},
+		{"a HOLD far down between two others", "sender", "desk", "", "third", "fourth", strings.Repeat("x", 200) + "HOLD", false},
+		{"another session to the recipient", "sender", "desk", "", "third", "desk", "wait", false},
+		{"no session to the recipient", "sender", "desk", "third", "", "desk", "wait", true},
 		{"no session to another session", "sender", "desk", "third", "", "fourth", "wait", false},
 		{"the recipient to itself", "sender", "desk", "third", "desk", "desk", "wait", true},
 		{"the taker to itself", "sender", "desk", "third", "third", "third", "wait", true},
@@ -982,17 +984,46 @@ func TestAnObjectionThatMissesTheSendersSessionCounts(t *testing.T) {
 	deadline("message from recipient at " + p.now.Local().Format("15:04") + ": read it")
 }
 
-func TestANoticeToTheSendersOwnSessionIsNeverConsent(t *testing.T) {
-	p := newDeadlineInbox(t)
-	at := p.now.Add(time.Hour)
-	m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "desk", Content: "update", ProceedAt: at.Format(time.RFC3339)})
-	p.ack(t, p.claim(t, "", m.ID))
-	for _, now := range []time.Time{*p.now, at.Add(time.Minute)} {
-		*p.now = now
-		if got := threadReceipt(t, p.Bus, m).Deadline; !strings.HasSuffix(got, "not consent") {
-			t.Fatalf("at %s: deadline = %q", now.Format("15:04"), got)
+func TestANoticeThatOnlyTheSenderHasIsNeverConsent(t *testing.T) {
+	const want = "went to the sender's own session: not consent"
+	t.Run("addressed to itself", func(t *testing.T) {
+		p := newDeadlineInbox(t)
+		m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "desk", Content: "update", ProceedAt: p.now.Add(time.Hour).Format(time.RFC3339)})
+		if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+			t.Fatalf("deadline = %q, want %q", got, want)
 		}
-	}
+	})
+	t.Run("taken back from a closed session", func(t *testing.T) {
+		p := newDeadlineInbox(t)
+		at := p.now.Add(time.Hour)
+		report(t, p.Bus, "bob", "other", "other", bus.TierPush, *p.now)
+		m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/other", FromSession: "desk", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+		if err := p.EndSession(t.Context(), "bob", "other"); err != nil {
+			t.Fatal(err)
+		}
+		take := func() { // with birdie's note that the other session closed
+			t.Helper()
+			got, err := p.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "desk", Thread: m.ThreadID, DeadlineShown: true, Lease: time.Minute})
+			if err != nil || len(got) == 0 || got[0].ID != m.ID {
+				t.Fatalf("took %+v, %v, want the notice first", got, err)
+			}
+		}
+		take()
+		if err := p.Nack(t.Context(), "bob", m.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := threadReceipt(t, p.Bus, m).Deadline; got != "open until "+at.Local().Format("15:04") {
+			t.Fatalf("given back: deadline = %q", got)
+		}
+		take()
+		if err := p.Ack(t.Context(), "bob", m.ID); err != nil {
+			t.Fatal(err)
+		}
+		*p.now = at.Add(time.Minute)
+		if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+			t.Fatalf("deadline = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestSessionlessSameAgentMailCountsAsAReply(t *testing.T) {
