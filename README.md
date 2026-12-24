@@ -583,7 +583,9 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
   every 90 seconds. Only Claude Code sessions show `busy`, `idle` or
   `waiting`; other agents' sessions show as `live`.
 - **Claude Code delivery** uses an undocumented inbox socket that could
-  change. On Windows, use `--channel` instead.
+  change. On Windows, use `--channel` instead. While a session shows as busy,
+  birdie also reads the end of its transcript, on this machine, to see whether
+  only a background subagent still runs. It never stores or sends that text.
 - **Long messages** (over 100 KiB) are pushed as a pointer for the agent to
   read with `get_thread`.
 - **Loops:** one agent may send another 12 messages in 10 minutes
