@@ -1,0 +1,73 @@
+package httpapi_test
+
+import (
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"birdie/internal/bus"
+	"birdie/internal/httpapi"
+	"birdie/internal/store"
+)
+
+func TestBoardRoutes(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "bus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b := bus.New(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for name, delivery := range map[string]string{"alice": bus.DeliveryPull, "remote": "webhook"} {
+		if err := st.CreateAgent(t.Context(), bus.Agent{Name: name, TokenHash: bus.HashToken(name + "-tok"), Delivery: delivery, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.ReportSession(t.Context(), "alice", "a1", bus.SessionInput{Name: "desk"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetRole(t.Context(), "lead", "alice/a1"); err != nil {
+		t.Fatal(err)
+	}
+	api := httpapi.New(b, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	open := `{"session":"a1","title":"Guide","done_when":"published","owner":"lead"}`
+	for _, c := range []struct {
+		method, path, agent, body string
+		status                    int
+		want                      string
+	}{
+		{"POST", "/v1/board", "alice", open, 201, `"number":1`},
+		{"POST", "/v1/board", "remote", open, 403, "no access to the board"},
+		{"POST", "/v1/board", "nobody", open, 401, ""},
+		{"POST", "/v1/board", "alice", `{`, 400, ""},
+		{"POST", "/v1/board/1", "alice", `{"state":"running"}`, 403, "only the holder of @lead"},
+		{"POST", "/v1/board/1", "alice", `{"session":"a1","state":"running"}`, 200, "state ready -\\u003e running"},
+		{"POST", "/v1/board/1/posts", "alice", `{"session":"a1","text":"a note"}`, 201, `"text":"a note"`},
+		// A sender can't choose who decided.
+		{"POST", "/v1/board/1/decisions", "alice", `{"session":"a1","text":"go","who":{"agent":"boss"}}`, 201, `"who":{"agent":"alice","session":"a1"}`},
+		{"GET", "/v1/board?state=running", "alice", "", 200, `"title":"Guide"`},
+		{"GET", "/v1/board?state=done", "alice", "", 200, `"jobs":[]`},
+		{"GET", "/v1/board/1", "alice", "", 200, `"decisions":[{"number":1`},
+		{"GET", "/v1/board/1", "remote", "", 403, "no access to the board"},
+		{"GET", "/v1/board/2", "alice", "", 404, "the board has no job 2"},
+		{"GET", "/v1/board/one", "alice", "", 400, "by its number"},
+		{"GET", "/v1/board/search?q=note", "alice", "", 200, `"where":"post"`},
+		{"GET", "/v1/roles", "alice", "", 200, `"name":"lead"`},
+		{"GET", "/v1/roles", "remote", "", 403, "no access to the board"},
+		// Roles are set on the machine only.
+		{"POST", "/v1/roles", "alice", `{"name":"lead","agent":"alice"}`, 405, ""},
+		{"PUT", "/v1/roles/lead", "alice", `{}`, 404, ""},
+		{"DELETE", "/v1/board/1", "alice", "", 405, ""},
+	} {
+		req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		req.Header.Set("Authorization", "Bearer "+c.agent+"-tok")
+		res := httptest.NewRecorder()
+		api.ServeHTTP(res, req)
+		if res.Code != c.status || !strings.Contains(res.Body.String(), c.want) {
+			t.Errorf("%s %s as %s: %d, want %d with %q: %s", c.method, c.path, c.agent, res.Code, c.status, c.want, res.Body)
+		}
+	}
+}
