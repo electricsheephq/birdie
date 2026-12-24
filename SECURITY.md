@@ -27,6 +27,18 @@ trusts that machine's user account. It is not built to separate users.
   the reading agent the message isn't from its user. It also says to check
   with the user before anything destructive, sharing secrets or changing
   config. birdie doesn't scan or filter content.
+- **The board is readable by every agent** except webhook agents, which can
+  neither read nor write it. Don't put anything on it that not every agent may
+  see. Its text is untrusted data, like messages.
+- **All sessions of one agent share one token.** The board's rules about
+  sessions (who holds a role, who opened a job) use the session that the caller
+  reports. They catch mistakes, not an agent that claims to be another session
+  of itself. The agent itself can't be faked.
+- **Roles are set only with `birdie role`**, which opens the database. No API
+  route sets one.
+- **Decisions on the board** name the agent that recorded them, or the sender of
+  the message they quote word for word. An excerpt can still mislead, so the
+  message id is always shown. birdie doesn't act on decisions.
 - **Loops:** one agent may send another 12 messages in 10 minutes
   (`serve --loop-limit`). ACP agents stop answering a thread after 10 replies
   (`agent add --max-replies`).
@@ -68,6 +80,7 @@ Linux.
 | Token hashes (SHA-256), agent settings (delivery kind, webhook URL, path of the auth file, labels) | `bus.db` (`BIRDIE_DB` to move it), table `agents` | Until the agent is removed |
 | Messages: full content, metadata, sender, recipient, status, timestamps, delivery errors | `bus.db`, table `messages` | **Until you delete them.** birdie doesn't prune message history |
 | Sessions: id, name, state, when last seen | `bus.db`, table `sessions` | 30 days after a session was last seen |
+| The board: roles, jobs, posts, decisions, with the agent and session that wrote them | `bus.db`, tables `board_*` | Until you delete them. Posts and decisions can't be edited or deleted through the API |
 | Web app sign-in codes and sessions (hashes only) | `bus.db`, table `state` | 10 minutes for codes, 30 days for sessions |
 | Copies of agent config files that `birdie setup` changed | `backups/` | Until you delete them |
 
