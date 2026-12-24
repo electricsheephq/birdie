@@ -1,5 +1,6 @@
 """Tests the Hermes plugin against a real bus and a stand-in for Hermes's plugin
 context. `go test ./cmd/birdie` runs this; no Hermes or model is needed."""
+import contextlib
 import copy
 import http.client
 import importlib.util
@@ -65,6 +66,12 @@ def pull_only(on):
     """What `birdie session pull-only hermes/... on|off` does, from another process."""
     with sqlite3.connect(DB, timeout=10) as db:
         db.execute("UPDATE sessions SET pull_only = ? WHERE agent = 'hermes'", (int(on),))
+
+
+def deadline_shown(message_id):
+    """Whether silence on the message can still count as consent."""
+    with contextlib.closing(sqlite3.connect(f"file:{DB}?mode=ro", uri=True)) as db:
+        return db.execute("SELECT deadline_shown FROM messages WHERE id = ?", (message_id,)).fetchone()[0]
 
 
 def status(message_id):
@@ -151,6 +158,21 @@ class State:
 class PluginCase(unittest.TestCase):
     """The setup the plugin's tests share. It has no tests, so subclasses don't
     run the same tests again."""
+
+    def plan(self, state):
+        """Hermes' own check before a tool runs, as another plugin such as an open plan answers it."""
+        calls = []
+
+        def directive(tool, args, **ids):
+            calls.append((tool, args, ids))
+            return ("block", "a plan is open") if state["open"] else (None, None)
+
+        hermes = types.ModuleType("hermes_cli.plugins")
+        hermes.get_pre_tool_call_directive = directive
+        patch = mock.patch.dict(sys.modules, {"hermes_cli": types.ModuleType("hermes_cli"), "hermes_cli.plugins": hermes})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -863,6 +885,8 @@ class AckNoteTest(PluginCase):
             self.assertEqual("first acknowledgement and its note stand" in result, note)
 
 
+IN_AN_HOUR = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds")
+
 class PushRetryTest(PluginCase):
     def setUp(self):
         super().setUp()
@@ -972,6 +996,274 @@ class PushRetryTest(PluginCase):
         with self.assertLogs(plugin.log, level="WARNING"):
             self.end_turn(failed=True)
         self.assertEqual(status(ident), "delivered")
+        notice, = self.told(ident)  # one for the message, not one for each try
+        self.assertIn("three turns failed on it", notice)
+
+    def told(self, ident):
+        """What birdie told the sender about this message."""
+        return [m["content"] for m in peer_inbox() if m["from"] == "birdie" and ident in m["content"]]
+
+    def test_a_turn_a_restart_cut_off_tells_the_sender_and_is_not_run_again(self):
+        for reason, outcome in (("interrupted_by_system(gateway_shutdown)", {"interrupted": True}),
+                                ("interrupted_during_api_call(gateway_shutdown)", {"interrupted": True}),
+                                ("interrupted", {"interrupted": True}), ("interpreter_shutdown", {"failed": True})):
+            with self.subTest(reason=reason):
+                ident = self.push("p1")
+                self.show()
+                if reason == plugin.SHUTDOWN_EXIT:
+                    self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+                self.end_turn(turn_exit_reason=reason, **outcome)
+                self.assertEqual(status(ident), "delivered")
+                notice, = self.told(ident)
+                self.assertIn("cut off", notice)
+                self.assertEqual(self.network.bus.inbox(self.conversation.id), [])
+
+    def test_a_users_stop_or_new_message_confirms_without_a_notice(self):
+        for reason in ("interrupted_by_user", "interrupted_during_api_call", ""):
+            with self.subTest(reason=reason):
+                ident = self.push()
+                self.show()
+                self.end_turn(interrupted=True, turn_exit_reason=reason)
+                self.assertEqual(status(ident), "delivered")
+                self.assertEqual(self.told(ident), [])
+
+    def test_silence_after_a_users_stop_or_new_message_is_not_consent(self):
+        for stop in ("interrupted_by_user", "interrupted_during_api_call", "hook"):
+            for reply_seen in (False, True):
+                with self.subTest(stop=stop, reply_seen=reply_seen):
+                    ident = self.push("p1", proceed_at=IN_AN_HOUR)
+                    self.show()
+                    if reply_seen:
+                        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+                    with mock.patch.object(self.network.bus, "ack", wraps=self.network.bus.ack) as ack:
+                        if stop == "hook":
+                            self.ctx.hooks["agent_loop_stopped"](session_key=self.conversation.route)
+                        else:
+                            self.end_turn(interrupted=True, turn_exit_reason=stop)
+                    self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+                    # A turn that had finished its reply could have objected.
+                    self.assertEqual([c.kwargs.get("unanswered", "") for c in ack.call_args_list],
+                                     ["" if reply_seen else "stopped"])
+
+    def test_a_hung_bus_costs_dropped_pushes_one_timeout(self):
+        for _ in range(3):
+            self.push()
+        self.clock += plugin.DROPPED_SECONDS
+        self.push()
+        with mock.patch.object(self.network.bus, "nack", side_effect=plugin.BusError("timed out", timed_out=True)) as nack:
+            self.show()
+        self.assertEqual(nack.call_count, 1)
+
+    def test_mail_nobody_would_send_again_gets_no_notice(self):
+        for reason, fields in (("interrupted", {}), ("interrupted_by_system(gateway_shutdown)", {"kind": "fyi"}),
+                               ("interrupted_by_system(gateway_shutdown)", {"kind": "status"})):
+            with self.subTest(reason=reason, **fields):
+                ident = self.push(**fields)
+                self.show()
+                self.end_turn(interrupted=True, turn_exit_reason=reason)
+                self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+
+    def test_a_turn_another_plugin_blocked_tells_the_sender(self):
+        ident = self.push()
+        self.show()
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")  # Hermes calls it with the block message
+        self.end_turn(completed=True, turn_exit_reason="blocked_by_plugin_pre_llm_call")
+        self.assertEqual(status(ident), "delivered")
+        self.assertIn("a plugin there stopped the turn", self.told(ident)[0])
+
+    def test_a_turn_that_finished_tells_the_sender_nothing(self):
+        ident = self.push()
+        self.show()
+        self.end_turn(completed=True, turn_exit_reason="text_response(finish_reason=stop)")
+        self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+
+    ASKS = ({"kind": "question"}, {"kind": "decision"}, {"content": plugin.CLARIFY + " 1. Which?"},
+            {"kind": "fyi", "proceed_at": IN_AN_HOUR})
+
+    def test_a_question_a_finished_turn_did_not_answer_tells_its_sender(self):
+        self.plan({"open": False})
+        for fields in self.ASKS:
+            with self.subTest(**fields):
+                ident = self.push(**fields)
+                self.show()
+                self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+                self.end_turn(completed=True, turn_exit_reason="text_response(finish_reason=stop)")
+                notice, = self.told(ident)
+                self.assertEqual(status(ident), "delivered")
+                self.assertTrue(notice.startswith("Shown, not answered"), notice)
+                self.assertNotIn("not consent", notice)
+
+    def test_an_answered_question_and_mail_that_asks_nothing_tell_the_sender_nothing(self):
+        calls = self.plan({"open": True})
+        for fields in ({"kind": "fyi"}, {"kind": "status"}, {"kind": "result", "priority": "p1"}, {}):
+            with self.subTest(**fields):
+                ident = self.push(**fields)
+                self.show()
+                self.end_turn(completed=True)
+                self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+        self.assertEqual(calls, [])
+        ident = self.push(kind="question")
+        self.show()
+        self.call(self.ctx, "birdie_send_message", {"to": "peer", "content": "yes", "in_reply_to": ident})
+        self.end_turn(completed=True)
+        self.assertEqual((status(ident), self.told(ident)), ("replied", []))
+
+    def test_silence_while_a_plan_blocks_replies_is_never_consent(self):
+        state = {"open": True}
+        calls = self.plan(state)
+        for name in ("finished", "stopped by the user", "Stop", "next turn", "opened during the turn"):
+            for fields in self.ASKS:
+                with self.subTest(name, **fields):
+                    state["open"] = name != "opened during the turn"
+                    ident = self.push(**fields)
+                    self.show()
+                    state["open"] = True
+                    if name == "stopped by the user":
+                        self.end_turn(interrupted=True, turn_exit_reason="interrupted_by_user")
+                    elif name == "Stop":
+                        self.ctx.hooks["agent_loop_stopped"](session_key=self.conversation.route)
+                    elif name == "next turn":
+                        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+                        self.turn(self.ctx, turn_id="next", user_message="go on")
+                        self.end_turn("next", completed=True)
+                    else:
+                        self.end_turn(completed=True)
+                    notice, = self.told(ident)
+                    self.assertEqual(status(ident), "delivered")
+                    self.assertIn("Silence is not consent", notice)
+        # The ids of a real call would let a plugin count this as an attempt to send.
+        self.assertEqual({(tool, str(args), tuple(ids)) for tool, args, ids in calls},
+                         {("birdie_send_message", "{}", ("turn_id",))})
+        self.assertEqual(len({ids["turn_id"] for _, _, ids in calls}), len(calls))  # two at once aren't mixed up
+
+    def test_a_plan_closed_before_the_turn_ends_leaves_room_to_reply(self):
+        state = {"open": True}
+        self.plan(state)
+        ident = self.push(kind="question")
+        self.show()
+        state["open"] = False
+        self.end_turn(completed=True)
+        self.assertNotIn("not consent", self.told(ident)[0])
+
+    def test_a_bus_that_does_not_know_a_reason_still_confirms(self):
+        call = self.network.bus.call
+
+        def older(method, path, *args, **kwargs):
+            if "unanswered=silent" in path:
+                raise plugin.BusError("invalid request", status=400)
+            return call(method, path, *args, **kwargs)
+
+        ident = self.push(kind="question")
+        self.show()
+        with mock.patch.object(self.network.bus, "call", side_effect=older):
+            self.end_turn(completed=True)
+        self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
+        self.assertEqual(self.network.bus.inbox(self.conversation.id), [])
+
+    def test_a_bus_that_does_not_know_a_plan_still_denies_consent(self):
+        self.plan({"open": True})
+        call = self.network.bus.call
+        reasons = []
+
+        def older(method, path, *args, **kwargs):
+            reasons.extend(re.findall(r"unanswered=(\w+)", path))
+            if "cannot_reply" in path:
+                raise plugin.BusError("invalid request", status=400)
+            return call(method, path, *args, **kwargs)
+
+        ident = self.push(kind="question")
+        self.show()
+        with mock.patch.object(self.network.bus, "call", side_effect=older):
+            self.end_turn(completed=True)
+        self.assertEqual((status(ident), reasons), ("delivered", ["cannot_reply", "stopped"]))
+
+    def test_a_push_hermes_dropped_comes_back_when_a_later_one_is_shown(self):
+        dropped = self.push()
+        self.clock += plugin.DROPPED_SECONDS
+        later = self.push()
+        self.show()
+        self.assertEqual((status(dropped), status(later)), ("queued", "claimed"))
+        claim, = self.network.bus.inbox(self.conversation.id)
+        self.network.deliver(self.conversation, claim)
+        self.show("again")
+        self.end_turn("again", completed=True)
+        self.assertEqual(status(dropped), "delivered")
+        self.assertTrue(self.conversation.wake)
+
+    def test_the_first_copy_of_a_push_made_again_says_nothing_about_others(self):
+        first = self.push()
+        text = self.ctx.injected[-1][1]
+        self.end_turn("owner", completed=True)
+        self.clock += plugin.PENDING_SECONDS + 1
+        self.network.expire_pending(self.conversation)
+        self.conversation.wake = True
+        again, = self.network.bus.inbox(self.conversation.id)
+        between = self.push()
+        self.clock += plugin.DROPPED_SECONDS
+        self.network.deliver(self.conversation, again)
+        self.assertIn(first, self.conversation.pending)
+        self.turn(self.ctx, turn_id="push", user_message=text)
+        self.assertIn(between, self.conversation.pending)
+
+    def test_an_inbox_check_shows_a_message_once_whatever_happens_to_its_confirmation(self):
+        call = self.network.bus.call
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        for lost in ("request", "answer"):
+            with self.subTest(lost=lost):
+                peer("POST", "/test/clock?offset=0")
+                self.conversation.wake = False
+                idents = [peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "content": "x",
+                                                        "priority": "p1"})["id"] for _ in range(2)]
+
+                def losing(method, path, *args, lost=lost, **kwargs):
+                    if path.split("?")[0].endswith("/ack"):
+                        if lost == "answer":
+                            call(method, path, *args, **kwargs)
+                        raise plugin.BusError("timed out", timed_out=True)
+                    return call(method, path, *args, **kwargs)
+
+                with mock.patch.object(self.network.bus, "call", side_effect=losing):
+                    first = self.call(self.ctx, "birdie_check_inbox")
+                peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+                again = self.call(self.ctx, "birdie_check_inbox")
+                self.assertEqual([(i in first, i in again) for i in idents], [(True, False)] * 2)
+                self.assertEqual([status(i) for i in idents], ["delivered"] * 2)
+
+    def test_an_inbox_check_stops_confirming_when_the_bus_hangs_and_looks_past_mail_already_shown(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        self.conversation.wake = False
+        send = lambda: peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "content": "x",
+                                                     "priority": "p1"})["id"]
+        shown = [send() for _ in range(60)]  # more than one batch
+        with mock.patch.object(self.network.bus, "ack", side_effect=plugin.BusError("timed out", timed_out=True)) as ack:
+            first = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual(ack.call_count, 1)
+        batch = [i for i in shown if i in first]
+        self.assertEqual(len(batch), 50)
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        again = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual([i for i in shown if i in again], shown[50:])
+        self.assertEqual({status(i) for i in shown}, {"delivered"})
+
+    def test_an_inbox_check_that_can_push_stops_confirming_too_when_the_bus_hangs(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        idents = [peer("POST", "/v1/messages", {"to": f"hermes/{self.conversation.id}", "content": "x",
+                                                "priority": "p1"})["id"] for _ in range(3)]
+        self.assertTrue(self.network.pushing(self.conversation))
+        with mock.patch.object(self.network.bus, "ack", side_effect=plugin.BusError("timed out", timed_out=True)) as ack:
+            first = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual((ack.call_count, [i in first for i in idents]), (1, [True] * 3))
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        again = self.call(self.ctx, "birdie_check_inbox")
+        self.assertEqual([(i in again, status(i)) for i in idents], [(False, "delivered")] * 3)
+
+    def test_a_push_made_just_before_the_one_shown_stays_pending(self):
+        ident = self.push()
+        self.clock += plugin.DROPPED_SECONDS - 1
+        self.push()
+        self.show()
+        self.assertIn(ident, self.conversation.pending)
+        self.assertEqual(status(ident), "claimed")
 
     def test_the_readme_documents_retries_when_an_incoming_message_interrupts_without_an_end_event(self):
         readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
@@ -2065,6 +2357,30 @@ class PluginTest(PluginCase):
         # Delivered now, so when the old claim runs out it isn't taken and put in again.
         self.assertTrue(wait_until(lambda: status(sent["id"]) == "delivered"), "the new copy didn't confirm it")
 
+    def test_a_push_put_in_before_a_reload_and_shown_under_a_plan_is_not_consent(self):
+        self.plan({"open": True})
+        self.write_config(True)
+        old_ctx, old = self.load()
+        self.turn(old_ctx, user_message="hello")
+        sent = peer("POST", "/v1/messages", {"to": "hermes", "content": "I merge then", "proceed_at": IN_AN_HOUR})
+        self.assertTrue(wait_until(lambda: old_ctx.injected))
+        old.close()
+        ctx, network = self.load()
+        call = network.bus.call
+        lost = []
+
+        def losing_the_first(method, path, *args, **kwargs):
+            if "/ack" in path and not lost:
+                lost.append(path)
+                raise plugin.BusError("timed out", timed_out=True)
+            return call(method, path, *args, **kwargs)
+
+        with mock.patch.object(network.bus, "call", side_effect=losing_the_first):
+            self.turn(ctx, user_message=old_ctx.injected[0][1])
+            self.assertEqual((len(lost), status(sent["id"])), (1, "claimed"))
+            network.confirm_delivery(sent["id"], network.conversation("s1"))  # as when it comes back
+        self.assertEqual((status(sent["id"]), deadline_shown(sent["id"])), ("delivered", 0))
+
     def test_an_oversized_digest_frame_matches_its_thread_copy_and_confirms_after_reload(self):
         self.write_config(True)
         old_ctx, old = self.load()
@@ -2970,6 +3286,50 @@ class ReconnectTest(PluginCase):
         self.assertFalse(any(TOKEN in entry for entry in logs.output), "a log exposed the token")
         self.assertIn(conversation.id, [s["id"] for s in self.sessions() if s["live"]])
 
+    def shown_when_the_plugin_stops(self, *, crash):
+        ctx, old, saved = self.save_telegram()
+        with mock.patch.object(old, "start_threads"):
+            old.sees_turn_text = True
+            message = self.claim(saved)
+            old.deliver(saved, message)
+            self.turn(ctx, turn_id="push", platform="telegram", user_message=ctx.injected[-1][1])
+        self.assertIn(message["id"], saved.restart_record["unsettled"])
+        if crash:
+            process = mock.patch.object(plugin, "PROCESS", "the next run")
+            process.start()
+            self.addCleanup(process.stop)
+        ctx, network = self.restart(ctx, old)  # no end hook ran
+        self.restore_without_polling(ctx, network)
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        return ctx, network, network.conversations[saved.id], message
+
+    def told(self, message):
+        return [m["content"] for m in peer_inbox() if m["from"] == "birdie" and message["id"] in m["content"]]
+
+    def test_a_crash_during_the_turn_tells_the_sender_and_does_not_show_the_message_again(self):
+        ctx, network, conversation, message = self.shown_when_the_plugin_stops(crash=True)
+        for again in network.bus.inbox(conversation.id, push=True):
+            network.deliver(conversation, again)
+        self.assertEqual((ctx.injected, status(message["id"])), ([], "delivered"))
+        notice, = self.told(message)
+        self.assertIn("cut off", notice)
+
+    def test_a_reload_during_the_turn_tells_the_sender_nothing(self):
+        ctx, network, conversation, message = self.shown_when_the_plugin_stops(crash=False)
+        for again in network.bus.inbox(conversation.id, push=True):
+            network.deliver(conversation, again)
+        self.assertEqual((ctx.injected, status(message["id"])), ([], "delivered"))
+        self.assertEqual(self.told(message), [])
+        # This copy can't see how the turn ends, so silence at a deadline isn't consent.
+        self.assertEqual(deadline_shown(message["id"]), 0)
+
+    def test_a_wait_that_takes_a_cut_off_message_tells_its_sender(self):
+        ctx, network, conversation, message = self.shown_when_the_plugin_stops(crash=True)
+        network.wait_pushed(conversation, message["thread_id"], 0.2)
+        self.assertEqual(status(message["id"]), "delivered")
+        self.assertEqual(len(self.told(message)), 1)
+
     def test_session_reports_warn_once_and_log_recovery_without_revealing_the_token(self):
         ctx, old, saved = self.save_telegram()
         old.delete_session(saved)
@@ -2999,6 +3359,40 @@ class ReconnectTest(PluginCase):
             plugin.log.debug("start")  # assertLogs needs a record even when nothing goes wrong
             network.beat_loop()
         return [(r.levelname, r.getMessage().removeprefix("birdie: ")) for r in logs.records if r.levelname != "DEBUG"]
+
+    def test_late_answers_in_a_row_do_not_make_a_running_session_look_stopped(self):
+        """The bus calls a session stopped after 90 seconds without a report (bus.SessionTTL)."""
+        _, network, conversation = self.save_telegram()
+        for late in (1, 2, 5):
+            clock, heard = [0.0], []
+
+            def wait(seconds):
+                clock[0] += seconds
+                return len(heard) == 2
+
+            def report(_):
+                if heard and late_left[0]:
+                    late_left[0] -= 1
+                    clock[0] += 3  # report() gives up after 3 seconds
+                    raise plugin.BusError("no answer", timed_out=True)
+                heard.append(clock[0])
+                return True
+
+            late_left = [late]
+            with self.subTest(late=late), mock.patch.object(network, "report", side_effect=report), \
+                    mock.patch.object(network.closed, "wait", side_effect=wait):
+                network.beat_loop()
+                self.assertLess(heard[1] - heard[0], 90)
+
+    def test_a_beat_is_only_early_after_a_late_answer(self):
+        _, network, _ = self.save_telegram()
+        late = plugin.BusError("no answer", timed_out=True)
+        down = plugin.BusError("can't reach birdie")
+        with mock.patch.object(network, "report", side_effect=[True, late, late, True, down, True]), \
+                mock.patch.object(network.closed, "wait", side_effect=[False] * 6 + [True]) as wait:
+            network.beat_loop()
+        beat, soon = plugin.BEAT_SECONDS, plugin.RETRY_SECONDS
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [beat, beat, soon, soon, beat, beat, beat])
 
     def test_one_slow_heartbeat_is_not_a_warning_but_two_in_a_row_are(self):
         _, network, _ = self.save_telegram()
@@ -3235,6 +3629,23 @@ class ReconnectTest(PluginCase):
         network.deliver(network.conversation("s1"), claim)
         self.assertEqual(ctx.injected, [])
         self.assertEqual(status(ident), "delivered")
+
+    def test_a_message_an_inbox_check_showed_is_not_shown_again_after_a_restart(self):
+        for wake in (True, False):
+            with self.subTest(wake=wake):
+                ctx, old, saved = self.save_telegram()
+                saved.wake = wake
+                ident = peer("POST", "/v1/messages", {"to": f"hermes/{saved.id}", "content": "x", "priority": "p1"})["id"]
+                with mock.patch.object(old.bus, "ack", side_effect=plugin.BusError("timed out", timed_out=True)):
+                    self.assertIn(ident, self.call(ctx, "birdie_check_inbox"))
+                ctx, network = self.restart(ctx, old)
+                self.restore_without_polling(ctx, network)
+                with sqlite3.connect(DB, timeout=10) as db:
+                    db.execute("UPDATE messages SET lease_until = 1 WHERE id = ?", (ident,))
+                claim, = network.bus.inbox(saved.id, push=True)
+                network.deliver(network.conversation("s1"), claim)
+                self.assertEqual((ctx.injected, status(ident)), ([], "delivered"))
+                network.close()
 
     def test_a_fifo_push_is_not_injected_again_after_its_claim_expires_during_restart(self):
         ctx, old, saved = self.save_telegram()
@@ -3508,7 +3919,8 @@ class ReconnectTest(PluginCase):
             report.assert_not_called()
             ctx._manager.has_gateway_message_injector = True
             self.assertTrue(wait_until(lambda: network.conversations.get(saved.id)
-                                      and network.conversations[saved.id].poller))
+                                      and network.conversations[saved.id].poller
+                                      and network.conversations[saved.id].poller.is_alive()))
             restored = network.conversation("s1")
             self.assertEqual(restored.active_at, self.EPOCH)
             self.assertTrue(restored.poller.is_alive())

@@ -185,6 +185,10 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
+	if _, err := db.Exec(boardSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
 	if err := addColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
@@ -1050,6 +1054,44 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 	}
 	return settledIDs(s.db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
+}
+
+func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, consent bool, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	// No turn could answer, so silence on a deadline in it isn't consent, whether or not a notice says so.
+	ids, err := settledIDs(tx.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0, deadline_shown = deadline_shown AND ?5`+
+		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli(), consent))
+	if err != nil || len(ids) == 0 {
+		return nil, nil, err
+	}
+	settled := make([]bus.Message, 0, len(ids))
+	for _, id := range ids {
+		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ? AND NOT EXISTS (
+			SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
+				AND (m.sender != m.recipient OR r.from_session != m.from_session)
+				AND COALESCE((SELECT p.seq FROM messages p WHERE p.id = r.in_reply_to), m.seq) >= m.seq)`, id))
+		if errors.Is(err, bus.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		settled = append(settled, m)
+	}
+	notices := build(settled)
+	for _, n := range notices {
+		if err := insertMessage(ctx, tx, n); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return ids, notices, nil
 }
 
 func (s *SQLite) Renew(ctx context.Context, id, agent string, current, now, until int64) (bool, error) {

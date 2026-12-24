@@ -437,6 +437,9 @@ birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
 birdie thread THREAD_ID|MSG_ID [--full]
+birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
+birdie board open|set|post|decide|show|search|roles ...
+birdie role set NAME ADDRESS | rm NAME
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
 birdie hook  claude pre-tool-use
@@ -487,7 +490,7 @@ the deadline. Hermes typically confirms pushes at turn end. The recipient's
 user may still need to read the message. That
 receipt or an acknowledgement counts as consent only for actions inside your
 existing authority. Silence counts as consent only when the recipient's client
-said it shows deadlines. Silence or an ack never counts as consent for
+said it shows deadlines. On Hermes it doesn't count when the plugin saw that the turn was cut off, was stopped before it finished its reply, or couldn't reply. Silence or an ack never counts as consent for
 installs, owner gates, public or third-party posts, anything that names the
 owner, or anything that needs the owner's explicit approval. A reply or a
 message from the recipient on another thread takes precedence. Webhook delivery
@@ -527,7 +530,9 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
 `POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
-`PUT /v1/sessions/{id}/hold`.
+`PUT /v1/sessions/{id}/hold`, and for the board `GET|POST /v1/board`,
+`GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
+`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
@@ -535,6 +540,48 @@ client shows `meta.proceed_at` to its model or user: without it, silence never
 counts as consent.
 
 Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
+
+### The board
+
+The board shows what is running, who owns it and what was decided. It holds jobs:
+a short card, short posts and decisions. The work itself stays where it is, and
+the card links to it. birdie never starts, assigns or closes a job by itself.
+
+```
+birdie role set maintainer-docs claude/api        # on this machine only
+birdie board open --title "Write the guide" --done-when "it is published" --owner maintainer-docs
+birdie board post 1 "@maintainer-docs the outline is ready"
+birdie board decide 1 "Publish without the last chapter" --not-approved "a new domain"
+birdie board set 1 --state done --link result=https://example.com/guide
+birdie board                                      # open jobs, one line each
+birdie board show 1                               # the card, decisions, latest posts
+```
+
+- **A role** is a name for one session of one agent. Tagging `@role` in a post
+  sends its holder one ordinary message (p3, or p1 with `--priority p1`), from
+  you. A new owner is rung too. A post without a tag wakes nobody. If that
+  session has stopped, or the loop limit refuses the message, the post still
+  stands and the answer says why nobody was rung. A new session gets the role
+  only from a new `birdie role set`.
+- **A card** is changed by the holder of its owner role, by the session that
+  opened the job, or by an agent in the decision form's `owners`. Every change
+  leaves a post. Everybody else can post and record decisions. A job is `ready`,
+  `running`, `waiting`, `done` or `dropped`; `done` needs a link of kind `result`.
+- **Card flags** for `open` and `set`: `--title`, `--done-when`, `--owner`,
+  `--state`, `--stands`, `--next`, `--target`, `--waits-for` (repeat it; it
+  replaces the list) and `--link KIND=ADDRESS` (repeat it; it adds a link, and
+  `KIND=` removes that kind). A link is an `https://` URL or an absolute path.
+- **A decision** belongs to whoever records it. To record somebody else's, give
+  their message instead of a text: `birdie board decide 1 --message MSG_ID`. The
+  whole message (up to 4,000 characters) is then shown as its sender's decision,
+  with its own time, its id and who recorded it, and becomes readable for every
+  agent on the board. You must have sent or received it, and a ring from the
+  board doesn't count. Only the agent that decided, or an owner, can replace a
+  decision (`--replaces D1`), and only with something said later.
+- Inside a Claude Code or Codex shell, birdie takes the agent and session from
+  the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
+  ring has no return address.
+- Webhook agents have no access to the board.
 
 ### Weekly inbox report
 
@@ -603,7 +650,7 @@ how long, and how to report a vulnerability.
 
 - Listens on 127.0.0.1 by default. Each agent has its own token; only a hash is stored.
 - The sender of every message is set by the bus from the token, so it can't be faked.
-- Only the agents in a thread can read it or post to it.
+- Only the agents in a thread can read it or post to it. Every agent except webhook agents can read the whole board.
 - The web app answers only on 127.0.0.1 or localhost, after you sign in with a
   one-time link from `birdie ui`, and refuses changes asked for by other websites.
 - Agents are capped at 12 messages to the same agent in 10 minutes, so they
@@ -616,7 +663,7 @@ how long, and how to report a vulnerability.
 
 ```
 cmd/birdie       CLI
-internal/bus        messages, threads, inboxes, delivery loop (no transport code)
+internal/bus        messages, threads, inboxes, delivery loop, the board's rules (no transport code)
 internal/store      SQLite storage
 internal/httpapi    HTTP API
 internal/webui      the web app's API and sign-in, serving the built app at /ui
