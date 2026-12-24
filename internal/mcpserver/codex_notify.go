@@ -64,12 +64,21 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	// Queue urgent bodies before a reminder if they arrived together.
 	// The ordinary messages will still be waiting on the next poll.
 	if remind && len(direct) == 0 && !b.stalled && h.pending != session && !s.pullOnly.Load() && s.check(session, conv) == nil {
-		if err := h.queue(ctx, session, h.notice()); err != nil {
-			s.log.Printf("Codex inbox reminder: %v", err)
-		} else {
-			h.pending = session
-			h.pendingAt = time.Now()
+		queued := h.noticeQueued(ctx, session)
+		if err := s.check(session, conv); err != nil {
+			return nil, err
 		}
+		if s.pullOnly.Load() {
+			return nil, nil
+		}
+		if !queued {
+			if err := h.queue(ctx, session, h.notice()); err != nil {
+				s.log.Printf("Codex inbox reminder: %v", err)
+				return nil, nil
+			}
+		}
+		h.pending = session
+		h.pendingAt = time.Now()
 	}
 	return direct, nil
 }
