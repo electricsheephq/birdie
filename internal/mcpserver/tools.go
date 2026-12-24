@@ -148,7 +148,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		// The call may be the first to name the conversation, or the first
 		// since it changed (/clear); act for the conversation making it.
-		sessionID = h.Session().ID
+		if c, ok := h.(*claudeHost); ok {
+			sessionID = c.id()
+		} else {
+			sessionID = h.Session().ID
+		}
 		if h.Tier() != tier || sessionID != s.c.Session() {
 			// Not cut short if the call is cancelled: the old conversation
 			// must still be ended, or nothing will end it.
