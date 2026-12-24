@@ -821,7 +821,7 @@ func TestAMessageOnAnotherThreadOverridesOpenAckedAndPassed(t *testing.T) {
 				*p.now = at
 			}
 			// The message sent before the deadline message at the same timestamp can't count.
-			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + ": read it"
+			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + " in " + reply.ThreadID + ": read it"
 			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
 				t.Fatalf("thread deadline = %q, want %q", got, want)
 			}
@@ -850,7 +850,7 @@ func TestALaterMessageCountsEvenWhenItsTimestampIsNotLater(t *testing.T) {
 			if reply.ThreadID == m.ThreadID {
 				t.Fatal("expected a new thread")
 			}
-			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + ": read it"
+			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + " in " + reply.ThreadID + ": read it"
 			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
 				t.Fatalf("deadline = %q, want %q", got, want)
 			}
@@ -889,7 +889,7 @@ func TestSameAgentMailToTheSenderCounts(t *testing.T) {
 			if tc.sameThread {
 				want = "replied at " + clock
 			} else if tc.fromSession != "sender" {
-				want = "message from recipient at " + clock + ": read it"
+				want = "message from recipient at " + clock + " in " + reply.ThreadID + ": read it"
 			}
 			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
 				t.Fatalf("deadline = %q, want %q", got, want)
@@ -949,7 +949,7 @@ func countsAsAnswer(t *testing.T, notice bus.Message, from, to, content string) 
 			t.Fatal(err)
 		}
 	}
-	at, err := st.FirstMessageFromRecipient(t.Context(), notice)
+	at, _, err := st.FirstMessageFromRecipient(t.Context(), notice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,8 +980,8 @@ func TestAnObjectionThatMissesTheSendersSessionCounts(t *testing.T) {
 	if err := p.ReportSession(t.Context(), "bob", "desk2", bus.SessionInput{Name: "desk", Tier: bus.TierPush, ActiveAt: *p.now, Replaces: "desk"}); err != nil {
 		t.Fatal(err)
 	}
-	holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob", ThreadID: first.ThreadID, FromSession: "desk2", Content: "please wait"})
-	deadline("message from recipient at " + p.now.Local().Format("15:04") + ": read it")
+	holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk#desk2", ThreadID: first.ThreadID, FromSession: "desk2", Content: "please wait"})
+	deadline("message from recipient at " + p.now.Local().Format("15:04") + " in " + first.ThreadID + ": read it")
 }
 
 func TestANoticeThatOnlyTheSenderHasIsNeverConsent(t *testing.T) {
@@ -1042,7 +1042,7 @@ func TestSessionlessSameAgentMailCountsAsAReply(t *testing.T) {
 				t.Fatal("expected a sessionless send and reply on the requested thread")
 			}
 			clock := reply.CreatedAt.Local().Format("15:04")
-			want := "message from recipient at " + clock + ": read it"
+			want := "message from recipient at " + clock + " in " + reply.ThreadID + ": read it"
 			if path == "same thread" {
 				want = "replied at " + clock
 			}

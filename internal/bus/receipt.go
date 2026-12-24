@@ -93,12 +93,12 @@ func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agen
 			}
 		}
 	}
-	first, err := b.store.FirstMessageFromRecipient(ctx, m)
+	first, where, err := b.store.FirstMessageFromRecipient(ctx, m)
 	if err != nil {
 		return "", err
 	}
 	if !first.IsZero() {
-		return "message from recipient at " + clock(first) + ": read it", nil
+		return "message from recipient at " + clock(first) + " in " + where + ": read it", nil
 	}
 	if m.From == m.To && m.FromSession != "" &&
 		(m.ToSession == m.FromSession || m.Trace.TakenBy == m.FromSession && m.Status != StatusQueued) {

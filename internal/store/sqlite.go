@@ -392,26 +392,28 @@ func (s *SQLite) Thread(ctx context.Context, threadID, agent string) ([]bus.Mess
 		threadID, agent, agent))
 }
 
-func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (time.Time, error) {
+func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (at time.Time, thread string, err error) {
 	if bus.IsSystemSender(m.To) {
-		return time.Time{}, nil
+		return time.Time{}, "", nil
 	}
 	takenBy := ""
 	if m.Trace != nil {
 		takenBy = m.Trace.TakenBy
 	}
-	var first sql.NullInt64
+	var first int64
 	// Clock steps and equal timestamps cannot change send order.
-	err := s.db.QueryRowContext(ctx, `SELECT (SELECT created_at FROM messages INDEXED BY messages_sent
+	err = s.db.QueryRowContext(ctx, `SELECT created_at, thread_id FROM messages INDEXED BY messages_sent
 		WHERE sender = ?1 AND recipient = ?2 AND seq > (SELECT seq FROM messages WHERE id = ?3)
 		AND (sender != recipient OR ?4 = '' OR (from_session != ?4 AND (to_session IN ('', ?4)
 			OR (from_session IN ('', ?5, ?6) AND to_session IN (?5, ?6))
 			OR substr(content, 1, 200) GLOB '*HOLD*' OR ltrim(content, char(9, 10, 13, 32, 42)) LIKE 'HOLD%')))
-		ORDER BY seq LIMIT 1)`, m.To, m.From, m.ID, m.FromSession, m.ToSession, takenBy).Scan(&first)
-	if err != nil || !first.Valid {
-		return time.Time{}, err
+		ORDER BY seq LIMIT 1`, m.To, m.From, m.ID, m.FromSession, m.ToSession, takenBy).Scan(&first, &thread)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, "", nil
+	} else if err != nil {
+		return time.Time{}, "", err
 	}
-	return time.UnixMilli(first.Int64).UTC(), nil
+	return time.UnixMilli(first).UTC(), thread, nil
 }
 
 func (s *SQLite) Sent(ctx context.Context, agent, session string, since time.Time, open bool, limit int) ([]bus.Message, error) {
