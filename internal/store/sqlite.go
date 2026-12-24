@@ -392,16 +392,22 @@ func (s *SQLite) Thread(ctx context.Context, threadID, agent string) ([]bus.Mess
 		threadID, agent, agent))
 }
 
-func (s *SQLite) FirstMessageBetween(ctx context.Context, from, to, originalSenderSession, afterID string) (time.Time, error) {
-	if bus.IsSystemSender(from) {
+func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (time.Time, error) {
+	if bus.IsSystemSender(m.To) {
 		return time.Time{}, nil
+	}
+	takenBy := ""
+	if m.Trace != nil {
+		takenBy = m.Trace.TakenBy
 	}
 	var first sql.NullInt64
 	// Clock steps and equal timestamps cannot change send order.
 	err := s.db.QueryRowContext(ctx, `SELECT (SELECT created_at FROM messages INDEXED BY messages_sent
-		WHERE sender = ? AND recipient = ? AND seq > (SELECT seq FROM messages WHERE id = ?)
-		AND (sender != recipient OR ? = '' OR from_session != ?)
-		ORDER BY seq LIMIT 1)`, from, to, afterID, originalSenderSession, originalSenderSession).Scan(&first)
+		WHERE sender = ?1 AND recipient = ?2 AND seq > (SELECT seq FROM messages WHERE id = ?3)
+		AND (sender != recipient
+			OR ((?4 = '' OR (from_session != ?4 AND to_session IN ('', ?4)))
+				AND ((?5 = '' AND ?6 = '') OR from_session IN ('', ?5, ?6))))
+		ORDER BY seq LIMIT 1)`, m.To, m.From, m.ID, m.FromSession, m.ToSession, takenBy).Scan(&first)
 	if err != nil || !first.Valid {
 		return time.Time{}, err
 	}

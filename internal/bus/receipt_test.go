@@ -858,14 +858,15 @@ func TestALaterMessageCountsEvenWhenItsTimestampIsNotLater(t *testing.T) {
 	}
 }
 
-func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testing.T) {
+func TestSameAgentMailOnlyCountsFromTheRecipient(t *testing.T) {
 	for _, tc := range []struct {
 		name, fromSession string
 		sameThread        bool
 	}{
-		{"own session on a new thread", "sender", false},      // Red: drop the store's session exclusion.
-		{"sibling session on a new thread", "other", false},   // Red: exclude all same-agent mail in the store.
-		{"sibling session on the same thread", "other", true}, // Red: exclude all same-agent replies in the thread.
+		{"own session on a new thread", "sender", false},
+		{"recipient on a new thread", "desk", false},
+		{"sibling session on a new thread", "other", false},
+		{"sibling session on the same thread", "other", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newDeadlineInbox(t)
@@ -876,7 +877,7 @@ func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testin
 				ProceedAt: at.Format(time.RFC3339)})
 			*p.now = p.now.Add(time.Minute)
 			in := bus.SendInput{To: "bob/desk", FromSession: tc.fromSession, Content: "HOLD"}
-			if tc.fromSession == "other" {
+			if tc.fromSession != "sender" {
 				in.To = "bob/sender"
 			}
 			if tc.sameThread {
@@ -887,7 +888,7 @@ func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testin
 			want := "open until " + at.Local().Format("15:04")
 			if tc.sameThread {
 				want = "replied at " + clock
-			} else if tc.fromSession == "other" {
+			} else if tc.fromSession == "desk" {
 				want = "message from recipient at " + clock + ": read it"
 			}
 			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
@@ -895,6 +896,60 @@ func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testin
 			}
 		})
 	}
+}
+
+// A name alone doesn't tell sessions of one agent apart, so the store compares the sessions too.
+func TestMailBetweenOtherSessionsOfTheAgentIsNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, addressed, takenBy string // who the message was for, and who took it
+		from, to                 string // the later message
+		counts                   bool
+	}{
+		{"two other sessions", "desk", "", "third", "fourth", false},
+		{"another session to the sender", "desk", "", "third", "sender", false},
+		{"the recipient to another session", "desk", "", "desk", "third", false},
+		{"the recipient to the sender", "desk", "", "desk", "sender", true},
+		{"the session that took it to the sender", "desk", "third", "third", "sender", true},
+		{"the session it was for to the sender", "desk", "third", "desk", "sender", true},
+		{"no session to the sender", "desk", "third", "", "sender", true},
+		{"no session to another session", "desk", "third", "", "fourth", false},
+		{"the recipient to no session", "desk", "", "desk", "", true},
+		{"recipient unknown, any session to the sender", "", "", "third", "sender", true},
+		{"recipient unknown, the sender itself", "", "", "sender", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := countsAsAnswer(t, "bob", tc.addressed, tc.takenBy, tc.from, tc.to); got != tc.counts {
+				t.Fatalf("counts = %v, want %v", got, tc.counts)
+			}
+		})
+	}
+	t.Run("another agent, from any session to any", func(t *testing.T) {
+		if !countsAsAnswer(t, "alice", "desk", "desk", "phone", "third") {
+			t.Fatal("another agent's objection was missed")
+		}
+	})
+}
+
+// countsAsAnswer reports whether a later message from recipient counts as its
+// answer to one that bob's session sender sent it.
+func countsAsAnswer(t *testing.T, recipient, addressed, takenBy, from, to string) bool {
+	t.Helper()
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	_, st := holdInbox(t, func() time.Time { return now })
+	notice := bus.Message{ID: "msg_notice", ThreadID: "thr_notice", From: "bob", FromSession: "sender", To: recipient, ToSession: addressed,
+		Content: "update", Status: bus.StatusQueued, CreatedAt: now, Trace: &bus.Trace{TakenBy: takenBy}}
+	later := bus.Message{ID: "msg_later", ThreadID: "thr_later", From: recipient, FromSession: from, To: "bob", ToSession: to,
+		Content: "HOLD", Status: bus.StatusQueued, CreatedAt: now}
+	for _, m := range []bus.Message{notice, later} {
+		if err := st.InsertMessage(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at, err := st.FirstMessageFromRecipient(t.Context(), notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return !at.IsZero()
 }
 
 func TestSessionlessSameAgentMailCountsAsAReply(t *testing.T) {

@@ -93,7 +93,7 @@ func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agen
 			}
 		}
 	}
-	first, err := b.store.FirstMessageBetween(ctx, m.To, m.From, m.FromSession, m.ID)
+	first, err := b.store.FirstMessageFromRecipient(ctx, m)
 	if err != nil {
 		return "", err
 	}
