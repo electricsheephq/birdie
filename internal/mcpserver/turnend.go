@@ -38,10 +38,9 @@ func (e claudeEntry) settled() claudeEntry {
 // its main conversation in tail, the end of a transcript, ends one. Whatever
 // this doesn't know means no: the turn may be running.
 func lastTurnEnd(tail []byte, session string) (time.Time, bool) {
-	if !bytes.HasSuffix(tail, []byte("\n")) {
-		return time.Time{}, false // an entry is being written
-	}
 	for len(tail) > 0 {
+		// Without the newline. An entry still being written has none, and
+		// isn't JSON after this.
 		tail = tail[:len(tail)-1]
 		start := bytes.LastIndexByte(tail, '\n') + 1
 		var d struct {
@@ -80,8 +79,8 @@ func lastTurnEnd(tail []byte, session string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// transcriptEnd is the end of conversation session's transcript, from its
-// first whole line, or nil if it can't be read.
+// transcriptEnd is the end of conversation session's transcript, or nil if it
+// can't be read. It can start inside an entry, which then isn't JSON.
 func transcriptEnd(session string) []byte {
 	if session == "" || filepath.Base(session) != session {
 		return nil
@@ -114,9 +113,6 @@ func transcriptEnd(session string) []byte {
 	tail := make([]byte, info.Size()-from)
 	if _, err := f.ReadAt(tail, from); err != nil {
 		return nil
-	}
-	if from > 0 {
-		_, tail, _ = bytes.Cut(tail, []byte("\n"))
 	}
 	return tail
 }
