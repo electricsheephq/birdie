@@ -37,6 +37,11 @@ func TestDefaultCodexReadsTheInboxWhenNotified(t *testing.T) {
 
 // A real daemon and controllable clock. Only the Codex queue executable is stubbed.
 func TestCodexOneReminderUntilRead(t *testing.T) {
+	for _, name := range []string{"birdie", "shared_bus"} {
+		t.Run(name, func(t *testing.T) { testCodexOneReminder(t, name) })
+	}
+}
+func testCodexOneReminder(t *testing.T, server string) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "bus.db"))
@@ -67,7 +72,7 @@ printf '%s\n' "$5" >> frames
 		t.Fatal(err)
 	}
 	s := New(client.New(api.URL, "codex-test"), "codex", "test", false, log.New(io.Discard, "", 0))
-	h := DetectHost("codex", HostOptions{}).(*codexHost)
+	h := DetectHost("codex", HostOptions{ServerName: server}).(*codexHost)
 	h.fallback = SessionInfo{Cwd: dir, Name: "desk", ActiveAt: now}
 	s.host = h
 	var out bytes.Buffer
@@ -97,7 +102,7 @@ printf '%s\n' "$5" >> frames
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if string(data) != strings.Repeat(codexNotice+"\n", count) {
+		if string(data) != strings.Repeat(h.notice()+"\n", count) {
 			t.Fatalf("wanted %d reminders, got %q", count, data)
 		}
 		return direct
@@ -171,7 +176,7 @@ printf '%s\n' "$5" >> frames
 	// A bridge restart loses the reminder latch but cannot consume mail.
 	pending := send("p1", "still waiting")
 	poll(3)
-	h = DetectHost("codex", HostOptions{}).(*codexHost)
+	h = DetectHost("codex", HostOptions{ServerName: server}).(*codexHost)
 	h.fallback = SessionInfo{Cwd: dir, Name: "desk", ActiveAt: now}
 	s.host = h
 	poll(4)

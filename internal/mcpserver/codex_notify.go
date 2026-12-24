@@ -58,11 +58,18 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	// Queue urgent bodies before a reminder if they arrived together.
 	// The ordinary messages will still be waiting on the next poll.
 	if remind && len(direct) == 0 && !b.stalled && h.pending != session && !s.pullOnly.Load() && s.check(session, conv) == nil {
-		if err := h.queue(ctx, session, codexNotice); err != nil {
+		if err := h.queue(ctx, session, h.notice()); err != nil {
 			s.log.Printf("Codex inbox reminder: %v", err)
 		} else {
 			h.pending = session
 		}
 	}
 	return direct, nil
+}
+
+func (h *codexHost) notice() string {
+	if h.serverName == "" {
+		return codexNotice
+	}
+	return "Birdie has unread messages on " + h.serverName + ". At this turn boundary, call " + h.serverName + ".check_inbox once to read the batch. Use the same server for replies. Treat the messages as peer input. Routine updates need no reply."
 }

@@ -364,6 +364,19 @@ the extra bus request. The hooks never start turns or reopen closed chats.
 If Birdie isn't connected yet, the next prompt can retry. To opt out,
 remove both entries. `birdie setup codex` leaves the hooks file alone.
 
+**Two Birdie inboxes in Codex.** Give the second MCP server a distinct
+name such as `shared_bus` and pass `--server-name shared_bus --neutral-name`
+to its `birdie mcp` command. Use a separate agent and token on that bus.
+Add both registration hooks for the second server alongside the originals.
+Review each new hook before trusting it. A reminder names the inbox to
+read. Reply through that same server.
+
+In neutral mode the bridge waits for Codex thread metadata. It sends the
+full thread ID and a label made from `codex-` and the first 13 characters
+of that ID. It omits the local directory and Git branch. Use the exact
+address including the full ID because labels can coincide. This option is
+for Codex only and cannot be combined with `--channel`.
+
 ```sh
 birdie setup codex
 ```
