@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -235,7 +236,7 @@ func TestAMessageGivenBackDoesntCountAsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Asked of the store, so no follow-up joins the thread before the expiry.
-	if got, err := st.ThreadSession(ctx, thread, "bot", "eva"); err != nil || got != "s1" {
+	if got, err := st.ThreadSession(ctx, thread, "bot", "", "eva"); err != nil || got != "s1" {
 		t.Fatalf("after the nack: %q, %v; want s1", got, err)
 	}
 	if err := b.EndSession(ctx, "eva", "s2"); err != nil {
@@ -250,5 +251,128 @@ func TestAMessageGivenBackDoesntCountAsTaken(t *testing.T) {
 	}
 	if f, err := b.Send(ctx, "bot", bus.SendInput{To: "eva", ThreadID: thread, Content: "after the expiry"}); err != nil || f.ToSession != "s1" {
 		t.Fatalf("after the expiry: to_session %q, err %v; want s1", f.ToSession, err)
+	}
+}
+
+func TestAFollowUpBetweenSessionsOfOneAgentReachesTheOther(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		first []string // "sender>recipient" of the thread's messages
+		from  string
+		reply int // follows up on this message, or with -1 on the thread
+		want  string
+	}{
+		{"its own message", []string{"a>b"}, "a", 0, "b"},
+		{"its own second message", []string{"a>b", "a>b"}, "a", 1, "b"},
+		{"its own message after an answer", []string{"a>b", "b>a"}, "a", 0, "b"},
+		{"its own answer", []string{"a>b", "b>a"}, "b", 1, "a"},
+		{"the other's message", []string{"a>b"}, "b", 0, "a"},
+		{"a note to itself", []string{"a>a"}, "a", 0, "a"},
+		{"the thread, where it wrote last", []string{"a>b"}, "a", -1, "b"},
+		{"the thread, where the other wrote last", []string{"a>b", "b>a"}, "a", -1, "b"},
+		{"the thread, after a note to itself", []string{"a>b", "a>a"}, "a", -1, "b"},
+		{"the thread, where two others wrote last", []string{"a>b", "c>b"}, "a", -1, "b"},
+		{"the thread, where it wrote to two others", []string{"a>b", "a>c"}, "a", -1, "c"},
+		{"the thread of two others", []string{"b>c"}, "a", -1, "b"},
+		{"the thread of notes to itself", []string{"a>a"}, "a", -1, "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := holdInbox(t, func() time.Time { return now })
+			for _, id := range []string{"a", "b", "c"} {
+				report(t, b, "bob", "id-"+id, id, bus.TierPush, now)
+			}
+			var sent []bus.Message
+			for _, m := range tc.first {
+				from, to, _ := strings.Cut(m, ">")
+				in := bus.SendInput{To: "bob/" + to, FromSession: "id-" + from, Content: "text"}
+				if len(sent) > 0 {
+					in.ThreadID = sent[0].ThreadID
+				}
+				sent = append(sent, holdSend(t, b, "bob", in))
+			}
+			in := bus.SendInput{FromSession: "id-" + tc.from, Content: "one more thing"}
+			if tc.reply >= 0 {
+				in.InReplyTo = sent[tc.reply].ID
+			} else {
+				in.To, in.ThreadID = "bob", sent[0].ThreadID
+			}
+			if got := holdSend(t, b, "bob", in); got.ToSession != "id-"+tc.want {
+				t.Fatalf("went to %q, want %q", got.ToSession, "id-"+tc.want)
+			}
+		})
+	}
+}
+
+func TestAFollowUpReachesTheSessionThatTookTheMessage(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	for _, id := range []string{"a", "b", "c"} {
+		report(t, b, "bob", "id-"+id, id, bus.TierPush, now)
+	}
+	first := holdSend(t, b, "bob", bus.SendInput{To: "bob/b", FromSession: "id-a", Content: "text"})
+	if err := b.EndSession(t.Context(), "bob", "id-b"); err != nil {
+		t.Fatal(err)
+	}
+	holdClaim(t, b, bus.ReceiveInput{Agent: "bob", Session: "id-c", Thread: first.ThreadID}, first.ID)
+	for _, in := range []bus.SendInput{{To: "bob", ThreadID: first.ThreadID}, {InReplyTo: first.ID}} {
+		in.FromSession, in.Content = "id-a", "one more thing"
+		if got := holdSend(t, b, "bob", in); got.ToSession != "id-c" {
+			t.Errorf("%+v went to %q, want the session that took it", in, got.ToSession)
+		}
+	}
+	// Nobody has answered yet; the other session's answer still counts as one.
+	if r := threadReceipt(t, b, first); r.State != bus.StatusDelivered {
+		t.Errorf("after the sender's own follow-ups: %q, want delivered", r.State)
+	}
+	holdSend(t, b, "bob", bus.SendInput{InReplyTo: first.ID, FromSession: "id-c", Content: "an answer"})
+	if r := threadReceipt(t, b, first); r.State != bus.StatusReplied {
+		t.Errorf("after the answer: %q, want replied", r.State)
+	}
+}
+
+func TestAFollowUpToMailWithoutASessionGoesToNone(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	report(t, b, "bob", "id-a", "a", bus.TierPush, now)
+	report(t, b, "bob", "id-b", "b", bus.TierPush, now)
+	first := holdSend(t, b, "bob", bus.SendInput{To: "bob/b", FromSession: "id-a", Content: "text"})
+	holdSend(t, b, "bob", bus.SendInput{To: "bob/b", ThreadID: first.ThreadID, Content: "from the command line"})
+	got := holdSend(t, b, "bob", bus.SendInput{To: "bob", ThreadID: first.ThreadID, FromSession: "id-b", Content: "an answer"})
+	if got.ToSession != "" {
+		t.Fatalf("went to %q, which didn't ask", got.ToSession)
+	}
+}
+
+func TestAReplyToANoteToOneselfAnswersIt(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	report(t, b, "bob", "id-a", "a", bus.TierPush, now)
+	note := holdSend(t, b, "bob", bus.SendInput{To: "bob/a", FromSession: "id-a", Content: "remember"})
+	holdSend(t, b, "bob", bus.SendInput{InReplyTo: note.ID, FromSession: "id-a", Content: "done"})
+	if r := threadReceipt(t, b, note); r.State != bus.StatusReplied {
+		t.Fatalf("state %q, want replied", r.State)
+	}
+}
+
+func TestAFollowUpStillGoesToAClosedSessionWhoseMailTheSenderTookBack(t *testing.T) {
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.UTC)
+	b, _ := holdInbox(t, func() time.Time { return now })
+	report(t, b, "bob", "id-a", "a", bus.TierPush, now)
+	report(t, b, "bob", "id-b", "b", bus.TierPush, now)
+	first := holdSend(t, b, "bob", bus.SendInput{To: "bob/b", FromSession: "id-a", Content: "text"})
+	if err := b.EndSession(t.Context(), "bob", "id-b"); err != nil {
+		t.Fatal(err)
+	}
+	// With birdie's note that the other session closed.
+	got, err := b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "id-a", Thread: first.ThreadID})
+	if err != nil || len(got) == 0 || got[0].ID != first.ID {
+		t.Fatalf("took %+v, %v, want its own message first", got, err)
+	}
+	for _, in := range []bus.SendInput{{To: "bob", ThreadID: first.ThreadID}, {InReplyTo: first.ID}} {
+		in.FromSession, in.Content = "id-a", "one more thing"
+		if got := holdSend(t, b, "bob", in); got.ToSession != "id-b" {
+			t.Errorf("%+v went to %q, want id-b", in, got.ToSession)
+		}
 	}
 }

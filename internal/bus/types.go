@@ -421,7 +421,12 @@ type Store interface {
 	// the thread, it returns the session agent last sent or took a message
 	// with there, with anyone, or "" if it did that without a session or
 	// took no part.
-	ThreadSession(ctx context.Context, threadID, from, agent string) (string, error)
+	// Between sessions of one agent it's the other session of the last
+	// message fromSession sent or got, else the last sender's; fromSession
+	// itself only when nobody else took part.
+	ThreadSession(ctx context.Context, threadID, from, fromSession, agent string) (string, error)
+	// Receiver is the session that took message id, or else the one it's for.
+	Receiver(ctx context.Context, id string) (string, error)
 	// ClaimInbox takes queued messages and claims whose lease ran out. A
 	// positioned P0 batch can exceed f.Limit to fill a push frame. A positive
 	// duration means nothing was claimed and says when to check again.
