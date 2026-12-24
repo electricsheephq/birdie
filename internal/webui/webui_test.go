@@ -265,6 +265,48 @@ func TestSendShowsUpEverywhere(t *testing.T) {
 	}
 }
 
+// sendOnHeader sends a message the moment the page gets the answer's header.
+type sendOnHeader struct {
+	*httptest.ResponseRecorder
+	send func() string
+	stop func()
+	id   string
+	seen bool
+}
+
+func (w *sendOnHeader) WriteHeader(code int) {
+	w.ResponseRecorder.WriteHeader(code)
+	w.id = w.send()
+}
+
+func (w *sendOnHeader) Write(b []byte) (int, error) {
+	if w.id != "" && strings.Contains(string(b), w.id) {
+		w.seen = true
+		w.stop()
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+func TestTheEventStreamMissesNothingOnceItAnswers(t *testing.T) {
+	r := newRig(t)
+	r.signIn()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	w := &sendOnHeader{ResponseRecorder: httptest.NewRecorder(), stop: cancel, send: func() string {
+		m, err := r.b.Send(context.Background(), webui.Me, bus.SendInput{To: "bob", Content: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}}
+	req, _ := http.NewRequestWithContext(ctx, "GET", r.srv.URL+"/ui/api/events", nil)
+	req.AddCookie(r.cookie)
+	r.srv.Config.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !w.seen {
+		t.Fatalf("status %d; the message sent with the header isn't in the stream: %q", w.Code, w.Body)
+	}
+}
+
 func TestAppPagesFallBackToIndex(t *testing.T) {
 	r := newRig(t)
 	resp := r.do("GET", "/ui/agents", "", nil)
