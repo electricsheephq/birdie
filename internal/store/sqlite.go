@@ -460,6 +460,12 @@ func (s *SQLite) HasNotice(ctx context.Context, threadID, agent, kind string) (b
 // receiver is the session that has message m: the one that took it, else the one it's for.
 const receiver = `CASE WHEN m.taken_by != '' AND m.status != 'queued' THEN m.taken_by ELSE m.to_session END`
 
+func (s *SQLite) Receiver(ctx context.Context, id string) (string, error) {
+	var session string
+	err := s.db.QueryRowContext(ctx, `SELECT `+receiver+` FROM messages m WHERE m.id = ?`, id).Scan(&session)
+	return session, err
+}
+
 func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, fromSession, agent string) (string, error) {
 	var id string
 	if from == agent && fromSession != "" {
@@ -471,7 +477,7 @@ func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, fromSession,
 			SELECT m.seq, `+receiver+` AS receiver, m.from_session,
 				CASE WHEN m.from_session = ?2 THEN `+receiver+` ELSE m.from_session END AS other
 			FROM messages m WHERE m.thread_id = ?3 AND m.sender = ?1 AND m.recipient = ?1)
-			WHERE other != '' ORDER BY other = ?2, ?2 IN (from_session, receiver) DESC, seq DESC LIMIT 1`,
+			ORDER BY other = ?2, ?2 IN (from_session, receiver) DESC, seq DESC LIMIT 1`,
 			agent, fromSession, threadID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil

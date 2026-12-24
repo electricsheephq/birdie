@@ -671,8 +671,13 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 			}
 		}
 		// An answer goes back to the session that asked.
-		own := parent.From == parent.To && in.FromSession != "" && in.FromSession == parent.FromSession
-		if in.To == parent.From && !own {
+		if in.To == parent.From && ownToSibling(parent, in.FromSession) {
+			// Its own message to another session of the same agent, so this
+			// goes where that one went.
+			if pinned, err = b.store.Receiver(ctx, parent.ID); err != nil {
+				return Message{}, err
+			}
+		} else if in.To == parent.From {
 			pinned = parent.FromSession
 		} else if in.To == parent.To {
 			pinned = parent.ToSession
@@ -897,7 +902,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	default:
 	}
 	b.emitMessage(StatusQueued, *m, "", "")
-	if parent.ID != "" {
+	if parent.ID != "" && !ownToSibling(parent, m.FromSession) {
 		if changed, err := b.store.MarkReplied(ctx, parent.ID, m.From, m.FromSession, parent.From == parent.To); err != nil {
 			b.log.Error("mark replied", "id", parent.ID, "err", err)
 		} else if changed {
@@ -1116,6 +1121,12 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 	d := defaultSession(live, a)
 	f.Unpinned = d != nil && d.ID == in.Session
 	return f, nil
+}
+
+// ownToSibling reports whether session wrote m itself, to another session of the
+// same agent or to none by name. The agents' names can't tell that.
+func ownToSibling(m Message, session string) bool {
+	return m.From == m.To && session != "" && session == m.FromSession && session != m.ToSession
 }
 
 // Ack confirms the agent got a claimed message.
