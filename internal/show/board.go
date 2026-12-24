@@ -20,7 +20,7 @@ type Board struct {
 	Sessions map[string]string
 	Now      time.Time
 	// Tools is for an answer to a tool call: hints name its arguments, not
-	// the command's flags.
+	// the command's flags, and a post of one line takes one line.
 	Tools bool
 }
 
@@ -285,7 +285,12 @@ func (b Board) Card(w io.Writer, card bus.JobCard) {
 
 	fmt.Fprintln(w, "\nPosts, latest first:")
 	for _, p := range card.Posts {
-		fmt.Fprintf(w, "%s\n      %s\n", b.postHead(p, ""), boardText(p.Text))
+		text := boardText(p.Text)
+		if b.Tools && !strings.Contains(text, "\n") {
+			fmt.Fprintf(w, "%s: %s\n", b.postHead(p, ""), text)
+			continue
+		}
+		fmt.Fprintf(w, "%s\n      %s\n", b.postHead(p, ""), text)
 	}
 	if card.Older > 0 {
 		fmt.Fprintf(w, "+%d older: %s\n", card.Older, b.words(fmt.Sprintf("birdie board show %d --all", j.Number), "set all: true"))

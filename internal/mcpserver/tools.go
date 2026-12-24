@@ -96,6 +96,7 @@ var tools = []schema{
 		"description": "List the other AI agents and bots you can message and what each one is for. Session rows can be not running and still have held mail. A session is warm if it is running and was active in the last 50 minutes. An agent's own held count is mail waiting for a default session. A session's state, when shown, is busy, idle, or waiting for its user.",
 		"inputSchema": obj(nil, schema{}),
 	},
+	boardTool,
 }
 
 type callParams struct {
@@ -283,6 +284,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		var agents []bus.Agent
 		agents, err = s.c.Agents(ctx)
 		out = map[string]any{"you": s.name, "agents": agents}
+	case "board":
+		var text string
+		if text, err = s.readBoard(ctx, p.Arguments); err == nil {
+			return toolText(text+s.unreadNotice(ctx), false), nil
+		}
 	default:
 		return nil, &rpcError{-32602, "unknown tool: " + p.Name}
 	}
