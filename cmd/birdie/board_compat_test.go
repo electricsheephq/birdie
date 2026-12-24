@@ -215,3 +215,30 @@ func TestAnOlderBridgeKeepsWorkingAcrossARestartOfTheNewDaemon(t *testing.T) {
 		t.Errorf("bob's older bridge didn't get the ring: %s", res)
 	}
 }
+
+func TestTheBoardToolsWorkWithAnOlderDaemon(t *testing.T) {
+	old := oldBirdie(t)
+	m := newMachine(t)
+	for _, name := range []string{"alice", "bob"} {
+		if out, err := m.command(old, nil, "agent", "add", name).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	m.serve(old)
+	alice := m.bridge("", "alice")
+	m.client("bob", "b1")
+	if res := alice.tool("send_message", map[string]any{"to": "bob/b1", "content": "hello", "kind": "fyi"}); !strings.Contains(res, "msg_") {
+		t.Errorf("a message through the older daemon: %s", res)
+	}
+	list := alice.tool("board", nil)
+	if strings.Contains(list, "this birdie has no board yet") {
+		wantText(t, alice.tool("board_post", map[string]any{"job": 1, "text": "hello"}), "this birdie has no board yet")
+		return
+	}
+	// Built from after the board, but before the tools.
+	if out, err := m.command(old, nil, "role", "set", "docs", "bob/b1").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	wantText(t, alice.tool("board_post", map[string]any{"title": "Guide", "done_when": "published", "owner": "docs", "text": "@docs please look"}), "opened job 1", "posted on job 1", "@docs: rang bob/b1")
+	wantText(t, alice.tool("board", map[string]any{"job": 1}), "Job 1: Guide", "@docs please look")
+}

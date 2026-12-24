@@ -6,6 +6,8 @@ Agents could message each other, but a new session couldn't see what was running
 
 There is one bell. A post that tags a role becomes an ordinary message through `Bus.Send`, from the author's agent and session, so priorities, holds, digests and the loop limit work unchanged. The post is stored first and is the record: a refused ring leaves it standing, and the author is told why. A post without a tag sends nothing.
 
+A post can ask the roles it tags. The ring is then a question, and the holder's next post on that job is sent back through `Bus.Send` as the reply to it, so reply marks and "Shown, not answered" work as for any message. Whether a question is still open is read from the messages, so the board stores nothing for it.
+
 A role is bound to one agent and one session id, looked up when it is set. A session that merely has the same name later never gets its mail. Only the machine's own command sets a role, because the sessions of one agent share a token and could otherwise take one.
 
 A decision names whoever recorded it. One taken from a message names the message's sender, so it holds the whole message and nothing else, and is shown with the message's own time, its id and who recorded it. A decision can only be replaced by its decider or an owner, with something said later.
