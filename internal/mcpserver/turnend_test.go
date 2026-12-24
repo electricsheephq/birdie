@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,14 @@ func promptAt(ago time.Duration) string {
 }
 
 const bookkeeping = `{"type":"last-prompt","lastPrompt":"made up","sessionId":"desk"}` + "\n" + `{"type":"tools-used","tools":[],"sessionId":"desk"}` + "\n"
+
+// queued is what Claude Code writes about its queue of waiting messages.
+func queued(operations ...string) (lines string) {
+	for _, o := range operations {
+		lines += `{"type":"queue-operation","operation":"` + o + `","sessionId":"desk"}` + "\n"
+	}
+	return lines
+}
 
 // writeTranscript puts text where Claude Code keeps conversation desk's transcript.
 func writeTranscript(t *testing.T, folder, text string) {
@@ -56,9 +65,17 @@ func TestABusyClaudeWhoseTurnIsOverCountsAsIdle(t *testing.T) {
 		"turn running":                    {over + promptAt(35*time.Second), false},
 		"tool call pending":               {started + answerAt(40*time.Second, "tool_use"), false},
 		"end_turn 26 seconds ago":         {started + answerAt(26*time.Second, "end_turn"), false},
-		"end_turn followed after 15 s":    {started + answerAt(50*time.Second, "end_turn") + answerAt(35*time.Second, "tool_use"), false},
+		"end_turn in the future":          {started + answerAt(-time.Minute, "end_turn"), false},
+		"turn interrupted":                {over + promptAt(38*time.Second) + entryAt(35*time.Second, "user", `,"message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}`), false},
+		"turn ended by an API error":      {over + promptAt(38*time.Second) + entryAt(35*time.Second, "assistant", `,"isApiErrorMessage":true,"message":{"role":"assistant","content":[],"stop_reason":"stop_sequence"}`) + entryAt(35*time.Second, "system", `,"subtype":"turn_duration"`), false},
 		"end_turn older than the status":  {answerAt(61*time.Second, "end_turn"), false},
-		"message waiting for a Stop hook": {over + `{"type":"queue-operation","operation":"enqueue","sessionId":"desk"}` + "\n", false},
+		"message waiting for a Stop hook": {over + queued("enqueue"), false},
+		"message taken back":              {over + queued("enqueue", "remove"), true},
+		"two messages, both taken back":   {over + queued("enqueue", "enqueue", "remove", "remove"), true},
+		"two messages, one taken back":    {over + queued("enqueue", "enqueue", "remove"), false},
+		"message queued after a removal":  {over + queued("enqueue", "remove", "enqueue"), false},
+		"message taken by a new turn":     {over + queued("enqueue", "dequeue"), false},
+		"one taken, one taken back":       {over + queued("enqueue", "enqueue", "dequeue", "remove"), false},
 		"last line half written":          {over + strings.TrimSuffix(promptAt(35*time.Second), "\"}\n"), false},
 		"last line without its newline":   {strings.TrimSuffix(over, "\n"), false},
 		"last entry not JSON":             {over + "made up\n", false},
@@ -96,6 +113,32 @@ func TestABusyClaudeWhoseTurnIsOverCountsAsIdle(t *testing.T) {
 		writeTranscript(t, "-made-up", over)
 		writeTranscript(t, "-moved", started)
 		f(false)
+	})
+	t.Run("only in a linked folder", func(t *testing.T) {
+		f := claudeWithStatus(t, "busy")
+		writeTranscript(t, "../elsewhere", over)
+		if err := os.MkdirAll(filepath.Join(claudeDir(), "projects"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(claudeDir(), "elsewhere"), filepath.Join(claudeDir(), "projects", "-linked")); err != nil {
+			t.Skip(err)
+		}
+		f(false)
+	})
+	t.Run("the found file is remembered until it's gone", func(t *testing.T) {
+		f := claudeWithStatus(t, "busy")
+		f(false)
+		writeTranscript(t, "-made-up", over)
+		f(true)
+		// Looking again would find two.
+		writeTranscript(t, "-moved", started)
+		f(true)
+		if err := os.Remove(filepath.Join(claudeDir(), "projects", "-made-up", "desk.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		f(false)
+		writeTranscript(t, "-moved", over)
+		f(true)
 	})
 	t.Run("waiting stays waiting", func(t *testing.T) {
 		f := claudeWithStatus(t, "waiting")
@@ -139,7 +182,7 @@ func claudeWithStatus(t *testing.T, status string) func(over bool) {
 	}
 }
 
-// busyFor makes the registry say busy since a minute ago.
+// busyFor makes the registry say busy since d ago.
 func (f *claudeInbox) busyFor(d time.Duration) {
 	f.now.Add(-d.Milliseconds())
 	f.status("busy")
@@ -180,4 +223,48 @@ func TestAP1WaitsForARunningTurnOfAClaudeWithASubagent(t *testing.T) {
 	poll.resume <- nil
 	f.poll(t, "midturn")
 	f.statusIs(t, p1, bus.StatusQueued)
+}
+
+func TestAnotherConversationsTranscriptIsLookedUpAnew(t *testing.T) {
+	f := claudeWithStatus(t, "busy")
+	writeTranscript(t, "-made-up", promptAt(55*time.Second)+answerAt(40*time.Second, "end_turn"))
+	f(true)
+	h := &claudeHost{transcriptOf: "old", transcript: filepath.Join(claudeDir(), "projects", "-made-up", "desk.jsonl")}
+	if tail := h.transcriptEnd("new"); tail != nil {
+		t.Fatalf("conversation new, which has no transcript, got %d bytes of another", len(tail))
+	}
+}
+
+func TestAClaudeWaitingForItsSubagentGetsP3LikeAnIdleOne(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		quiet, wait time.Duration // before the p3 is sent, and after
+		delivered   bool
+	}{
+		{"before the digest is due", 0, bus.DigestEvery - time.Second, false},
+		{"when the digest is due", 0, bus.DigestEvery, true},
+		{"new after 49 quiet minutes", bus.CacheIdle - time.Minute, 3 * time.Second, false},
+		{"new after 50 quiet minutes", bus.CacheIdle, 3 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClaudeInbox(t, "idle")
+			poll := f.poll(t, "boundary")
+			f.busyFor(time.Minute)
+			writeTranscript(t, "-made-up", answerAt(40*time.Second, "end_turn"))
+			f.now.Add(tc.quiet.Milliseconds())
+			f.srv.syncSession(context.Background(), f.srv.host)
+			p3 := f.send(t, "alice", "p3", "progress")
+			f.now.Add(tc.wait.Milliseconds())
+			poll.resume <- nil
+			if tc.delivered {
+				f.frame(t, p3)
+			}
+			f.poll(t, "boundary")
+			want := bus.StatusQueued
+			if tc.delivered {
+				want = bus.StatusDelivered
+			}
+			f.statusIs(t, p3, want)
+		})
+	}
 }

@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -23,11 +25,11 @@ const transcriptTail = 256 << 10
 
 // settled is e, or e as idle since its turn ended when the registry says busy
 // and the transcript says that the turn is over.
-func (e claudeEntry) settled() claudeEntry {
+func (h *claudeHost) settled(e claudeEntry) claudeEntry {
 	if e.Status != "busy" || e.StatusUpdatedAt <= 0 {
 		return e
 	}
-	end, ok := lastTurnEnd(transcriptEnd(e.SessionID), e.SessionID)
+	end, ok := lastTurnEnd(h.transcriptEnd(e.SessionID), e.SessionID)
 	if ok && end.UnixMilli() > e.StatusUpdatedAt && time.Since(end) >= turnQuiet {
 		e.Status, e.StatusUpdatedAt = "idle", end.UnixMilli()
 	}
@@ -38,6 +40,7 @@ func (e claudeEntry) settled() claudeEntry {
 // its main conversation in tail, the end of a transcript, ends one. Whatever
 // this doesn't know means no: the turn may be running.
 func lastTurnEnd(tail []byte, session string) (time.Time, bool) {
+	removed := 0 // messages taken back out of Claude Code's queue
 	for len(tail) > 0 {
 		// Without the newline. An entry still being written has none, and
 		// isn't JSON after this.
@@ -69,9 +72,14 @@ func lastTurnEnd(tail []byte, session string) (time.Time, bool) {
 		case d.Type == "system", d.Type == "attachment":
 			// Notes on the turn that ended, such as a Stop hook's output. A
 			// new turn starts with a user entry.
-		case d.Type == "user", d.UUID != "", d.Operation == "enqueue":
+		case d.Operation == "remove":
+			removed++
+		case d.Operation == "enqueue" && removed > 0:
+			removed--
+		case d.Type == "user", d.UUID != "", d.Operation == "enqueue", d.Operation == "dequeue":
 			// A new turn, an unknown part of the conversation, or a message
-			// that waits because the turn isn't over, as during a Stop hook.
+			// that starts one or waits because the turn isn't over, as during
+			// a Stop hook.
 			return time.Time{}, false
 		}
 		// Anything else is bookkeeping, not part of the conversation.
@@ -81,26 +89,8 @@ func lastTurnEnd(tail []byte, session string) (time.Time, bool) {
 
 // transcriptEnd is the end of conversation session's transcript, or nil if it
 // can't be read. It can start inside an entry, which then isn't JSON.
-func transcriptEnd(session string) []byte {
-	if session == "" || filepath.Base(session) != session {
-		return nil
-	}
-	// The folder's name comes from the directory the conversation started in,
-	// by a rule of Claude Code's own, so look in each.
-	projects := filepath.Join(claudeDir(), "projects")
-	dirs, _ := os.ReadDir(projects)
-	path := ""
-	for _, dir := range dirs {
-		p := filepath.Join(projects, dir.Name(), session+".jsonl")
-		if _, err := os.Stat(p); err != nil {
-			continue
-		}
-		if path != "" {
-			return nil // two, and nothing says which is current
-		}
-		path = p
-	}
-	f, err := os.Open(path)
+func (h *claudeHost) transcriptEnd(session string) []byte {
+	f, err := h.openTranscript(session)
 	if err != nil {
 		return nil
 	}
@@ -115,4 +105,45 @@ func transcriptEnd(session string) []byte {
 		return nil
 	}
 	return tail
+}
+
+// openTranscript opens conversation session's transcript. It looks for the
+// file only when the conversation changed or the file is gone.
+func (h *claudeHost) openTranscript(session string) (*os.File, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.transcriptOf != session {
+		h.transcriptOf, h.transcript = session, ""
+	}
+	f, err := os.Open(h.transcript)
+	if errors.Is(err, fs.ErrNotExist) {
+		h.transcript = findTranscript(session)
+		f, err = os.Open(h.transcript)
+	}
+	return f, err
+}
+
+// findTranscript is the path of conversation session's transcript, or empty.
+// The folder's name comes from the directory the conversation started in, by a
+// rule of Claude Code's own, so it looks in each.
+func findTranscript(session string) (path string) {
+	if session == "" || filepath.Base(session) != session {
+		return ""
+	}
+	projects := filepath.Join(claudeDir(), "projects")
+	dirs, _ := os.ReadDir(projects)
+	for _, dir := range dirs {
+		p := filepath.Join(projects, dir.Name(), session+".jsonl")
+		if !dir.IsDir() { // nor a link to one
+			continue
+		}
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		if path != "" {
+			return "" // two, and nothing says which is current
+		}
+		path = p
+	}
+	return path
 }

@@ -125,6 +125,8 @@ type claudeHost struct {
 	// failingSince is when reads started failing one after another, each
 	// soon after the last (lastFailure), since the last whole read.
 	failingSince, lastFailure time.Time
+	// transcript is where conversation transcriptOf's transcript was found.
+	transcript, transcriptOf string
 }
 
 // registryGrace is how long whole reads of the registry may fail before the
@@ -214,7 +216,7 @@ func (h *claudeHost) conversation() (string, error) {
 
 func (h *claudeHost) Session() SessionInfo {
 	e, ok, _ := h.entry()
-	return h.info(e.settled(), ok)
+	return h.info(h.settled(e), ok)
 }
 
 // id is Session's ID, without a look at the transcript.
@@ -281,7 +283,7 @@ func (h *claudeHost) position() (string, error) {
 	if !sure {
 		return "", errUnsure
 	}
-	switch e.settled().Status {
+	switch h.settled(e).Status {
 	case "idle":
 		return bus.Boundary, nil
 	case "busy", "waiting":
@@ -335,7 +337,7 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	// Positioned claims put P0 first. A P0 batch is allowed at either
 	// position, even if the recipient started a turn after the claim.
 	p0 := len(msgs) > 0 && msgs[0].Priority == "p0"
-	if at == bus.Boundary && !p0 && (e.settled().Status == "busy" || e.Status == "waiting") {
+	if at == bus.Boundary && !p0 && (h.settled(e).Status == "busy" || e.Status == "waiting") {
 		shown = nil
 		kept := text[:0]
 		for i, m := range msgs {
