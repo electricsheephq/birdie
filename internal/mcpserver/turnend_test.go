@@ -75,6 +75,7 @@ func TestABusyClaudeWhoseTurnIsOverCountsAsIdle(t *testing.T) {
 		"two messages, one taken back":    {over + queued("enqueue", "enqueue", "remove"), false},
 		"message queued after a removal":  {over + queued("enqueue", "remove", "enqueue"), false},
 		"message taken by a new turn":     {over + queued("enqueue", "dequeue"), false},
+		"earlier message taken":           {over + queued("dequeue"), false},
 		"one taken, one taken back":       {over + queued("enqueue", "enqueue", "dequeue", "remove"), false},
 		"last line half written":          {over + strings.TrimSuffix(promptAt(35*time.Second), "\"}\n"), false},
 		"last line without its newline":   {strings.TrimSuffix(over, "\n"), false},
