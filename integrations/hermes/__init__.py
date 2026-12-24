@@ -144,19 +144,19 @@ def hermes_gave_up():
         from tools.context import is_interrupted
     except ImportError:
         try:
-            from tools.interrupt import is_interrupted  # its name before Hermes 1.0.8
+            from tools.interrupt import is_interrupted  # its place in older versions
         except ImportError as error:
             if error.name != "tools":  # inside Hermes, so it moved again
-                warn_no_stop_flag()
+                warn_no_stop_flag(str(error))
             return False
     return is_interrupted()
 
 
 @functools.lru_cache(maxsize=None)
-def warn_no_stop_flag():
+def warn_no_stop_flag(why):
     """Once: this is asked at each wait step."""
     log.warning("birdie: this Hermes has no is_interrupted where the plugin looks; "
-                "a waiting birdie tool won't notice that the turn was stopped")
+                "a waiting birdie tool won't notice that the turn was stopped (%s)", why)
 
 
 def read_token():

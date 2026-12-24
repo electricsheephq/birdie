@@ -2841,14 +2841,15 @@ class PluginTest(PluginCase):
 
         flag = types.ModuleType("flag")
         flag.is_interrupted = lambda: True
-        other = types.ModuleType("other")  # an older Hermes has a tools.context without the flag
+        other = types.ModuleType("other")  # a tools.context without the flag
         plugin.warn_no_stop_flag.cache_clear()
         self.addCleanup(plugin.warn_no_stop_flag.cache_clear)
-        with self.assertNoLogs(plugin.log, "WARNING"):
+        with mock.patch.object(plugin.log, "warning") as warning:  # assertNoLogs needs Python 3.10
             self.assertFalse(plugin.hermes_gave_up(), "outside Hermes")
             for modules in ({"context": flag}, {"interrupt": flag}, {"context": other, "interrupt": flag}):
                 with hermes(**modules):
                     self.assertTrue(plugin.hermes_gave_up(), modules)
+        warning.assert_not_called()
         with hermes(), self.assertLogs(plugin.log, "WARNING") as logs:
             for _ in range(3):
                 self.assertFalse(plugin.hermes_gave_up())
