@@ -582,8 +582,8 @@ birdie board show 1                               # the card, decisions, latest 
 - **The tools** `board` and `board_post` (in Hermes `birdie_board` and
   `birdie_board_post`) do the same without a shell, as the conversation that
   calls them. Only the tools can ask: with `ask: true`, a tagged role gets a
-  question (p1), and its next post on the job goes back to you once, as the
-  reply. A decision in your own words, and the list of roles, need the command.
+  question (p1). Once its holder has got it, the holder's next post on the job
+  goes back to you once, as the reply. A decision in your own words, and the list of roles, need the command.
 - Inside a Claude Code or Codex shell, birdie takes the agent and session from
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
   ring has no return address.

@@ -153,8 +153,8 @@ type PostInput struct {
 	Session  string `json:"session,omitempty"`
 	Text     string `json:"text"`
 	Priority string `json:"priority,omitempty"`
-	// Ask rings as a question: the holder's next post on the job goes back as
-	// its answer.
+	// Ask rings as a question: once the holder has got it, its next post on the
+	// job goes back as the answer.
 	Ask bool `json:"ask,omitempty"`
 }
 
@@ -245,8 +245,8 @@ type BoardStore interface {
 	// Posts and Decisions list those of a job, or of every job for 0, oldest first.
 	Posts(ctx context.Context, job int64) ([]Post, error)
 	Decisions(ctx context.Context, job int64) ([]Decision, error)
-	// OpenAsks lists the rings on a job that asked w something and that w
-	// hasn't answered, oldest first.
+	// OpenAsks lists the rings on a job that asked w something, that w has got
+	// and that w hasn't answered, oldest first.
 	OpenAsks(ctx context.Context, job int64, w Writer) ([]Message, error)
 }
 

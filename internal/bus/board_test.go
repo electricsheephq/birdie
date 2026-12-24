@@ -552,10 +552,28 @@ func TestThePostOfAnAskedHolderIsTheReplyOnce(t *testing.T) {
 	}
 }
 
+// A note written before the question is shown doesn't answer it, and must not
+// keep the question from its holder.
+func TestAPostBeforeTheQuestionIsShownDoesNotAnswerIt(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	d.ask("alice", job, "@docs is it safe to publish?")
+	if res := d.post("bob", job, "Chapter two is half done."); len(res.Answers) != 0 || len(d.inbox("alice", "alice-1")) != 0 {
+		t.Errorf("a note was sent as the answer: %+v", res.Answers)
+	}
+	if got := d.inbox("bob", "bob-1"); len(got) != 1 || !strings.Contains(got[0].Content, "is it safe to publish?") {
+		t.Fatalf("bob should still get the question: %+v", got)
+	}
+	if res := d.post("bob", job, "Yes, it is."); len(res.Answers) != 1 || !res.Answers[0].Rang {
+		t.Errorf("the answer = %+v", res.Answers)
+	}
+}
+
 func TestAnAnswerCanAskBackAndADirectReplyCountsToo(t *testing.T) {
 	d := newBoard(t)
 	job := d.open("alice", "lead").Job.Number
 	d.ask("alice", job, "@docs which chapter first?")
+	d.inbox("bob", "bob-1")
 	if res := d.ask("bob", job, "@lead which do you need?"); len(res.Answers) != 1 || res.Rings[0].MessageID != res.Answers[0].MessageID {
 		t.Fatalf("asking back = %+v", res)
 	}
@@ -580,6 +598,7 @@ func TestAnAnswerThatIsRefusedLeavesThePost(t *testing.T) {
 		d.post("bob", job, fmt.Sprintf("@lead %d", i))
 	}
 	d.ask("alice", job, "@docs all done?")
+	d.inbox("bob", "bob-1")
 	res := d.post("bob", job, "@lead yes")
 	if len(res.Answers) != 1 || res.Answers[0].Rang || !strings.Contains(res.Answers[0].Note, "too many messages") || res.Rings[0].Rang {
 		t.Errorf("result = %+v", res)

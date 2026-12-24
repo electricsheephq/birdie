@@ -69,10 +69,14 @@ func TestNothingIsPostedUnderAnUnknownConversation(t *testing.T) {
 			t.Errorf("%s: %q, wrote = %v", name, text, wrote)
 		}
 	}
-	// Codex names it with the call itself.
-	srv := New(client.New(api.URL, "tok"), "alice", "test", false, log.New(io.Discard, "", 0))
-	srv.host = &codexHost{noPush: true, fallback: procSession()}
-	if _, rerr := srv.callTool(context.Background(), json.RawMessage(`{"name":"board_post","arguments":{"job":1,"text":"hello"},"_meta":{"threadId":"t1"}}`), new([]bus.Message), new(uint64)); rerr != nil || !wrote {
-		t.Errorf("a call that names its thread wrote nothing: %v", rerr)
+	// Codex names it with the call itself. Grok's can't change while it runs.
+	t.Setenv("GROK_SESSION_ID", "")
+	for name, host := range map[string]Host{"Codex": &codexHost{noPush: true, fallback: procSession()}, "Grok": &grokHost{fallback: procSession()}} {
+		wrote = false
+		srv := New(client.New(api.URL, "tok"), "alice", "test", false, log.New(io.Discard, "", 0))
+		srv.host = host
+		if _, rerr := srv.callTool(context.Background(), json.RawMessage(`{"name":"board_post","arguments":{"job":1,"text":"hello"},"_meta":{"threadId":"t1"}}`), new([]bus.Message), new(uint64)); rerr != nil || !wrote {
+			t.Errorf("%s: nothing was written: %v", name, rerr)
+		}
 	}
 }

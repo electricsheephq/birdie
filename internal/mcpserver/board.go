@@ -192,19 +192,15 @@ func (s *Server) boardSession(ctx context.Context, session string, conv uint64) 
 		return nil
 	}
 	// The stand-in id. A post keeps its writer, so unlike a message it
-	// couldn't move to the real one. Any other program has only this id.
-	program := ""
+	// couldn't move to the real id when these name it. Any other program keeps
+	// the id it started with.
 	switch h.(type) {
 	case *codexHost:
-		program = "Codex"
+		return errors.New("Waiting for Codex to identify this conversation.")
 	case *claudeHost:
-		program = "Claude Code"
-	case *grokHost:
-		program = "Grok"
-	default:
-		return nil
+		return errors.New("Waiting for Claude Code to identify this conversation.")
 	}
-	return fmt.Errorf("Waiting for %s to identify this conversation.", program)
+	return nil
 }
 
 func (s *Server) showBoard(ctx context.Context) show.Board {
