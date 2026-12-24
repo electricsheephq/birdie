@@ -214,7 +214,13 @@ func (h *claudeHost) conversation() (string, error) {
 
 func (h *claudeHost) Session() SessionInfo {
 	e, ok, _ := h.entry()
-	return h.info(e, ok)
+	return h.info(e.settled(), ok)
+}
+
+// id is Session's ID, without a look at the transcript.
+func (h *claudeHost) id() string {
+	e, ok, _ := h.entry()
+	return h.info(e, ok).ID
 }
 
 // info is the session as registry entry e describes it.
@@ -275,7 +281,7 @@ func (h *claudeHost) position() (string, error) {
 	if !sure {
 		return "", errUnsure
 	}
-	switch e.Status {
+	switch e.settled().Status {
 	case "idle":
 		return bus.Boundary, nil
 	case "busy", "waiting":
@@ -329,7 +335,7 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	// Positioned claims put P0 first. A P0 batch is allowed at either
 	// position, even if the recipient started a turn after the claim.
 	p0 := len(msgs) > 0 && msgs[0].Priority == "p0"
-	if at == bus.Boundary && !p0 && (e.Status == "busy" || e.Status == "waiting") {
+	if at == bus.Boundary && !p0 && (e.settled().Status == "busy" || e.Status == "waiting") {
 		shown = nil
 		kept := text[:0]
 		for i, m := range msgs {
