@@ -290,6 +290,58 @@
 }
 .send-form { display: flex; flex-direction: column; gap: 16px; }
 
+/* Board: jobs in groups, and one job's card. */
+.board-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; }
+.board-tools .bd-field { flex: 1 1 280px; max-width: 520px; }
+.board-tools .ghost-button { min-height: var(--control-height); }
+.board-empty p { margin: 12px 0; max-width: 680px; font-size: 16px; line-height: 1.5; }
+.board-number { font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--ink-muted); }
+.board-hint { margin: 0 0 8px; font-size: 14px; color: var(--ink-muted); }
+.board-list { list-style: none; margin: 0; padding: 0; }
+.panel-title + .board-list { margin-top: 8px; }
+.board-list > li:last-child { padding-bottom: 0; }
+.board-row { position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) 260px; gap: 4px 16px; padding: 16px 0; border-top: 1px solid var(--divider); }
+.board-row > .board-number { line-height: 24px; }
+.board-row-body { display: flex; flex-direction: column; gap: 4px; }
+.board-row-body p { margin: 0; font-size: 15px; line-height: 1.4; }
+.board-row-title { font-size: 17px; line-height: 24px; font-weight: 600; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+/* The whole row is the link. */
+.board-row-title::after { content: ''; position: absolute; inset: 0 -8px; border-radius: var(--radius-sm); }
+.board-row:hover .board-row-title { color: var(--accent); text-decoration: underline; }
+.board-row-title:focus-visible { outline: none; }
+.board-row-title:focus-visible::after { outline: 2px solid var(--focus); }
+.board-clip { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.board-row-side, .board-owner { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.board-role { font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 24px; }
+.board-hits { margin-top: 4px; padding-left: 12px; border-left: 2px solid var(--divider); display: flex; flex-direction: column; gap: 4px; }
+
+.board-back { align-self: flex-start; font-family: var(--font-mono); font-size: 13px; font-weight: 500; }
+.board-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.board-title { margin: 8px 0 12px; font-family: var(--font-display); font-size: 30px; line-height: 1.15; font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.board-facts { margin: 0; }
+.board-facts > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 4px 16px; padding: 12px 0; border-top: 1px solid var(--divider); }
+.board-facts dt { font-family: var(--font-mono); font-size: 13px; line-height: 24px; color: var(--ink-muted); }
+.board-facts dd { margin: 0; max-width: 760px; font-size: 16px; line-height: 24px; white-space: pre-line; overflow-wrap: anywhere; }
+.board-facts ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.board-link .mono { font-size: 14px; }
+.board-link .link-button { min-height: 24px; font-size: 14px; }
+.board-by { display: block; font-size: 14px; color: var(--ink-muted); }
+.board-entry { padding: 14px 0; border-top: 1px solid var(--divider); }
+.board-entry p { margin: 0; max-width: 760px; }
+.board-entry-head { font-size: 14px; line-height: 1.5; color: var(--ink-muted); overflow-wrap: anywhere; }
+.board-entry-head strong { color: var(--ink); }
+.board-entry .board-text { margin-top: 4px; font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.board-entry.is-auto { padding: 8px 0; }
+.board-entry.is-auto .board-text { margin: 0; font-size: 14px; color: var(--ink-muted); }
+.board-entry.is-replaced .board-text { color: var(--ink-muted); }
+.board-older { align-self: flex-start; margin-top: 16px; }
+@media (max-width: 760px) {
+  .board-row { grid-template-columns: 24px minmax(0, 1fr); gap: 8px 12px; }
+  .board-row-side { grid-column: 2; }
+  .board-title { font-size: 25px; }
+  .board-facts > div { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* The courier: the birdie flying a message from the live scene to the feed. */
 .courier { position: fixed; inset: 0; z-index: 50; pointer-events: none; overflow: hidden; }
 .courier-bird, .courier-tile, .courier-bit { position: absolute; left: 0; top: 0; will-change: transform; }

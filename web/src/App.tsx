@@ -8,6 +8,7 @@ import { Logo } from './ds';
 import { connection, useConnection } from './lib/connection';
 import { useRoute } from './lib/router';
 import { AgentsPage } from './pages/Agents';
+import { BoardPage } from './pages/Board';
 import { DashboardPage } from './pages/Dashboard';
 import { MessagesPage } from './pages/Messages';
 import { Signal } from './components/Signal';
@@ -85,7 +86,7 @@ function SignedIn() {
   useEffect(() => startEvents(client), [client]);
 
   useEffect(() => {
-    const names = { dashboard: 'birdie', agents: 'Agents · birdie', messages: 'Messages · birdie' };
+    const names = { dashboard: 'birdie', agents: 'Agents · birdie', messages: 'Messages · birdie', board: 'Board · birdie' };
     document.title = names[route.page];
   }, [route.page]);
 
@@ -103,6 +104,7 @@ function SignedIn() {
         {route.page === 'dashboard' && <DashboardPage />}
         {route.page === 'agents' && <AgentsPage section={route.section} to={route.to} />}
         {route.page === 'messages' && <MessagesPage id={route.id} />}
+        {route.page === 'board' && <BoardPage job={route.job} />}
       </main>
       <Footer version={overview.data?.version} />
     </div>

@@ -1,7 +1,8 @@
-import { QueryCache, QueryClient, useQuery } from '@tanstack/react-query';
+import { QueryCache, QueryClient, keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { connection } from '../lib/connection';
 import { ApiFailure, api } from './client';
+import type { JobState } from './types';
 import { learnLabels } from '../lib/agents';
 
 export const queryClient = new QueryClient({
@@ -54,4 +55,39 @@ export function useThread(id: string | undefined) {
 
 export function useTools(enabled: boolean) {
   return useQuery({ queryKey: keys.tools, queryFn: api.tools, enabled, staleTime: 60000 });
+}
+
+// The event stream carries messages and sessions, not board changes, so the board is asked again.
+const BOARD_REFETCH = 15000;
+
+/** Each state is a list of its own, so a job that has waited long isn't cut off behind newer ones. */
+export function useBoard(states: JobState[]) {
+  return useQuery({
+    queryKey: ['board', 'list', ...states],
+    queryFn: async () => {
+      const lists = await Promise.all(states.map(api.board));
+      return states.map((state, i) => ({ state, ...lists[i] }));
+    },
+    refetchInterval: BOARD_REFETCH,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useBoardSearch(q: string) {
+  return useQuery({
+    queryKey: ['board', 'search', q],
+    queryFn: () => api.searchBoard(q),
+    enabled: !!q,
+    refetchInterval: BOARD_REFETCH,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useJob(number: string, all: boolean) {
+  return useQuery({
+    queryKey: ['board', 'job', number, all],
+    queryFn: () => api.job(number, all),
+    refetchInterval: BOARD_REFETCH,
+    placeholderData: keepPreviousData,
+  });
 }

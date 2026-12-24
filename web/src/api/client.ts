@@ -1,6 +1,10 @@
 import { connection } from '../lib/connection';
 import type {
   ApiError,
+  BoardList,
+  BoardSearch,
+  JobCard,
+  JobState,
   Overview,
   RecentMessages,
   SendInput,
@@ -84,6 +88,9 @@ export const api = {
   thread: (id: string) => request<Thread>('GET', '/threads/' + encodeURIComponent(id)),
   send: (input: SendInput) => request<SendResult>('POST', '/messages', input),
   tools: () => request<ToolList>('GET', '/tools'),
+  board: (state: JobState) => request<BoardList>('GET', '/board?state=' + state),
+  searchBoard: (q: string) => request<BoardSearch>('GET', '/board/search?q=' + encodeURIComponent(q)),
+  job: (number: string, all: boolean) => request<JobCard>('GET', '/board/' + encodeURIComponent(number) + (all ? '?all=1' : '')),
   login: (code: string) => request<void>('POST', '/login', { code }),
   me: () => request<unknown>('GET', '/me'),
   logout: () => request<void>('POST', '/logout'),
