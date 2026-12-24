@@ -772,3 +772,21 @@ func TestSearchFindsCardsPostsAndDecisions(t *testing.T) {
 	_, err := d.b.SearchBoard(t.Context(), alice, " ")
 	refused(t, err, bus.ErrInvalid)
 }
+
+func TestAnAgentThatBirdieStartsHoldsARoleWithoutASession(t *testing.T) {
+	d := newBoard(t)
+	if err := d.st.CreateAgent(t.Context(), bus.Agent{Name: "runner", TokenHash: "x", Delivery: "acp", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.b.SetRole(t.Context(), "runs", "runner/one")
+	refused(t, err, bus.ErrInvalid, "has no sessions")
+	if r := d.role("runs", "runner"); r.Session != "" || !r.Here {
+		t.Errorf("role = %+v", r)
+	}
+	job := d.open("alice", "lead").Job.Number
+	r := d.post("alice", job, "@runs look").Rings[0]
+	m, err := d.st.GetMessage(t.Context(), r.MessageID)
+	if err != nil || !r.Rang || m.To != "runner" || m.ToSession != "" {
+		t.Errorf("ring = %+v, message %+v, %v", r, m, err)
+	}
+}
