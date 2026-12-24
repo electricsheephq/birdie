@@ -502,6 +502,7 @@ type codexHost struct {
 	inline     bool
 	inboxMu    sync.Mutex // serialize the notify probe and check_inbox
 	pending    string     // session with a queued reminder
+	pendingAt  time.Time
 	noPush     bool
 	fallback   SessionInfo
 

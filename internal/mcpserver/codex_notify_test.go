@@ -201,6 +201,43 @@ printf '%s\n' "$5" >> frames
 		t.Fatal("inbox fetch lost to notification")
 	}
 	poll(4)
+
+	// An interrupted turn can lose a reminder without ever calling the tool.
+	lost := send("p1", "missed reminder")
+	poll(5)
+	h.pendingAt = time.Now().Add(-59 * time.Minute)
+	poll(5)
+	h.pendingAt = time.Now().Add(-time.Hour)
+	poll(6)
+	poll(6)
+	if status(t, st, lost.ID) != bus.StatusQueued {
+		t.Fatal("retry consumed unread mail")
+	}
+	s.handle(ctx, checkInbox)
+	poll(6)
+	h.pendingAt = time.Now().Add(-time.Hour)
+	poll(6)
+}
+
+func TestFailedCodexInboxReadAllowsAnotherReminder(t *testing.T) {
+	s, st, m, _ := bridge(t)
+	t.Setenv("CODEX_THREAD_ID", "s1")
+	t.Setenv("BIRDIE_CODEX_DELIVERY", "")
+	h := DetectHost("codex", HostOptions{}).(*codexHost)
+	s.host = h
+	s.syncSession(t.Context(), h)
+	h.pending = "s1"
+	h.pendingAt = time.Now()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.handle(canceled, checkInbox)
+	if h.pending != "" || status(t, st, m.ID) != bus.StatusQueued {
+		t.Fatalf("after failed read: pending=%q mail=%v", h.pending, status(t, st, m.ID))
+	}
+	s.handle(t.Context(), checkInbox)
+	if status(t, st, m.ID) != bus.StatusDelivered {
+		t.Fatal("delivery failed after retry")
+	}
 }
 
 func TestCodexNotifyDoesNotOverridePullOrExplicitPush(t *testing.T) {

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"time"
 
 	"birdie/internal/bus"
 )
@@ -29,6 +30,11 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	defer h.inboxMu.Unlock()
 	if err := s.check(session, conv); err != nil {
 		return nil, err
+	}
+	// A turn may end without reading its reminder. Retry only when mail
+	// is still due, and at most once per hour for an unanswered reminder.
+	if h.pending == session && time.Since(h.pendingAt) >= time.Hour {
+		h.pending = ""
 	}
 	at := bus.Turn
 	if h.pending == session {
@@ -62,6 +68,7 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 			s.log.Printf("Codex inbox reminder: %v", err)
 		} else {
 			h.pending = session
+			h.pendingAt = time.Now()
 		}
 	}
 	return direct, nil

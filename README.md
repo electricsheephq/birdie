@@ -337,8 +337,9 @@ due work, otherwise the normal digest timing applies. P0 messages go
 directly to the Codex queue and still respect the running turn.
 `wait_for_reply` can collect the answer to a specific request.
 
-The reminder is tracked by the running bridge. If you dismiss it, call
-`check_inbox` manually. A restarted bridge may remind you again about
+If you miss a reminder, the running bridge can repeat it after an hour
+while mail is still due. A failed inbox read lets the next successful
+poll remind you again. A restarted bridge may remind you again about
 unread mail after registration. A full inbox page can leave another batch
 for a later reminder. The bridge does not reopen closed threads.
 

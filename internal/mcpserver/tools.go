@@ -259,9 +259,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if err == nil {
 			*taken = msgs
-			if notify != nil && notify.pending == sessionID {
-				notify.pending = ""
-			}
+		}
+		// A failed read also spent the reminder. Let the next successful
+		// poll notify the same conversation if the mail is still waiting.
+		if notify != nil && notify.pending == sessionID {
+			notify.pending = ""
 		}
 		out = map[string]any{"messages": toolMessages(msgs)}
 	case "wait_for_reply":
