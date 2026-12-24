@@ -59,6 +59,8 @@ var errUnsure = errors.New("can't tell which conversation the session serves rig
 
 // HostOptions configure DetectHost.
 type HostOptions struct {
+	NeutralName bool
+	ServerName  string
 	// NoPush keeps messages from interrupting the session; they wait for
 	// check_inbox.
 	NoPush bool
@@ -71,7 +73,14 @@ func DetectHost(client string, opts HostOptions) Host {
 	name := strings.ToLower(client)
 	switch {
 	case strings.Contains(name, "codex"):
-		return &codexHost{noPush: opts.NoPush, fallback: procSession(), inline: os.Getenv("BIRDIE_CODEX_DELIVERY") == "push"}
+		h := &codexHost{noPush: opts.NoPush, neutral: opts.NeutralName, fallback: procSession(), inline: os.Getenv("BIRDIE_CODEX_DELIVERY") == "push"}
+		if opts.ServerName != "birdie" && bus.ValidName(opts.ServerName) {
+			h.serverName = opts.ServerName
+		}
+		return h
+	case opts.NeutralName:
+		// An unexpected MCP client must never fall back to reporting a directory.
+		return &plainHost{}
 	case strings.Contains(name, "grok"):
 		return &grokHost{fallback: procSession()}
 	case strings.Contains(name, "claude"):
@@ -488,11 +497,14 @@ func pushTextLimit(m bus.Message, limit int, text string) string {
 // names it, so a session becomes reachable by push after its first tool call.
 // `codex queue` then adds to the thread and starts a turn if it is idle.
 type codexHost struct {
-	inline   bool
-	inboxMu  sync.Mutex // serialize the notify probe and check_inbox
-	pending  string     // session with a queued reminder
-	noPush   bool
-	fallback SessionInfo
+	neutral    bool
+	serverName string
+	inline     bool
+	inboxMu    sync.Mutex // serialize the notify probe and check_inbox
+	pending    string     // session with a queued reminder
+	pendingAt  time.Time
+	noPush     bool
+	fallback   SessionInfo
 
 	mu     sync.Mutex
 	thread string
@@ -501,13 +513,21 @@ type codexHost struct {
 func (h *codexHost) current() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.thread != "" {
+	if h.neutral || h.thread != "" {
 		return h.thread
 	}
 	return os.Getenv("CODEX_THREAD_ID")
 }
 
 func (h *codexHost) Session() SessionInfo {
+	if h.neutral {
+		// Keep the real working directory local for the queue subprocess.
+		id := h.current()
+		if id == "" {
+			return SessionInfo{}
+		}
+		return SessionInfo{ID: id, Name: "codex-" + id[:min(len(id), 13)]}
+	}
 	info := h.fallback
 	if t := h.current(); t != "" {
 		info.ID = t
@@ -542,7 +562,11 @@ func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus
 		text[i] = pushTextLimit(m, limit, messageText(m, quiet))
 	}
 	text = claimFrame(msgs, text, limit)
-	if err := h.queue(ctx, session, codexFrame(msgs[:len(text)], text)); err != nil {
+	frame := codexFrame(msgs[:len(text)], text)
+	if h.serverName != "" {
+		frame = "Birdie MCP server " + h.serverName + ". Use this server for replies.\n" + frame
+	}
+	if err := h.queue(ctx, session, frame); err != nil {
 		return nil, nil, err
 	}
 	return msgs[:len(text)], msgs[len(text):], nil

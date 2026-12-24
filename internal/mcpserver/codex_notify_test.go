@@ -37,6 +37,11 @@ func TestDefaultCodexReadsTheInboxWhenNotified(t *testing.T) {
 
 // A real daemon and controllable clock. Only the Codex queue executable is stubbed.
 func TestCodexOneReminderUntilRead(t *testing.T) {
+	for _, name := range []string{"birdie", "shared_bus"} {
+		t.Run(name, func(t *testing.T) { testCodexOneReminder(t, name) })
+	}
+}
+func testCodexOneReminder(t *testing.T, server string) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "bus.db"))
@@ -67,7 +72,7 @@ printf '%s\n' "$5" >> frames
 		t.Fatal(err)
 	}
 	s := New(client.New(api.URL, "codex-test"), "codex", "test", false, log.New(io.Discard, "", 0))
-	h := DetectHost("codex", HostOptions{}).(*codexHost)
+	h := DetectHost("codex", HostOptions{ServerName: server}).(*codexHost)
 	h.fallback = SessionInfo{Cwd: dir, Name: "desk", ActiveAt: now}
 	s.host = h
 	var out bytes.Buffer
@@ -97,7 +102,7 @@ printf '%s\n' "$5" >> frames
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if string(data) != strings.Repeat(codexNotice+"\n", count) {
+		if string(data) != strings.Repeat(h.notice()+"\n", count) {
 			t.Fatalf("wanted %d reminders, got %q", count, data)
 		}
 		return direct
@@ -171,7 +176,7 @@ printf '%s\n' "$5" >> frames
 	// A bridge restart loses the reminder latch but cannot consume mail.
 	pending := send("p1", "still waiting")
 	poll(3)
-	h = DetectHost("codex", HostOptions{}).(*codexHost)
+	h = DetectHost("codex", HostOptions{ServerName: server}).(*codexHost)
 	h.fallback = SessionInfo{Cwd: dir, Name: "desk", ActiveAt: now}
 	s.host = h
 	poll(4)
@@ -196,6 +201,43 @@ printf '%s\n' "$5" >> frames
 		t.Fatal("inbox fetch lost to notification")
 	}
 	poll(4)
+
+	// An interrupted turn can lose a reminder without ever calling the tool.
+	lost := send("p1", "missed reminder")
+	poll(5)
+	h.pendingAt = time.Now().Add(-59 * time.Minute)
+	poll(5)
+	h.pendingAt = time.Now().Add(-time.Hour)
+	poll(6)
+	poll(6)
+	if status(t, st, lost.ID) != bus.StatusQueued {
+		t.Fatal("retry consumed unread mail")
+	}
+	s.handle(ctx, checkInbox)
+	poll(6)
+	h.pendingAt = time.Now().Add(-time.Hour)
+	poll(6)
+}
+
+func TestFailedCodexInboxReadAllowsAnotherReminder(t *testing.T) {
+	s, st, m, _ := bridge(t)
+	t.Setenv("CODEX_THREAD_ID", "s1")
+	t.Setenv("BIRDIE_CODEX_DELIVERY", "")
+	h := DetectHost("codex", HostOptions{}).(*codexHost)
+	s.host = h
+	s.syncSession(t.Context(), h)
+	h.pending = "s1"
+	h.pendingAt = time.Now()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.handle(canceled, checkInbox)
+	if h.pending != "" || status(t, st, m.ID) != bus.StatusQueued {
+		t.Fatalf("after failed read: pending=%q mail=%v", h.pending, status(t, st, m.ID))
+	}
+	s.handle(t.Context(), checkInbox)
+	if status(t, st, m.ID) != bus.StatusDelivered {
+		t.Fatal("delivery failed after retry")
+	}
 }
 
 func TestCodexNotifyDoesNotOverridePullOrExplicitPush(t *testing.T) {

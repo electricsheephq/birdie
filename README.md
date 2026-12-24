@@ -337,8 +337,9 @@ due work, otherwise the normal digest timing applies. P0 messages go
 directly to the Codex queue and still respect the running turn.
 `wait_for_reply` can collect the answer to a specific request.
 
-The reminder is tracked by the running bridge. If you dismiss it, call
-`check_inbox` manually. A restarted bridge may remind you again about
+If you miss a reminder, the running bridge can repeat it after an hour
+while mail is still due. A failed inbox read lets the next successful
+poll remind you again. A restarted bridge may remind you again about
 unread mail after registration. A full inbox page can leave another batch
 for a later reminder. The bridge does not reopen closed threads.
 
@@ -363,6 +364,19 @@ and leave the inbox unread. Repeating a successful registration skips
 the extra bus request. The hooks never start turns or reopen closed chats.
 If Birdie isn't connected yet, the next prompt can retry. To opt out,
 remove both entries. `birdie setup codex` leaves the hooks file alone.
+
+**Two Birdie inboxes in Codex.** Give the second MCP server a distinct
+name such as `shared_bus` and pass `--server-name shared_bus --neutral-name`
+to its `birdie mcp` command. Use a separate agent and token on that bus.
+Add both registration hooks for the second server alongside the originals.
+Review each new hook before trusting it. A reminder names the inbox to
+read. Reply through that same server.
+
+In neutral mode the bridge waits for Codex thread metadata. It sends the
+full thread ID and a label made from `codex-` and the first 13 characters
+of that ID. It omits the local directory and Git branch. Use the exact
+address including the full ID because labels can coincide. This option is
+for Codex only and cannot be combined with `--channel`.
 
 ```sh
 birdie setup codex

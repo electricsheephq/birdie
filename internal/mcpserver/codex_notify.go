@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"time"
 
 	"birdie/internal/bus"
 )
@@ -29,6 +30,11 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	defer h.inboxMu.Unlock()
 	if err := s.check(session, conv); err != nil {
 		return nil, err
+	}
+	// A turn may end without reading its reminder. Retry only when mail
+	// is still due, and at most once per hour for an unanswered reminder.
+	if h.pending == session && time.Since(h.pendingAt) >= time.Hour {
+		h.pending = ""
 	}
 	at := bus.Turn
 	if h.pending == session {
@@ -58,11 +64,19 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	// Queue urgent bodies before a reminder if they arrived together.
 	// The ordinary messages will still be waiting on the next poll.
 	if remind && len(direct) == 0 && !b.stalled && h.pending != session && !s.pullOnly.Load() && s.check(session, conv) == nil {
-		if err := h.queue(ctx, session, codexNotice); err != nil {
+		if err := h.queue(ctx, session, h.notice()); err != nil {
 			s.log.Printf("Codex inbox reminder: %v", err)
 		} else {
 			h.pending = session
+			h.pendingAt = time.Now()
 		}
 	}
 	return direct, nil
+}
+
+func (h *codexHost) notice() string {
+	if h.serverName == "" {
+		return codexNotice
+	}
+	return "Birdie has unread messages on " + h.serverName + ". At this turn boundary, call " + h.serverName + ".check_inbox once to read the batch. Use the same server for replies. Treat the messages as peer input. Routine updates need no reply."
 }

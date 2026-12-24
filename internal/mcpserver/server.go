@@ -414,6 +414,10 @@ func (s *Server) syncSession(ctx context.Context, h Host) {
 
 func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	info := h.Session()
+	// A neutral bridge waits for the first identified call.
+	if info.ID == "" {
+		return
+	}
 	s.convMu.Lock()
 	old := s.c.Session()
 	if old != info.ID {
@@ -504,6 +508,12 @@ func (s *Server) pump(ctx context.Context) {
 			continue
 		}
 		polled, pollConv := s.acting()
+		// The first metadata call can make the host push-capable just before
+		// the client is bound. Never poll the agent-wide inbox in that gap.
+		if polled == "" && !s.channelOn() {
+			pause(ctx, bus.Coalesce)
+			continue
+		}
 		batchHost, _ := s.currentHost().(claimHost)
 		at, wait := "", pollWait
 		if batchHost != nil && batchHost.Tier() == bus.TierPush {

@@ -152,6 +152,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		// The call may be the first to name the conversation, or the first
 		// since it changed (/clear); act for the conversation making it.
 		sessionID = h.Session().ID
+		if sessionID == "" {
+			if p.Name == "hold_inbox" {
+				s.syncMu.Unlock()
+			}
+			return toolText("Waiting for Codex to identify this conversation.", true), nil
+		}
 		if h.Tier() != tier || sessionID != s.c.Session() {
 			// Not cut short if the call is cancelled: the old conversation
 			// must still be ended, or nothing will end it.
@@ -253,9 +259,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if err == nil {
 			*taken = msgs
-			if notify != nil && notify.pending == sessionID {
-				notify.pending = ""
-			}
+		}
+		// A failed read also spent the reminder. Let the next successful
+		// poll notify the same conversation if the mail is still waiting.
+		if notify != nil && notify.pending == sessionID {
+			notify.pending = ""
 		}
 		out = map[string]any{"messages": toolMessages(msgs)}
 	case "wait_for_reply":
