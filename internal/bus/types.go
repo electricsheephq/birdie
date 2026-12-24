@@ -393,6 +393,7 @@ type Outbound struct {
 }
 
 type Store interface {
+	BoardStore
 	GetState(ctx context.Context, key string) (string, error)
 	CreateAgent(ctx context.Context, a Agent) error
 	DeleteAgent(ctx context.Context, name string) error
