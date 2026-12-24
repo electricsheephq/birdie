@@ -141,10 +141,22 @@ def hermes_gave_up():
     """Hermes flags a tool's thread when it gives up on the call: at its tool timeout, or when the
     user stops the turn, the plain CLI included. Read at each wait step."""
     try:
-        from tools.interrupt import is_interrupted
-    except ImportError:  # not running inside Hermes, or one without the flag
-        return False
+        from tools.context import is_interrupted
+    except ImportError:
+        try:
+            from tools.interrupt import is_interrupted  # its place in older versions
+        except ImportError as error:
+            if error.name != "tools":  # inside Hermes, so it moved again
+                warn_no_stop_flag(str(error))
+            return False
     return is_interrupted()
+
+
+@functools.lru_cache(maxsize=None)
+def warn_no_stop_flag(why):
+    """Once: this is asked at each wait step."""
+    log.warning("birdie: this Hermes has no is_interrupted where the plugin looks; "
+                "a waiting birdie tool won't notice that the turn was stopped (%s)", why)
 
 
 def read_token():
