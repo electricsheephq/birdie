@@ -2832,6 +2832,28 @@ class PluginTest(PluginCase):
             self.assertIn("the reply", shown, f"wake={wake}: a reply given back comes again")
         self.assertFalse(plugin.hermes_gave_up(), "outside Hermes nothing gives up")
 
+    def test_the_stop_flag_is_found_under_both_names_and_missed_aloud(self):
+        def hermes(**modules):
+            package = types.ModuleType("tools")
+            package.__path__ = []
+            return mock.patch.dict(sys.modules, {"tools": package, "tools.context": None, "tools.interrupt": None}
+                                   | {f"tools.{name}": module for name, module in modules.items()})
+
+        flag = types.ModuleType("flag")
+        flag.is_interrupted = lambda: True
+        other = types.ModuleType("other")  # an older Hermes has a tools.context without the flag
+        plugin.warn_no_stop_flag.cache_clear()
+        self.addCleanup(plugin.warn_no_stop_flag.cache_clear)
+        with self.assertNoLogs(plugin.log, "WARNING"):
+            self.assertFalse(plugin.hermes_gave_up(), "outside Hermes")
+            for modules in ({"context": flag}, {"interrupt": flag}, {"context": other, "interrupt": flag}):
+                with hermes(**modules):
+                    self.assertTrue(plugin.hermes_gave_up(), modules)
+        with hermes(), self.assertLogs(plugin.log, "WARNING") as logs:
+            for _ in range(3):
+                self.assertFalse(plugin.hermes_gave_up())
+        self.assertEqual(len(logs.output), 1, "one line, however long the wait")
+
     def test_a_new_request_says_how_to_ask_first_and_a_question_says_it_asks(self):
         new = plugin.frame({"from": "peer", "id": "m1", "thread_id": "t1", "content": "tidy the repo"})
         self.assertIn(f'ask first: reply starting "{plugin.CLARIFY}"', new)
