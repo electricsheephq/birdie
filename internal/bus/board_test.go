@@ -501,6 +501,105 @@ func TestARingIsP3OrP1ButNeverP0(t *testing.T) {
 	}
 }
 
+func (d boardDesk) ask(agent string, job int64, text string) bus.BoardResult {
+	d.Helper()
+	res, err := d.b.PostToJob(d.Context(), d.agent(agent), job, bus.PostInput{Session: agent + "-1", Text: text, Ask: true})
+	if err != nil {
+		d.Fatal(err)
+	}
+	return res
+}
+
+func TestThePostOfAnAskedHolderIsTheReplyOnce(t *testing.T) {
+	d := newBoard(t)
+	job, other := d.open("alice", "lead").Job.Number, d.open("alice", "lead").Job.Number
+	res := d.ask("alice", job, "@docs is the outline fine?")
+	ring := d.inbox("bob", "bob-1")
+	if len(ring) != 1 || ring[0].Meta["kind"] != "question" || ring[0].Priority != "p1" || ring[0].ID != res.Rings[0].MessageID {
+		t.Fatalf("an ask rings as a question: %+v", ring)
+	}
+	d.report("bob", "bob-2", "side")
+	for name, in := range map[string]struct {
+		agent, session string
+		job            int64
+	}{
+		"another job":     {"bob", "bob-1", other},
+		"another session": {"bob", "bob-2", job},
+		"another agent":   {"carol", "carol-1", job},
+	} {
+		if res, err := d.b.PostToJob(t.Context(), d.agent(in.agent), in.job, bus.PostInput{Session: in.session, Text: "a note"}); err != nil || len(res.Answers) != 0 {
+			t.Errorf("a post on %s counts as an answer: %+v, %v", name, res.Answers, err)
+		}
+	}
+	res = d.post("bob", job, "@lead yes, go on")
+	if len(res.Answers) != 1 || !res.Answers[0].Rang || res.Rings[0].MessageID != res.Answers[0].MessageID {
+		t.Errorf("the answer = %+v, rings %+v; want one message for both", res.Answers, res.Rings)
+	}
+	got := d.inbox("alice", "alice-1")
+	if len(got) != 1 || got[0].InReplyTo != ring[0].ID || got[0].FromSession != "bob-1" || got[0].Meta["kind"] != "result" || !strings.Contains(got[0].Content, "yes, go on") {
+		t.Fatalf("alice should get the answer once: %+v", got)
+	}
+	if m, err := d.st.GetMessage(t.Context(), ring[0].ID); err != nil || m.Status != bus.StatusReplied {
+		t.Errorf("the question is %s, %v; want replied", m.Status, err)
+	}
+	if res := d.post("bob", job, "one more note"); len(res.Answers) != 0 || len(d.inbox("alice", "alice-1")) != 0 {
+		t.Errorf("a later post answers again: %+v", res)
+	}
+	// An ordinary tag asks nothing, so a post after it answers nothing.
+	d.post("alice", job, "@docs for your information")
+	if res := d.post("bob", job, "thanks"); len(res.Answers) != 0 {
+		t.Errorf("an fyi was answered: %+v", res.Answers)
+	}
+}
+
+func TestAnAnswerCanAskBackAndADirectReplyCountsToo(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	d.ask("alice", job, "@docs which chapter first?")
+	if res := d.ask("bob", job, "@lead which do you need?"); len(res.Answers) != 1 || res.Rings[0].MessageID != res.Answers[0].MessageID {
+		t.Fatalf("asking back = %+v", res)
+	}
+	back := d.inbox("alice", "alice-1")
+	if len(back) != 1 || back[0].Meta["kind"] != "question" || back[0].InReplyTo == "" {
+		t.Fatalf("alice got %+v, want one question", back)
+	}
+	if _, err := d.b.Send(t.Context(), "alice", bus.SendInput{InReplyTo: back[0].ID, FromSession: "alice-1", Content: "the second"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := d.post("alice", job, "a note"); len(res.Answers) != 0 {
+		t.Errorf("already answered directly, and again by a post: %+v", res.Answers)
+	}
+	_, err := d.b.PostToJob(t.Context(), d.agent("alice"), job, bus.PostInput{Session: "alice-1", Text: "does it work?", Ask: true})
+	refused(t, err, bus.ErrInvalid, "tag the role you ask")
+}
+
+func TestAnAnswerThatIsRefusedLeavesThePost(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	for i := range 12 {
+		d.post("bob", job, fmt.Sprintf("@lead %d", i))
+	}
+	d.ask("alice", job, "@docs all done?")
+	res := d.post("bob", job, "@lead yes")
+	if len(res.Answers) != 1 || res.Answers[0].Rang || !strings.Contains(res.Answers[0].Note, "too many messages") || res.Rings[0].Rang {
+		t.Errorf("result = %+v", res)
+	}
+	c, err := d.b.Card(t.Context(), d.agent("alice"), job, false)
+	if err != nil || c.Posts[0].Text != "@lead yes" {
+		t.Errorf("the post is gone: %+v, %v", c.Posts, err)
+	}
+}
+
+func TestARingNamesTheToolAndTheCommand(t *testing.T) {
+	d := newBoard(t)
+	job := d.open("alice", "lead").Job.Number
+	d.post("alice", job, "@docs look")
+	want := `Answer on the board: tool board_post (job 1), or birdie board post 1 "TEXT". The card: tool board (job 1), or birdie board show 1. To ring the author, tag @lead in it.`
+	if got := d.inbox("bob", "bob-1"); len(got) != 1 || !strings.HasSuffix(got[0].Content, want) {
+		t.Errorf("ring = %+v", got)
+	}
+}
+
 func TestANewOwnerIsRung(t *testing.T) {
 	d := newBoard(t)
 	res := d.open("alice", "docs")

@@ -55,7 +55,7 @@ func (b Board) Changed(w io.Writer, res bus.BoardResult, note string) {
 
 func (b Board) Posted(w io.Writer, res bus.BoardResult, note string) {
 	done := fmt.Sprintf("posted on job %d", res.Job.Number)
-	if len(res.Rings) == 0 {
+	if len(res.Rings) == 0 && len(res.Answers) == 0 {
 		done += "; no role tagged, so nobody was rung"
 	}
 	result(w, done, res, note)
@@ -69,6 +69,13 @@ func (b Board) Decided(w io.Writer, res bus.BoardResult, note string) {
 func result(w io.Writer, done string, res bus.BoardResult, note string) {
 	fmt.Fprintln(w, done)
 	rang := false
+	for _, r := range res.Answers {
+		if r.Rang {
+			fmt.Fprintf(w, "answered %s (%s): %s\n", r.To, r.MessageID, Printable(r.Note, true))
+		} else {
+			fmt.Fprintf(w, "%s asked, but wasn't sent this answer: %s\n", r.To, Printable(r.Note, true))
+		}
+	}
 	for _, r := range res.Rings {
 		if r.Rang {
 			rang = true

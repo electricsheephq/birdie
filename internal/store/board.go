@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"birdie/internal/bus"
@@ -247,6 +248,16 @@ func (s *SQLite) Decisions(ctx context.Context, job int64) ([]bus.Decision, erro
 		d.At, d.Said = unixMilli(at), unixMilli(said)
 		return d, err
 	})(s.db.QueryContext(ctx, `SELECT number, `+decisionFields+` FROM board_decisions WHERE ?1 = 0 OR job = ?1 ORDER BY number`, job))
+}
+
+func (s *SQLite) OpenAsks(ctx context.Context, job int64, w bus.Writer) ([]bus.Message, error) {
+	// Answered is judged as in SettleTelling: any later message back on the thread.
+	return collect(scanMessage)(s.db.QueryContext(ctx, `SELECT `+msgCols+` FROM messages m
+		WHERE m.recipient = ?1 AND m.to_session = ?2 AND m.status != 'failed'
+			AND json_extract(m.meta, '$.`+bus.BoardRingKey+`') = ?3 AND json_extract(m.meta, '$.kind') = 'question'
+			AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
+				AND (m.sender != m.recipient OR r.from_session != m.from_session))
+		ORDER BY m.seq`, w.Agent, w.Session, strconv.FormatInt(job, 10)))
 }
 
 func collect[T any](scan func(scanner) (T, error)) func(*sql.Rows, error) ([]T, error) {

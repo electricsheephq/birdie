@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -152,6 +153,9 @@ type PostInput struct {
 	Session  string `json:"session,omitempty"`
 	Text     string `json:"text"`
 	Priority string `json:"priority,omitempty"`
+	// Ask rings as a question: the holder's next post on the job goes back as
+	// its answer.
+	Ask bool `json:"ask,omitempty"`
 }
 
 // DecisionInput is a decision in the writer's own words, or a message, which is
@@ -180,7 +184,9 @@ type BoardResult struct {
 	Post     *Post     `json:"post,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
 	Rings    []Ring    `json:"rings,omitempty"`
-	Note     string    `json:"note,omitempty"`
+	// Answers are the messages that took a post back to those who asked for it.
+	Answers []Ring `json:"answers,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 type BoardFilter struct {
@@ -239,6 +245,9 @@ type BoardStore interface {
 	// Posts and Decisions list those of a job, or of every job for 0, oldest first.
 	Posts(ctx context.Context, job int64) ([]Post, error)
 	Decisions(ctx context.Context, job int64) ([]Decision, error)
+	// OpenAsks lists the rings on a job that asked w something and that w
+	// hasn't answered, oldest first.
+	OpenAsks(ctx context.Context, job int64, w Writer) ([]Message, error)
 }
 
 var (
@@ -628,7 +637,7 @@ func (b *Bus) OpenJob(ctx context.Context, a Agent, in CardInput) (BoardResult, 
 	if err != nil {
 		return BoardResult{}, err
 	}
-	rings := b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
+	rings := b.ring(ctx, w, j, p, []string{j.Owner}, "p3", "fyi", roles, "You own this job now, as @%s.", nil)
 	setHolder(&j, roles)
 	return BoardResult{Job: j, Post: &p, Rings: rings, Note: cardTagNote(in, roles)}, nil
 }
@@ -688,7 +697,7 @@ func (b *Bus) SetJob(ctx context.Context, a Agent, number int64, in CardInput) (
 	}
 	var rings []Ring
 	if j.Owner != old.Owner {
-		rings = b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
+		rings = b.ring(ctx, w, j, p, []string{j.Owner}, "p3", "fyi", roles, "You own this job now, as @%s.", nil)
 	}
 	setHolder(&j, roles)
 	return BoardResult{Job: j, Post: &p, Rings: rings, Note: cardTagNote(in, roles)}, nil
@@ -710,8 +719,8 @@ func (b *Bus) configuredOwner(ctx context.Context, agent string) bool {
 	return slices.Contains(ReadDecisionFormConfig(raw, err, b.log).Owners, agent)
 }
 
-// PostToJob adds a post, then rings the roles it tags. A ring that is refused
-// leaves the post standing.
+// PostToJob adds a post, answers those who asked its writer something on the
+// job, then rings the roles it tags. A refused message leaves the post standing.
 func (b *Bus) PostToJob(ctx context.Context, a Agent, number int64, in PostInput) (BoardResult, error) {
 	w, err := b.boardAuthor(ctx, a, in.Session)
 	if err != nil {
@@ -748,23 +757,72 @@ func (b *Bus) PostToJob(ctx context.Context, a Agent, number int64, in PostInput
 	if len(tags) > maxTags {
 		return BoardResult{}, fmt.Errorf("%w: a post can tag at most %d roles", ErrInvalid, maxTags)
 	}
+	kind, why := "fyi", "A post tags you as @%s."
+	if in.Ask {
+		if len(tags) == 0 {
+			return BoardResult{}, fmt.Errorf("%w: tag the role you ask, such as @name", ErrInvalid)
+		}
+		kind, why = "question", "A post asks you something, as @%s."
+	}
 	p, err := b.store.AddPost(ctx, Post{Job: number, By: w, Text: text, At: b.now().UTC()})
 	if err != nil {
 		return BoardResult{}, err
 	}
-	rings := b.ring(ctx, w, j, p, tags, in.Priority, roles, "A post tags you as @%s.")
+	var asksBack []string
+	if in.Ask {
+		asksBack = tags
+	}
+	answers, told := b.answerAsks(ctx, w, j, p, asksBack, in.Priority, roles)
+	rings := b.ring(ctx, w, j, p, tags, in.Priority, kind, roles, why, told)
 	setHolder(&j, roles)
-	return BoardResult{Job: j, Post: &p, Rings: rings}, nil
+	return BoardResult{Job: j, Post: &p, Rings: rings, Answers: answers}, nil
+}
+
+// answerAsks sends a post to those who asked its writer something on the job,
+// as the reply to what they got. told holds who has the post now, so a tag in
+// it doesn't bring it twice. An asker that the post asks back gets a question.
+func (b *Bus) answerAsks(ctx context.Context, w Writer, j Job, p Post, asksBack []string, priority string, roles []Role) (answers []Ring, told map[Writer]Ring) {
+	// The post is stored, so a caller that hangs up must not cost an answer.
+	ctx = context.WithoutCancel(ctx)
+	// One post at a time, so two can't answer the same question.
+	b.boardMu.Lock()
+	defer b.boardMu.Unlock()
+	asks, err := b.store.OpenAsks(ctx, j.Number, w)
+	if err != nil {
+		b.log.Error("board: look for open questions", "job", j.Number, "err", err)
+		return nil, nil
+	}
+	told = map[Writer]Ring{}
+	for _, ask := range asks {
+		asker := Writer{Agent: ask.From, Session: ask.FromSession}
+		kind, text := "result", fmt.Sprintf("Board job %d: %s\nThe answer to your question.\n\n%s\n\n%s", j.Number, j.Title, p.Text, cardHint(j.Number))
+		if slices.ContainsFunc(asksBack, func(tag string) bool { r, _ := findRole(roles, tag); return holds(r, asker) }) {
+			kind, text = "question", ringText(w, j, p, "An answer that asks you something back.", roles)
+		}
+		out := Ring{To: asker.String()}
+		m, err := b.Send(ctx, w.Agent, SendInput{InReplyTo: ask.ID, FromSession: w.Session, Priority: priority, Kind: kind, Content: text, Meta: ringMeta(j.Number)})
+		if err != nil {
+			out.Note = err.Error()
+		} else {
+			out.Rang, out.MessageID, out.Note = true, m.ID, m.Note
+			told[asker] = out
+		}
+		answers = append(answers, out)
+	}
+	return answers, told
 }
 
 // ring sends one ordinary message to each tagged role's holder, from the
 // author. It never picks another session: the one the role names gets it, or
-// nobody does.
-func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, priority string, roles []Role, why string) []Ring {
+// nobody does. told holds who has the post already.
+func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, priority, kind string, roles []Role, why string, told map[Writer]Ring) []Ring {
 	// The post is stored, so a caller that hangs up must not cost a ring.
 	ctx = context.WithoutCancel(ctx)
 	var rings []Ring
-	sent := map[Writer]Ring{}
+	sent := maps.Clone(told)
+	if sent == nil {
+		sent = map[Writer]Ring{}
+	}
 	for _, tag := range tags {
 		r, _ := findRole(roles, tag)
 		holder := Writer{Agent: r.Agent, Session: r.Session}
@@ -774,7 +832,7 @@ func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, 
 			rings = append(rings, earlier)
 			continue
 		}
-		if m, err := b.ringHolder(ctx, w, r, j.Number, priority, ringText(w, j, p, fmt.Sprintf(why, tag), roles)); err != nil {
+		if m, err := b.ringHolder(ctx, w, r, j.Number, priority, kind, ringText(w, j, p, fmt.Sprintf(why, tag), roles)); err != nil {
 			out.Note = err.Error()
 		} else {
 			out.Rang, out.MessageID, out.Note = true, m.ID, m.Note
@@ -785,7 +843,7 @@ func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, 
 	return rings
 }
 
-func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, job int64, priority, text string) (Message, error) {
+func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, job int64, priority, kind, text string) (Message, error) {
 	if holds(r, w) {
 		return Message{}, errors.New("you hold this role")
 	}
@@ -808,14 +866,23 @@ func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, job int64, prior
 	}
 	return b.Send(ctx, w.Agent, SendInput{
 		To: Address{Agent: r.Agent, Session: r.Session}.String(), FromSession: w.Session,
-		Priority: priority, Kind: "fyi", Content: text,
-		Meta: map[string]string{BoardRingKey: strconv.FormatInt(job, 10)},
+		Priority: priority, Kind: kind, Content: text, Meta: ringMeta(job),
 	})
 }
 
+func ringMeta(job int64) map[string]string {
+	return map[string]string{BoardRingKey: strconv.FormatInt(job, 10)}
+}
+
+// cardHint says how to read a card: with the tool, or with the command in a
+// session that has none.
+func cardHint(job int64) string {
+	return fmt.Sprintf("The card: tool board (job %d), or birdie board show %d.", job, job)
+}
+
 func ringText(w Writer, j Job, p Post, why string, roles []Role) string {
-	text := fmt.Sprintf("Board job %d: %s\n%s\n\n%s\n\nAnswer on the board: birdie board post %d \"TEXT\". The card: birdie board show %d.",
-		j.Number, j.Title, why, p.Text, j.Number, j.Number)
+	text := fmt.Sprintf("Board job %d: %s\n%s\n\n%s\n\nAnswer on the board: tool board_post (job %d), or birdie board post %d \"TEXT\". %s",
+		j.Number, j.Title, why, p.Text, j.Number, j.Number, cardHint(j.Number))
 	for _, own := range roles {
 		if own.Agent == w.Agent && own.Session == w.Session {
 			return text + fmt.Sprintf(" To ring the author, tag @%s in it.", own.Name)
