@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"log/slog"
@@ -65,6 +66,18 @@ func testCodexOneReminder(t *testing.T, server string) {
 	t.Setenv("BIRDIE_CODEX_DELIVERY", "")
 	t.Setenv("CODEX_THREAD_ID", "desk")
 	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(`#!/bin/sh
+if [ "$1" = app-server ]; then
+  [ -f listing ] || exit 1
+  IFS= read -r init
+  printf '%s\n' '{"id":1,"result":{}}'
+  IFS= read -r ready
+  IFS= read -r list
+  case "$list" in *'"thread/queue/list"'*'"threadId":"desk"'*) ;; *) exit 2;; esac
+  printf '%s\n' '{"method":"unrelated"}'
+  IFS= read -r reply < listing
+  printf '%s\n' "$reply"
+  exit 0
+fi
 [ "$1 $2 $3 $4" = "queue --thread desk --message" ] || exit 2
 [ ! -f fail ] || exit 1
 printf '%s\n' "$5" >> frames
@@ -217,6 +230,53 @@ printf '%s\n' "$5" >> frames
 	poll(6)
 	h.pendingAt = time.Now().Add(-time.Hour)
 	poll(6)
+
+	// The user checks mail while an older reminder is behind a user prompt.
+	// There are no hooks here. Neither a restart nor the retry timer should
+	// append a second reminder while that exact prompt is still waiting.
+	listing := func(texts ...string) {
+		t.Helper()
+		var data []any
+		for _, text := range texts {
+			data = append(data, map[string]any{"input": []any{map[string]any{"type": "text", "text": text}}})
+		}
+		raw, err := json.Marshal(map[string]any{"id": 2, "result": map[string]any{"data": data}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "listing"), append(raw, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := (&codexHost{serverName: "another_bus"}).notice()
+	manual := send("p1", "manual")
+	poll(7)
+	listing("user input", other, h.notice())
+	s.handle(ctx, checkInbox)
+	if status(t, st, manual.ID) != bus.StatusDelivered {
+		t.Fatal("manual read failed")
+	}
+	later := send("p1", "arrived before queued prompt")
+	poll(7)
+	h = DetectHost("codex", HostOptions{ServerName: server}).(*codexHost)
+	h.fallback = SessionInfo{Cwd: dir, Name: "desk", ActiveAt: now}
+	s.host = h
+	poll(7)
+	h.pendingAt = time.Now().Add(-time.Hour)
+	poll(7)
+	if status(t, st, later.ID) != bus.StatusQueued {
+		t.Fatal("queue inspection consumed mail")
+	}
+	// A prompt from a different inbox and user text quoting this prompt
+	// cannot stand in for a missing reminder.
+	listing(other, "quoted: "+h.notice())
+	h.pendingAt = time.Now().Add(-time.Hour)
+	poll(8)
+	out.Reset()
+	s.handle(ctx, checkInbox)
+	if strings.Count(out.String(), later.ID) != 1 {
+		t.Fatal("retry lost or repeated mail")
+	}
 }
 
 func TestFailedCodexInboxReadAllowsAnotherReminder(t *testing.T) {

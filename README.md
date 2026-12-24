@@ -337,11 +337,18 @@ due work, otherwise the normal digest timing applies. P0 messages go
 directly to the Codex queue and still respect the running turn.
 `wait_for_reply` can collect the answer to a specific request.
 
-If you miss a reminder, the running bridge can repeat it after an hour
-while mail is still due. A failed inbox read lets the next successful
-poll remind you again. A restarted bridge may remind you again about
-unread mail after registration. A full inbox page can leave another batch
-for a later reminder. The bridge does not reopen closed threads.
+If you check early, your original reminder may still be in the Codex
+queue. Before adding another one, the bridge asks the local Codex app
+server for this thread's queue and reuses an exact reminder for the same
+inbox. This also works after a bridge restart, with or without hooks.
+The bridge never edits or removes queued input. You can still see an
+empty check if you already read everything and no new mail arrived.
+
+If a reminder goes missing, the bridge retries after an hour while mail
+is still due. A failed read allows an earlier retry. If the queue cannot
+be checked, the bridge favors an extra reminder over missing mail.
+A full inbox page can leave another batch for a later reminder.
+The bridge does not reopen closed threads.
 
 Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
 inline batches instead. With `--no-push` or a pull-only session, check
