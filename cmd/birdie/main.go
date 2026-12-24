@@ -66,6 +66,13 @@ Usage:
   birdie reply --as NAME MSG_ID MESSAGE
   birdie inbox --as NAME [--wait 30s] [--thread ID]
   birdie thread THREAD_ID|MSG_ID [--full]
+  birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
+  birdie board show N [--all] | search WORDS | roles
+  birdie board open --title T --done-when T --owner ROLE [card flags]
+  birdie board set N [card flags]
+  birdie board post N TEXT [--priority p1]
+  birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--message MSG_ID] [--replaces D]
+  birdie role set NAME ADDRESS | rm NAME [--db PATH]
   birdie version
 
 Each agent's token is stored in %s/<name> (mode 0600).
@@ -124,6 +131,10 @@ func main() {
 		err = reply(ctx, args)
 	case "inbox":
 		err = inbox(ctx, args)
+	case "board":
+		err = boardCmd(ctx, args, os.Stdout)
+	case "role":
+		err = roleCmd(ctx, args, os.Stdout)
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -262,7 +273,12 @@ func serve(ctx context.Context, args []string) error {
 
 // agentClient builds an API client for the agent named by --as.
 func agentClient(fs *flag.FlagSet, args []string) (*client.Client, string, []string, error) {
-	as := fs.String("as", os.Getenv("BIRDIE_NAME"), "agent name to act as")
+	return agentClientAs(fs, args, os.Getenv("BIRDIE_NAME"))
+}
+
+// agentClientAs is agentClient with the name to use when --as isn't given.
+func agentClientAs(fs *flag.FlagSet, args []string, name string) (*client.Client, string, []string, error) {
+	as := fs.String("as", name, "agent name to act as")
 	url := fs.String("url", envOr("BIRDIE_URL", "http://127.0.0.1:7777"), "birdie base URL")
 	tokenFile := fs.String("token-file", "", "token file (default: token dir/<name>)")
 	pos, err := parse(fs, args)
