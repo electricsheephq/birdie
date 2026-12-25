@@ -1101,6 +1101,80 @@ class PushRetryTest(PluginCase):
         self.beat()
         self.assertEqual((status(first), status(second)), ("queued", "delivered"))
 
+    def test_a_long_push_turn_is_not_a_gap_in_the_queue(self):
+        self.end_turn("owner", completed=True)
+        self.clock += 100
+        self.push("p1")
+        self.show("long")
+        self.clock += 10
+        ident = self.push("p1")  # another user message is already in line
+        self.clock += 200
+        self.end_turn("long", completed=True)
+        self.turn(self.ctx, turn_id="human", user_message="continue")
+        self.clock += 30
+        self.end_turn("human", completed=True)
+        self.clock += 40  # the second push waits for a background review
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+        self.show("second")
+        self.end_turn("second", completed=True)
+        self.assertEqual(status(ident), "delivered")
+
+    def test_a_stop_in_another_chat_is_not_a_gap_in_the_queue(self):
+        self.end_turn("owner", completed=True)
+        self.clock += 100
+        self.turn(self.ctx, turn_id="work", user_message="work")
+        self.clock += 10
+        ident = self.push("p1")
+        self.ctx.hooks["agent_loop_stopped"](session_key="other")
+        self.clock += 200
+        self.end_turn("work", completed=True)
+        self.turn(self.ctx, turn_id="human", user_message="continue")
+        self.clock += 30
+        self.end_turn("human", completed=True)
+        self.clock += 40
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+
+    def test_a_missing_end_hook_does_not_prove_the_queue_was_idle(self):
+        ident = self.push("p1")
+        self.clock += 100
+        self.turn(self.ctx, turn_id="human", user_message="continue")
+        self.end_turn("human", completed=True)
+        self.clock += 30
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+
+    def test_failed_or_interrupted_owner_turns_do_not_trigger_a_retry(self):
+        ident = self.push("p1")
+        self.end_turn("owner", completed=True)
+        for reason in ("failed", "interrupted"):
+            self.clock += 100
+            self.turn(self.ctx, turn_id=reason, user_message="continue")
+            self.end_turn(reason, **{reason: True})
+            self.clock += 30
+            self.beat()
+            self.assertEqual(status(ident), "claimed")
+
+    def test_a_retry_waits_for_a_quiet_chat_with_wake_enabled(self):
+        ident = self.push("p1")
+        self.end_turn("owner", completed=True)
+        self.clock += 100
+        self.turn(self.ctx, turn_id="user", user_message="hello")
+        self.end_turn("user", completed=True)
+        self.turn(self.ctx, turn_id="next", user_message="next")
+        self.clock += 30
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "claimed")
+        self.end_turn("next", completed=True)
+        self.clock += 30
+        for setting, value in (("wake", False), ("pull_only", True)):
+            with mock.patch.object(self.conversation, setting, value):
+                self.network.expire_pending(self.conversation)
+                self.assertEqual(status(ident), "claimed")
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(ident), "queued")
+
     def test_two_user_turns_leave_a_waiting_push_time_to_start(self):
         ident = self.push("p1")
         self.end_turn("owner", completed=True)

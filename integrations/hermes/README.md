@@ -45,12 +45,17 @@ When a turn shows a push made at least a minute after one still waiting, Hermes 
 the earlier one, and the plugin puts it back in the inbox at once.
 
 A user message can also cut off a waiting push before it reaches the model.
-If the chat starts a new user turn at least a minute after both the previous
-user turn ended and Hermes accepted the push, birdie checks again after the
-new turn finishes. It allows at least 15 seconds for queued turns to start,
-then returns unseen mail to the inbox once while keeping wake on. This check
-uses timing because Hermes doesn't report which queued turn it dropped.
+Birdie looks for a minute without a running turn after Hermes accepts the
+push. It measures the gap when the next turn starts, even if that turn shows
+another push. After a user turn finishes successfully, birdie allows at least
+15 seconds for queued turns to start. If the chat is idle and wake is still
+enabled, it returns unseen messages from before the gap to the inbox once.
 It skips messages restored after a restart.
+
+This is a timing estimate. Hermes doesn't say which waiting turn it dropped.
+A background review can hold a plugin turn for up to 120 seconds. On Desktop,
+an interrupt can also jump ahead of multiple queued pushes. If a push is still
+waiting when birdie retries it, both copies can reach the chat.
 
 Otherwise the plugin gives an unshown push back after 10 minutes without a running turn or
 two hours after the push, whichever comes first. The conversation then reports as pull. With waking allowed,

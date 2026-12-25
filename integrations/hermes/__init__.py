@@ -715,7 +715,7 @@ class Conversation:
         # Only this run knows when inject_message returned success. A reservation made
         # before it returned, or a claim restored after a restart, isn't evidence.
         self.accepted_at = {}
-        self.last_owner_end = float("-inf")
+        self.idle_before = float("-inf")  # last observed gap, awaiting a completed user turn
         self.overtaken_before = float("-inf")  # pushes accepted by this time may have been skipped
         self.unsettled = {}  # shown but still claimed, until the turn settles
         self.give_backs = {}  # message id -> number of turns that gave it back
@@ -1243,12 +1243,18 @@ class Network:
                     conversation.owner_turns.pop(session_id, None)
                     if not keep_warm:
                         # A keep-warm ping is short and comes after anything queued, so it doesn't hold pushes.
-                        conversation.running_turns[session_id] = (turn_id, time.monotonic(), 0)
+                        started = time.monotonic()
+                        # A slow push can have both user input and another push behind it.
+                        # Count only time between turns, before registering this one.
+                        before = started - DROPPED_SECONDS
+                        if not conversation.running_turns and conversation.last_turn_end <= before:
+                            conversation.idle_before = before
+                        conversation.running_turns[session_id] = (turn_id, started, 0)
                         conversation.quiet_until = 0.0  # a real turn can follow a missing end hook
                         # Other plugins' injected turns also look like owner turns. A wrong guess
                         # only delays a digest, and the bus stops applying this delay at 50 minutes.
                         if self.sees_turn_text and text.strip() and not shown_ids(text):
-                            conversation.owner_turns[session_id] = (turn_id, time.monotonic())
+                            conversation.owner_turns[session_id] = (turn_id, started)
                             conversation.owner_at = int(time.time() * 1000)
                 self.settle_shown(conversation, settlements)
             if keep_warm:
@@ -1331,15 +1337,10 @@ class Network:
                     finished = conversation.owner_turns.pop(session_id, None)
                     if finished is not None:
                         conversation.owner_at = int(time.time() * 1000)
-                        # Two owner turns can be ahead of the push. Time spent
-                        # working on the first isn't a gap in the input queue.
-                        # A second push may run just before the user input that
-                        # broke the wait, so compare only the owner's turns.
-                        before = finished[1] - DROPPED_SECONDS
-                        if (turn_id and finished[0] == turn_id and owner_input and not failed
-                                and not interrupted and conversation.last_owner_end <= before):
-                            conversation.overtaken_before = max(conversation.overtaken_before, before)
-                        conversation.last_owner_end = conversation.last_turn_end
+                        # A push may have run between the gap and the user's turn.
+                        # Only a successful user turn confirms the queue advanced.
+                        if turn_id and finished[0] == turn_id and owner_input and not failed and not interrupted:
+                            conversation.overtaken_before = conversation.idle_before
                 for ident, claim in list(conversation.unsettled.items()):
                     if claim.matches(session_id, turn_id):
                         # Hermes doesn't run a cut-off turn again, and neither does birdie: it may have
