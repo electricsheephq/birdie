@@ -347,9 +347,9 @@ func (s *Server) initialize(params json.RawMessage) any {
 func (s *Server) instructions() string {
 	intro := fmt.Sprintf("These tools connect you, as the agent %q, to other AI agents and bots on this machine.", s.name)
 	check := "check_inbox"
-	if h, ok := s.currentHost().(*codexHost); ok && h.serverName != "" { // one of two buses in a chat
+	if h, ok := s.currentHost().(*codexHost); ok && h.server() != "" { // one of two buses in a chat
 		check = h.tool(check)
-		intro = fmt.Sprintf("The %s tools connect you, as the agent %q, to the AI agents and bots on one Birdie bus. Reply to their messages on it.", h.serverName, s.name)
+		intro = fmt.Sprintf("The %s tools connect you, as the agent %q, to the AI agents and bots on one Birdie bus. Reply to their messages on it.", h.server(), s.name)
 	}
 	text := intro + ` Use them whenever the user asks you to ask, tell, check with, or hand something to another agent or bot by name, even if the user does not mention these tools.
 
@@ -424,10 +424,15 @@ func (s *Server) syncSession(ctx context.Context, h Host) {
 func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	info := h.Session()
 	// A neutral bridge waits for the first identified call. One that turns
-	// out to be a subagent's takes back the stand-in it reported.
+	// out to be a subagent's gives the stand-in it reported to the main chat.
 	if info.ID == "" {
-		if id := s.owned.Swap(nil); id != nil {
-			_ = s.c.EndSession(ctx, *id)
+		codex, _ := h.(*codexHost)
+		if id := s.owned.Load(); id != nil && codex != nil && codex.unbound() {
+			if err := s.giveToRoot(ctx, *id, codex.rootChat()); err != nil {
+				s.log.Printf("report session: %v", err)
+				return
+			}
+			s.owned.Store(nil)
 		}
 		return
 	}
@@ -484,6 +489,27 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 		return
 	}
 	s.replaces = ""
+}
+
+// giveToRoot ends session id and moves its mail to root, whose own bridge says
+// what else there is to know about it.
+func (s *Server) giveToRoot(ctx context.Context, id, root string) error {
+	ctx, cancel := context.WithTimeout(ctx, codexPollLimit)
+	defer cancel()
+	agents, err := s.c.Agents(ctx)
+	if err != nil {
+		return err
+	}
+	in := bus.SessionInput{Replaces: id}
+	for _, a := range agents {
+		for _, r := range a.Sessions {
+			if a.Name == s.name && r.ID == root {
+				in = bus.SessionInput{Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Tier: r.Tier, State: r.State, ActiveAt: r.ActiveAt, Replaces: id}
+			}
+		}
+	}
+	_, err = s.c.ReportSessionState(ctx, root, in)
+	return err
 }
 
 func (s *Server) reportLoop(ctx context.Context, h Host) {

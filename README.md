@@ -369,8 +369,11 @@ submitted to Codex stays in the queue even if you read the mail early.
 If a reminder goes missing, the bridge retries after an hour while mail
 is still due. After a failed read or a failed `codex queue`, it waits 3
 seconds, then twice as long each time, up to an hour, until a read works.
-A new P0 is still tried at once. If the queue cannot be checked, the
-bridge favors an extra reminder over missing mail.
+A new P0 is still tried at once. One that failed is tried again within 5
+minutes, or as soon as `codex queue` works, unless it is already in the
+queue or in one of the last turns. If Codex cannot be checked, the bridge
+favors a repeat over missing mail. None of these pauses apply with
+`BIRDIE_CODEX_DELIVERY=push`.
 The bridge does not reopen closed threads.
 
 Codex cuts long tool answers, so an answer with messages has at most
@@ -379,6 +382,9 @@ call again. A longer message comes as its beginning and a pointer to
 `get_thread`, which reads on with `message_id` and `offset`. With a lower
 `tool_output_token_limit`, Codex can still cut mail that counts as delivered.
 A subagent reads mail through the main chat's bridge, not one of its own.
+A bridge with a different thread ID can't end the chat's session. Of two
+bridges with the same one, the first to exit still does, until the other
+reports again.
 
 Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
 inline batches instead. With `--no-push` or a pull-only session, check

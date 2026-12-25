@@ -38,7 +38,7 @@ func (s *Server) registerCodex(ctx context.Context, p callParams) any {
 	h.Observe(p.Meta)
 	if h.unbound() {
 		s.syncSessionLocked(ctx, h)
-		return toolText("This is a subagent's own bridge. Messages go to the main chat.", true)
+		return toolText("{}", false) // the main chat gets the messages
 	}
 	// SessionStart and UserPromptSubmit can fire on the same turn.
 	if s.c.Session() != id || !s.reported {

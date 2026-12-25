@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"birdie/internal/bus"
@@ -505,8 +506,9 @@ type codexHost struct {
 	neutral    bool
 	serverName string
 	inline     bool
-	inboxMu    sync.Mutex // serialize the notify probe and check_inbox
-	pending    string     // session with a queued reminder
+	inboxMu    sync.Mutex  // serialize the notify probe and check_inbox
+	spent      atomic.Bool // a check_inbox that found inboxMu busy used the reminder up
+	pending    string      // session with a queued reminder
 	pendingAt  time.Time
 	overdue    bool     // the reminder went unread for an hour
 	stuck      bool     // and was still queued then, which was logged
@@ -518,10 +520,10 @@ type codexHost struct {
 	mu     sync.Mutex
 	thread string
 
-	subagent bool               // unbound, and the last call came from a subagent
-	retry    backoff            // after a failed queue or read, until a read works
-	urgent   map[string]backoff // p0s whose push failed, by message id
-	seen     int                // urgent mail that isn't news (see news)
+	root   string             // unbound: the chat whose subagent made the last call
+	retry  backoff            // after a failed queue or read, until a read works
+	urgent map[string]backoff // p0s whose push failed, by message id
+	seen   int                // urgent mail that isn't news (see news)
 }
 
 func (h *codexHost) current() string {
@@ -552,12 +554,15 @@ func (h *codexHost) Session() SessionInfo {
 	return info
 }
 
-// unbound says that this bridge belongs to a subagent, not to the main chat.
-func (h *codexHost) unbound() bool {
+// rootChat is the main chat, if this bridge belongs to one of its subagents.
+func (h *codexHost) rootChat() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.subagent
+	return h.root
 }
+
+// unbound says that this bridge belongs to a subagent, not to the main chat.
+func (h *codexHost) unbound() bool { return h.rootChat() != "" }
 
 func (h *codexHost) Tier() string {
 	if h.noPush || h.unbound() || h.current() == "" {
@@ -647,6 +652,7 @@ func (h *codexHost) queue(ctx context.Context, session, text string) error {
 	if out, err := cmd.CombinedOutput(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("codex queue: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	h.queueWorks()
 	return nil
 }
 
@@ -660,8 +666,10 @@ func (h *codexHost) Observe(meta json.RawMessage) {
 	defer h.mu.Unlock()
 	// A subagent can use its root chat's bridge. On a bridge of its own it must
 	// not bind: two bridges would remind one chat, and the first to exit end it.
-	h.subagent = sub && h.thread == "" && cur != id
-	if !h.subagent {
+	h.root = ""
+	if sub && h.thread == "" && cur != id {
+		h.root = id
+	} else {
 		h.thread = id
 	}
 }

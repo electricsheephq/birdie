@@ -16,7 +16,7 @@ import (
 // Check only when we would otherwise append one. Never delete a queued
 // input: the user can edit it between a list and an unconditional delete.
 // Unsupported clients, large replies and errors keep the normal wakeup.
-// header is a message's to look for as well, or empty.
+// header is that of a message to look for as well, or empty.
 func (s *Server) inspectQueue(ctx context.Context, h *codexHost, session string, pair *codexPair, checkTurn bool, header string) codexSnapshot {
 	snap := h.inspectQueue(ctx, session, pair, checkTurn, header)
 	if snap.fail == "" {
@@ -37,7 +37,7 @@ type codexSnapshot struct {
 	own, peer, joint bool
 	turn             codexTurn
 	timeout          bool
-	found            bool   // header is in the queue
+	found            bool   // header is in the queue, or a turn started with it
 	fail             string // why the queue couldn't be read
 }
 
@@ -45,7 +45,11 @@ func (h *codexHost) inspectQueue(ctx context.Context, session string, pair *code
 	if session == "" || h.current() != session {
 		return snapshot
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	limit, size := 3*time.Second, 2<<20
+	if header != "" { // turns are slow to list, and can hold images
+		limit, size = 10*time.Second, 16<<20
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	defer func() {
 		snapshot.timeout = ctx.Err() == context.DeadlineExceeded
@@ -90,8 +94,8 @@ func (h *codexHost) inspectQueue(ctx context.Context, session string, pair *code
 
 	// Only the thread ID leaves the bridge. Don't log queue contents or
 	// propagate them to either Birdie server.
-	lines := bufio.NewScanner(io.LimitReader(out, 2<<20))
-	lines.Buffer(nil, 2<<20)
+	lines := bufio.NewScanner(io.LimitReader(out, int64(size)))
+	lines.Buffer(nil, size)
 	enc := json.NewEncoder(in)
 	rpc := func(id int, method string, params any, result any) bool {
 		snapshot.fail = method + " got no usable answer"
@@ -171,9 +175,36 @@ func (h *codexHost) inspectQueue(ctx context.Context, session string, pair *code
 			}
 		}
 		if page.NextCursor == "" {
-			return snapshot
+			break
 		}
 		params["cursor"] = page.NextCursor
+	}
+	if header == "" {
+		return snapshot
+	}
+	// An idle chat starts what it is given at once, which takes it off the
+	// queue. Each queued input opens a turn, and a summary has a turn's opening.
+	var turns struct {
+		Data []struct {
+			Items []struct {
+				Type    string
+				Content json.RawMessage
+			}
+		}
+	}
+	args := map[string]any{"threadId": session, "limit": 5, "sortDirection": "desc", "itemsView": "summary"}
+	if !rpc(21, "thread/turns/list", args, &turns) {
+		return snapshot
+	}
+	for _, turn := range turns.Data {
+		for _, item := range turn.Items {
+			var parts []struct{ Text string }
+			if item.Type == "userMessage" && json.Unmarshal(item.Content, &parts) == nil {
+				for _, part := range parts {
+					snapshot.found = snapshot.found || strings.Contains(part.Text, header)
+				}
+			}
+		}
 	}
 	return snapshot
 }

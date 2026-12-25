@@ -34,6 +34,16 @@ func (c *codexChat) live(id string) bool {
 	return false
 }
 
+// session is what the bus knows about a running session, but for its times.
+func (c *codexChat) session(id string) string {
+	c.t.Helper()
+	s, err := c.st.GetSession(c.t.Context(), "codex", id)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return fmt.Sprintf("%s %s %s %s %s", s.Name, s.Cwd, s.Branch, s.Tier, s.State)
+}
+
 func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 	for name, env := range map[string]string{"plain": "", "neutral": "", "own thread in the environment": "sub"} {
 		t.Run(name, func(t *testing.T) {
@@ -45,9 +55,32 @@ func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 			if (c.live(procID()) || c.live("sub")) == neutral {
 				t.Fatal("wrong stand-in session")
 			}
+			before := c.session("desk")
+			var pinned bus.Message // to the stand-in, before the bridge knew whose it is
+			if !neutral {
+				var err error
+				if pinned, err = c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/" + own.c.Session(), Content: "early", Priority: "p1"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			m := c.send("p1", "result")
+			// The hook has nothing to say, and an error would be recorded as a failed hook.
+			if text, isErr := c.call(own, toolCall("register_session", "", fromSubagent)); isErr || text != "{}" {
+				t.Fatal(text)
+			}
+			if !neutral {
+				if got, err := c.st.GetMessage(t.Context(), pinned.ID); err != nil || got.ToSession != "desk" || got.Status != bus.StatusQueued {
+					t.Fatalf("mail for the stand-in is %s, for %q (%v)", got.Status, got.ToSession, err)
+				}
+				notices, err := c.b.Receive(t.Context(), "peer", "", 0)
+				if err != nil || len(notices) != 0 {
+					t.Fatalf("the sender was told: %v %v", notices, err)
+				}
+			}
+			if after := c.session("desk"); after != before {
+				t.Fatalf("the root chat's session changed:\n%s\n%s", before, after)
+			}
 			for _, call := range []string{
-				toolCall("register_session", "", fromSubagent),
 				toolCall("check_inbox", "", fromSubagent),
 				toolCall("wait_for_reply", fmt.Sprintf(`"thread_id":%q,"timeout_seconds":1`, m.ThreadID), fromSubagent),
 			} {
@@ -72,6 +105,16 @@ func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 			}
 			if got, err := c.st.GetMessage(t.Context(), sent.ID); err != nil || got.FromSession != "desk" {
 				t.Fatalf("sent from %q (%v)", got.FromSession, err)
+			}
+			// It sees what the root chat sent, and can acknowledge what that read.
+			if text, isErr := c.call(own, toolCall("list_sent", "", fromSubagent)); isErr || !strings.Contains(text, sent.ID) {
+				t.Fatal(text)
+			}
+			if text, _ := c.call(c.s, toolCall("check_inbox", "", fromRoot)); !strings.Contains(text, m.ID) || !strings.Contains(text, pinned.ID) {
+				t.Fatal(text)
+			}
+			if text, isErr := c.call(own, toolCall("ack_message", fmt.Sprintf(`"message_id":%q`, m.ID), fromSubagent)); isErr {
+				t.Fatal(text)
 			}
 			own.endSession()
 			if !c.live("desk") {
@@ -137,6 +180,37 @@ func TestTwoBusesInOneChatNameTheirOwnTools(t *testing.T) {
 		}
 		if !strings.Contains(got, "Answer with the "+server+" send_message tool") || !strings.Contains(got, m.Content) {
 			t.Fatalf("%s: %q", server, got)
+		}
+	}
+}
+
+// The default server has no name. Beside a second one the model must still be
+// able to tell the two apart.
+func TestTheDefaultServerIsNamedOnlyInAPair(t *testing.T) {
+	for _, server := range []string{"", "birdie"} {
+		for _, pair := range []string{"", "second"} {
+			t.Setenv("BIRDIE_CODEX_PAIR", pair)
+			c := newCodexChat(t, HostOptions{ServerName: server})
+			c.send("p1", dense("one", 8000))
+			long := c.send("p1", dense("two", 30_000))
+			texts := map[string]string{"instructions": c.s.instructions(), "waiting": c.page(readInbox).Waiting}
+			a := c.page(readInbox)
+			if len(a.Messages) != 1 || a.Messages[0].ID != long.ID {
+				t.Fatal("want the long message")
+			}
+			_, texts["read on"], _ = strings.Cut(a.Messages[0].Pointer, "To read on, ")
+			for what, tool := range map[string]string{"instructions": "check_inbox", "waiting": "check_inbox", "read on": "get_thread"} {
+				if !strings.Contains(texts[what], tool) || strings.Contains(texts[what], "birdie."+tool) != (pair != "") {
+					t.Errorf("server %q, pair %q: %s: %s", server, pair, what, texts[what])
+				}
+			}
+			if pair == "" != strings.HasPrefix(texts["instructions"], "These tools connect you") {
+				t.Errorf("server %q, pair %q: %s", server, pair, texts["instructions"])
+			}
+			// Both bridges find each other by the empty name.
+			if c.h.serverName != "" || c.h.notice() != codexNotice {
+				t.Error("the internal name changed")
+			}
 		}
 	}
 }

@@ -28,7 +28,8 @@ import (
 // clock that the test moves. Only the codex executable is a stub: it logs each
 // start in calls and each queued text in frames. The files refuse and uncertain
 // make `codex queue` fail before or after it took the text, and listing is what
-// its queue holds; without it, the queue can't be read.
+// its queue holds; without it, the queue can't be read. turns is the same for
+// the turns of its thread.
 type codexChat struct {
 	t     *testing.T
 	dir   string
@@ -54,6 +55,11 @@ if [ "$1" = app-server ]; then
   IFS= read -r ready
   IFS= read -r list
   IFS= read -r reply < listing
+  printf '%s\n' "$reply"
+  IFS= read -r list || exit 0
+  echo turns >> calls
+  [ -f turns ] || exit 1
+  IFS= read -r reply < turns
   printf '%s\n' "$reply"
   exit 0
 fi
@@ -146,6 +152,28 @@ func (c *codexChat) listing(texts ...string) {
 	}
 }
 
+// turns makes texts the prompts that opened the latest turns, newest first.
+func (c *codexChat) turns(texts ...string) {
+	c.t.Helper()
+	data := []any{}
+	for _, text := range texts {
+		data = append(data, map[string]any{"items": []any{
+			map[string]any{"type": "userMessage", "content": []any{map[string]any{"type": "text", "text": text}}},
+			map[string]any{"type": "agentMessage", "content": "done", "text": "done"},
+		}})
+	}
+	raw, _ := json.Marshal(map[string]any{"id": 21, "result": map[string]any{"data": data}})
+	if err := os.WriteFile(filepath.Join(c.dir, "turns"), append(raw, '\n'), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// lookups is how often the turns were listed.
+func (c *codexChat) lookups() int {
+	raw, _ := os.ReadFile(filepath.Join(c.dir, "calls"))
+	return bytes.Count(raw, []byte("turns\n"))
+}
+
 func (c *codexChat) frames() []string {
 	raw, _ := os.ReadFile(filepath.Join(c.dir, "frames"))
 	return strings.FieldsFunc(string(raw), func(r rune) bool { return r == 0 })
@@ -229,15 +257,18 @@ func TestThePauseDoublesFromThreeSecondsToAnHour(t *testing.T) {
 	defer func() { codexNow = time.Now }()
 	var b backoff
 	for _, want := range []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second} {
-		if b = b.failed(); b.until.Sub(now) != want || b.over() {
+		if b = b.failed(longPause); b.until.Sub(now) != want || b.over() {
 			t.Fatalf("pause of %s, want %s", b.until.Sub(now), want)
 		}
 	}
 	for range 20 {
-		b = b.failed()
+		b = b.failed(longPause)
 	}
 	if b.wait != time.Hour {
 		t.Fatalf("longest pause is %s", b.wait)
+	}
+	if u := b.failed(urgentPause); u.wait != 5*time.Minute {
+		t.Fatalf("longest pause of a p0 is %s", u.wait)
 	}
 	now = now.Add(time.Hour)
 	if !b.over() {
@@ -382,6 +413,8 @@ func TestANewP0DoesntWaitForAnotherOnesPause(t *testing.T) {
 	}
 	c.want(fresh, bus.StatusDelivered)
 	c.want(old, bus.StatusQueued)
+	c.poll() // Codex works, so the first one is due as well
+	c.want(old, bus.StatusDelivered)
 	// The bus counts new mail at once but hands it out only after a moment.
 	for range 3 {
 		c.h.failed()
@@ -393,9 +426,130 @@ func TestANewP0DoesntWaitForAnotherOnesPause(t *testing.T) {
 	c.advance(bus.Coalesce - time.Second)
 	c.poll()
 	c.want(fresh, bus.StatusDelivered)
-	c.advance(time.Hour)
+}
+
+func TestAFailedP0GoesOutOnceCodexWorks(t *testing.T) {
+	refused := func(t *testing.T) (*codexChat, bus.Message) {
+		c := newCodexChat(t, HostOptions{})
+		c.set("refuse", true)
+		c.listing()
+		m := c.send("p0", "first")
+		for range 12 {
+			c.poll()
+			c.advance(time.Hour)
+		}
+		c.poll()
+		c.set("refuse", false)
+		return c, m
+	}
+	t.Run("after a new p0", func(t *testing.T) {
+		c, old := refused(t)
+		fresh := c.send("p0", "second")
+		c.poll()
+		c.want(fresh, bus.StatusDelivered)
+		c.advance(10 * time.Second)
+		c.poll()
+		c.want(old, bus.StatusDelivered)
+	})
+	t.Run("after a reminder", func(t *testing.T) {
+		c, old := refused(t)
+		if err := c.h.queue(t.Context(), "desk", c.h.notice()); err != nil {
+			t.Fatal(err)
+		}
+		c.poll()
+		c.want(old, bus.StatusDelivered)
+	})
+	t.Run("alone", func(t *testing.T) {
+		c, old := refused(t)
+		c.advance(5 * time.Minute)
+		c.poll()
+		c.want(old, bus.StatusDelivered)
+	})
+}
+
+// An idle chat starts a queued p0 at once, which takes it off the queue.
+func TestAP0ThatAnIdleChatStartedIsntQueuedAgain(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.set("uncertain", true)
+	c.listing()
+	c.turns("an older prompt")
+	m := c.send("p0", "stop")
 	c.poll()
-	c.want(old, bus.StatusDelivered)
+	if c.lookups() != 0 {
+		t.Fatal("listed the turns before anything failed")
+	}
+	c.turns("a later prompt", c.frames()[0])
+	c.advance(time.Minute)
+	c.poll()
+	c.want(m, bus.StatusDelivered)
+	if n := len(c.frames()); n != 1 || c.lookups() != 1 {
+		t.Fatalf("queued %d times, turns listed %d times", n, c.lookups())
+	}
+	// A turn that only mentions it isn't the delivery.
+	m = c.send("p0", "stop again")
+	c.poll()
+	c.turns("about " + m.ID)
+	c.advance(time.Minute)
+	c.set("uncertain", false)
+	c.poll()
+	if n := len(c.frames()); n != 3 || c.lookups() != 2 {
+		t.Fatalf("queued %d times, turns listed %d times", n, c.lookups())
+	}
+}
+
+// A user can interrupt a read. That uses up the reminder but isn't a failure.
+func TestInterruptedReadsDontSilenceReminders(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.listing()
+	c.send("p1", "first")
+	c.poll()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 10 {
+		c.s.handle(ctx, request{ID: json.RawMessage("1"), Method: "tools/call", Params: json.RawMessage(readInbox)})
+	}
+	c.poll()
+	if n := len(c.frames()); n != 2 {
+		t.Fatalf("%d reminders", n)
+	}
+}
+
+func TestABusyAnswerBringsAnotherReminder(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.listing()
+	c.send("p1", "result")
+	c.poll()
+	c.h.inboxMu.Lock()
+	text, isErr := c.call(c.s, readInbox)
+	c.h.inboxMu.Unlock()
+	if !isErr || !strings.Contains(text, "busy") {
+		t.Fatal(text)
+	}
+	c.poll()
+	c.poll()
+	if n := len(c.frames()); n != 2 {
+		t.Fatalf("%d reminders", n)
+	}
+}
+
+// A daemon from before the urgent count leaves it out.
+func TestANewP0IsTriedAtOnceOnAnOldDaemon(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/unread" {
+			return false
+		}
+		io.WriteString(w, `{"unread":1}`)
+		return true
+	}
+	c.listing()
+	c.h.failed()
+	for range 2 {
+		m := c.send("p0", "stop")
+		c.h.failed()
+		c.poll()
+		c.want(m, bus.StatusDelivered)
+	}
 }
 
 func TestFailedReadsDontEachBringAReminder(t *testing.T) {

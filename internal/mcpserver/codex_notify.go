@@ -31,6 +31,9 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	if err := s.check(session, conv); err != nil {
 		return nil, err
 	}
+	if h.spent.Swap(false) {
+		h.pending = ""
+	}
 	// A turn may end without reading its reminder. Retry only when mail
 	// is still due, and at most once per hour for an unanswered reminder.
 	if h.pending == session && codexNow().Sub(h.pendingAt) >= time.Hour {

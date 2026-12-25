@@ -108,6 +108,29 @@ func TestTenLongMessagesReachCodexWholeOverSeveralReads(t *testing.T) {
 	}
 }
 
+// The rest of a page is said to hold a p0, wherever the bus put it.
+func TestAPageSaysThatAP0IsWaiting(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	for i, prio := range []string{"p1", "p0", "p1", "p0"} {
+		c.send(prio, dense(fmt.Sprint("m", i), 8000))
+	}
+	left := map[string]int{"p0": 2, "p1": 2}
+	for n := 3; n >= 0; n-- {
+		a := c.page(readInbox)
+		if len(a.Messages) != 1 {
+			t.Fatalf("%d messages", len(a.Messages))
+		}
+		left[a.Messages[0].Priority]--
+		want := fmt.Sprintf("%d more waiting", n)
+		if left["p0"] > 0 {
+			want += fmt.Sprintf(" (%d of them p0)", left["p0"])
+		}
+		if n > 0 && !strings.Contains(a.Waiting, want+", not") {
+			t.Fatalf("want %q, got %q", want, a.Waiting)
+		}
+	}
+}
+
 func TestShortMessagesShareAPage(t *testing.T) {
 	c := newCodexChat(t, HostOptions{})
 	for i := range 5 {

@@ -43,7 +43,16 @@ func codexTools() []schema {
 
 // tool is a tool's name as this chat has to call it.
 func (h *codexHost) tool(name string) string {
-	return strings.TrimPrefix(h.serverName+"."+name, ".")
+	return strings.TrimPrefix(h.server()+"."+name, ".")
+}
+
+// server is the name to show for this bridge's server, if the chat has two. The
+// default one has no name of its own, but beside another it needs one.
+func (h *codexHost) server() string {
+	if h.pair != nil {
+		return cmp.Or(h.serverName, "birdie")
+	}
+	return h.serverName
 }
 
 // fits leaves room for the notice callTool can add below an answer.
@@ -117,7 +126,11 @@ func (h *codexHost) cutMessage(reply map[string]any, m bus.Message, from int, in
 // took, the messages it claimed, are shown. The others go back unconfirmed.
 func (s *Server) codexMail(ctx context.Context, h *codexHost, reply map[string]any, msgs, took []bus.Message, again string) (taken []bus.Message) {
 	shown := h.fillPage(reply, msgs, false, "waiting", func(shown []bus.Message) string {
-		return fmt.Sprintf("At least %d more waiting, not shown or confirmed yet. Call %s again.", len(msgs)-len(shown), h.tool(again))
+		urgent := ""
+		if n := len(slices.DeleteFunc(slices.Clone(msgs[len(shown):]), func(m bus.Message) bool { return m.Priority != "p0" })); n > 0 {
+			urgent = fmt.Sprintf(" (%d of them p0)", n)
+		}
+		return fmt.Sprintf("At least %d more waiting%s, not shown or confirmed yet. Call %s again.", len(msgs)-len(shown), urgent, h.tool(again))
 	})
 	b := s.newBatch(ctx)
 	for i, m := range msgs {

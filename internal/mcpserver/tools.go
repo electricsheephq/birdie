@@ -184,6 +184,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		return toolText("This Birdie connection doesn't belong to the main chat, so nothing was taken. The main chat reads the mail. Sending works here.", true), nil
 	}
 
+	c := s.c
+	if codex != nil {
+		if root := codex.rootChat(); root != "" {
+			c = c.As(root) // a subagent acts for the main chat
+		}
+	}
 	var out any
 	var err error
 	switch p.Name {
@@ -197,12 +203,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if a.Wanted != "" {
 			meta["wanted"] = a.Wanted
 		}
-		var from string
-		if codex != nil && codex.unbound() {
-			from, _ = codexConversation(p.Meta) // answers go to the main chat
-		}
 		var m bus.Message
-		m, err = s.c.Send(ctx, bus.SendInput{FromSession: from, To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
+		m, err = c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
 			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
 			// A later wait_for_reply is for the answer to this, not what came before.
@@ -226,7 +228,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if a.MessageID == "" {
 			return toolText("message_id is required", true), nil
 		}
-		if err = s.c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
+		if err = c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
 			text := "Acknowledged. Nothing was sent."
 			if strings.TrimSpace(a.Note) != "" {
 				text += " If you had acknowledged this message before, that first acknowledgement and its note stand, and this one changed nothing. Don't resend."
@@ -252,6 +254,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if notify != nil {
 			if !notify.lockInbox(ctx) {
+				notify.spent.Store(true)
 				return toolText("Birdie is still busy with this inbox. Nothing was taken or confirmed. Call "+notify.tool("check_inbox")+" again in a few seconds.", true), nil
 			}
 			defer notify.inboxMu.Unlock()
@@ -274,7 +277,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		switch {
 		case err != nil && codex != nil:
 			// It spent the reminder too. After a pause, a poll can queue another.
-			codex.failed()
+			// The user ending the call says nothing about the next one.
+			if ctx.Err() == nil {
+				codex.failed()
+			}
 		case codex != nil:
 			*taken = s.codexMail(ctx, codex, reply, msgs, msgs, "check_inbox")
 			codex.recovered()
@@ -327,7 +333,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		out = thread
 	case "list_sent":
 		var msgs []bus.Message
-		msgs, err = s.c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
+		msgs, err = c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
 		out = map[string]any{"messages": toolMessages(msgs)}
 	case "list_agents":
 		var agents []bus.Agent

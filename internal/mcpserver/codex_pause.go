@@ -15,9 +15,12 @@ const (
 	codexWaitDelay = 2 * time.Second  // for a child that keeps an ended codex's output open
 )
 
+// The longest pause: a reminder can wait, a stop sign can't.
+const longPause, urgentPause = time.Hour, 5 * time.Minute
+
 var codexNow = time.Now // for tests
 
-// backoff spaces out tries after failures: 3 s, doubling, at most an hour.
+// backoff spaces out tries after failures: 3 s, doubling, up to a limit.
 type backoff struct {
 	wait  time.Duration
 	until time.Time
@@ -25,8 +28,8 @@ type backoff struct {
 
 func (b backoff) over() bool { return !codexNow().Before(b.until) }
 
-func (b backoff) failed() backoff {
-	wait := min(max(2*b.wait, 3*time.Second), time.Hour)
+func (b backoff) failed(limit time.Duration) backoff {
+	wait := min(max(2*b.wait, 3*time.Second), limit)
 	return backoff{wait, codexNow().Add(wait)}
 }
 
@@ -35,13 +38,13 @@ func (b backoff) failed() backoff {
 func (h *codexHost) failed(msgs ...bus.Message) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.retry = h.retry.failed()
+	h.retry = h.retry.failed(longPause)
 	for _, m := range msgs {
 		if m.Priority == "p0" {
 			if h.urgent == nil {
 				h.urgent = map[string]backoff{}
 			}
-			h.urgent[m.ID] = h.urgent[m.ID].failed()
+			h.urgent[m.ID] = h.urgent[m.ID].failed(urgentPause)
 			h.seen++ // it goes back to the inbox
 		}
 	}
@@ -52,6 +55,15 @@ func (h *codexHost) recovered() {
 	h.mu.Lock()
 	h.retry = backoff{}
 	h.mu.Unlock()
+}
+
+// queueWorks makes every p0 that failed due now: Codex takes input again.
+func (h *codexHost) queueWorks() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, b := range h.urgent {
+		h.urgent[id] = backoff{wait: b.wait}
+	}
 }
 
 func (h *codexHost) paused() bool {
@@ -69,12 +81,13 @@ func (h *codexHost) urgentState(id string) (failed, due bool) {
 }
 
 // news reports whether a claim during the pause can find a p0 to show, new or
-// due again. Any other would take mail only to give it back. n counts urgent mail.
+// due again. Any other would take mail only to give it back. n counts urgent
+// mail. An old daemon doesn't (-1), so there each claim is worth a try.
 func (s *Server) news(ctx context.Context, h *codexHost) (n int, ok bool, err error) {
 	n, err = s.c.Urgent(ctx)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	ok = n > h.seen
+	ok = n < 0 || n > h.seen
 	h.seen = min(h.seen, n)
 	for _, b := range h.urgent {
 		ok = ok || b.over()
