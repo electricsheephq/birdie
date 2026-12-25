@@ -1092,6 +1092,11 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 			return f, err
 		}
 	}
+	if in.At != "" {
+		if f.FYIWait, f.Owners, err = b.fyiWaitFor(ctx, a, in.Session); err != nil {
+			return f, err
+		}
+	}
 	live, err := b.store.LiveSessions(ctx, in.Agent, f.LiveSince)
 	if err != nil {
 		return f, err
@@ -1440,6 +1445,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
 			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true,
 				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
+			f.FYIWait, f.Owners = b.fyiWait(ctx, to, target.Name)
 			open, err := b.store.InboxAllowsHeld(ctx, f, now)
 			if err != nil {
 				return "queued", "", due
@@ -1454,6 +1460,10 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 					cost = "wakes_cold"
 				}
 				return "goes now; it can go with the next batch", cost, due
+			}
+			if f.GoesAlong(m) {
+				due = anchor.Add(f.FYIWait)
+				return fmt.Sprintf("held: it needs no reply, so it waits and goes along with other mail, at the latest about %s", due.Local().Format("15:04")), "held", due
 			}
 		}
 		if at == Turn {
