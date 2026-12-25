@@ -209,6 +209,23 @@ type BoardResult struct {
 	Note   string         `json:"note,omitempty"`
 }
 
+// Threads are those that the write sent a message on. What a client showed on
+// them before isn't what a later wait for a reply is for.
+func (r BoardResult) Threads() []string {
+	rings := r.Rings
+	if r.Answer != nil {
+		rings = append([]Ring{*r.Answer}, rings...)
+	}
+	var threads []string
+	for _, ring := range rings {
+		// A daemon from before questions names no thread.
+		if ring.Rang && ring.ThreadID != "" && !slices.Contains(threads, ring.ThreadID) {
+			threads = append(threads, ring.ThreadID)
+		}
+	}
+	return threads
+}
+
 type BoardFilter struct {
 	Repo, Issue, Owner, State string
 	// All also lists done and dropped jobs.
@@ -865,6 +882,9 @@ func (b *Bus) askedOf(ctx context.Context, w Writer, job int64, id string) (Mess
 		switch t.state(b.now()) {
 		case StatusDelivered, StatusReplied, StatusClaimed: // Hermes holds what its turn has shown as claimed
 			return m, nil
+		}
+		if t.Status == StatusClaimed { // the lease ran out, maybe after a turn had shown it
+			return Message{}, fmt.Errorf("%w: birdie can't tell whether message %s was shown to you; if you have read it, reply directly (send_message, in_reply_to %s)", ErrForbidden, id, id)
 		}
 	}
 	return Message{}, fmt.Errorf("%w: message %s hasn't reached you yet; read it on the card (job %d)", ErrForbidden, id, job)

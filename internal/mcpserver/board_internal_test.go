@@ -75,7 +75,7 @@ func TestAPostWithoutAnAnswerFromBirdieMayHaveBeenMade(t *testing.T) {
 		"it breaks off": func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) },
 	} {
 		text, refused := boardServer(t, post).boardPost(t, `{"job":1,"text":"hello"}`)
-		if !refused || !strings.HasPrefix(text, "The post may have been made, but birdie's answer didn't come: ") || !strings.HasSuffix(text, "Read the card with the board tool before you try again.") {
+		if !refused || !strings.HasPrefix(text, "The post may have been made, but birdie's answer didn't come: ") || !strings.HasSuffix(text, "Read the card with the board tool, and list_sent for any ring, before you try again.") {
 			t.Errorf("%s: %q", name, text)
 		}
 	}
@@ -103,7 +103,7 @@ func TestALostAnswerToOpeningAJobSaysToListTheBoard(t *testing.T) {
 	srv := New(client.New(api.URL, "tok"), "alice", "test", false, log.New(io.Discard, "", 0))
 	srv.host = &codexHost{noPush: true, fallback: procSession()}
 	text, refused := srv.boardPost(t, `{"title":"Guide","done_when":"published","owner":"lead"}`)
-	if !refused || !strings.HasPrefix(text, "The job may have been opened") || !strings.HasSuffix(text, "List the jobs with the board tool before you try again.") {
+	if !refused || !strings.HasPrefix(text, "The job may have been opened") || !strings.HasSuffix(text, "List the jobs with the board tool, and list_sent for any ring, before you try again.") {
 		t.Errorf("%q", text)
 	}
 }

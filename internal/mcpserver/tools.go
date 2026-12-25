@@ -187,10 +187,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		m, err = s.c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
 			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
-			// A later wait_for_reply is for the answer to this, not what came before.
-			s.waitMu.Lock()
-			delete(s.shown, m.ThreadID)
-			s.waitMu.Unlock()
+			s.sentOn(m.ThreadID)
 		}
 		result := map[string]any{"message_id": m.ID, "thread_id": m.ThreadID, "status": m.Status, "note": m.Note, "priority": m.Priority}
 		result["receipt"] = "get_thread shows when it is delivered; don't wait for it."
@@ -382,6 +379,16 @@ func toolMessages(msgs []bus.Message) []toolMessage {
 		out[i].Meta = meta
 	}
 	return out
+}
+
+// sentOn forgets what was shown on threads: a later wait_for_reply is for the
+// answer to what was just sent there, not what came before.
+func (s *Server) sentOn(threads ...string) {
+	s.waitMu.Lock()
+	defer s.waitMu.Unlock()
+	for _, thread := range threads {
+		delete(s.shown, thread)
+	}
 }
 
 // unreadNotice tells a session that can't be pushed to that mail is waiting.

@@ -290,6 +290,45 @@ func TestAJobGoesFromOpenToDoneWithTheTools(t *testing.T) {
 	wants(t, alice.text("board_post", true, map[string]any{"job": 1}), "nothing to do")
 }
 
+// As with send_message, a later wait_for_reply is for the answer to what was
+// posted, not for what the thread showed before.
+func TestAfterAnAnswerThatAsksBackAWaitIsForTheNextReply(t *testing.T) {
+	r := newBoardRoom(t, nil)
+	h := inConversation("a1")
+	h.tier = bus.TierPush
+	alice, bob := r.bridge("alice", h), r.bridge("bob", inConversation("b1"))
+	alice.text("board", false, nil)
+	bob.text("board", false, nil)
+	r.role("lead", "alice/a1")
+	r.role("docs", "bob/b1")
+	job := r.job("Guide", "lead")
+	bob.text("board_post", false, map[string]any{"job": job, "text": "@lead which chapter first?", "ask": true})
+	var asked bus.Message
+	select {
+	case asked = <-h.pushed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the question was never pushed")
+	}
+	waitFor(t, "the question to be confirmed", func() bool {
+		thread, err := r.b.Thread(context.Background(), asked.ThreadID, "alice")
+		return err == nil && thread[0].Status == bus.StatusDelivered
+	})
+	alice.text("board_post", false, map[string]any{"job": job, "text": "@docs which do you need?", "answers": asked.ID, "ask": true})
+	wait := map[string]any{"thread_id": asked.ThreadID, "timeout_seconds": 1}
+	if got := alice.text("wait_for_reply", false, wait); strings.Contains(got, "which chapter first?") {
+		t.Fatalf("the wait returned the question that was answered: %s", got)
+	}
+	back := r.inbox("bob", "b1")
+	if len(back) != 1 {
+		t.Fatalf("bob got %+v", back)
+	}
+	bob.text("board_post", false, map[string]any{"job": job, "text": "The second.", "answers": back[0].ID})
+	wait["timeout_seconds"] = 10
+	if got := alice.text("wait_for_reply", false, wait); !strings.Contains(got, "The second.") || strings.Contains(got, "which chapter first?") {
+		t.Errorf("the wait returned %s", got)
+	}
+}
+
 func TestTwoSessionsOfOneAgentWriteAsThemselves(t *testing.T) {
 	r := newBoardRoom(t, nil)
 	one, two := r.bridge("alice", inConversation("a1")), r.bridge("alice", inConversation("a2"))

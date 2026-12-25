@@ -572,6 +572,14 @@ func TestAnAnswerNamesItsQuestion(t *testing.T) {
 	}
 }
 
+func TestAWriteNamesEachThreadItSentOnOnce(t *testing.T) {
+	res := bus.BoardResult{Answer: &bus.Ring{Rang: true, ThreadID: "thr_1"}, Rings: []bus.Ring{
+		{Rang: true, ThreadID: "thr_1"}, {Rang: true, ThreadID: "thr_2"}, {Note: "you hold this role"}, {Rang: true}}}
+	if got := res.Threads(); !slices.Equal(got, []string{"thr_1", "thr_2"}) {
+		t.Errorf("threads = %q", got)
+	}
+}
+
 // Nor does a post answer an ordinary tag, but it may be sent as the reply to one.
 func TestAnOrdinaryTagIsNoOpenQuestion(t *testing.T) {
 	d := newBoard(t)
@@ -671,7 +679,14 @@ func TestAQuestionThatHasNotReachedItsHolderCannotBeAnswered(t *testing.T) {
 				}
 				return
 			}
-			refused(t, err, bus.ErrForbidden, "hasn't reached you yet; read it on the card (job 1)")
+			if c.state == "lapsed lease" { // it may have been shown
+				refused(t, err, bus.ErrForbidden, "can't tell whether message "+id+" was shown to you", "send_message, in_reply_to "+id)
+			} else { // a direct reply would settle it unseen
+				refused(t, err, bus.ErrForbidden, "hasn't reached you yet; read it on the card (job 1)")
+				if strings.Contains(err.Error(), "send_message") {
+					t.Errorf("it points to a direct reply: %v", err)
+				}
+			}
 			got := slices.DeleteFunc(d.inbox("alice", "alice-1"), func(m bus.Message) bool { return m.From == bus.SystemSender })
 			if len(got) != 0 || d.status(id) != before {
 				t.Errorf("alice got %+v, and the question is %s", got, d.status(id))

@@ -390,10 +390,10 @@ class BoardTest(PluginCase):
         with mock.patch.object(self.network.bus, "call", side_effect=lost):
             shown = json.loads(self.call(self.ctx, "birdie_board_post", {"job": job, "text": "hello"}))["error"]
         self.assertTrue(shown.startswith("The post may have been made, but birdie's answer didn't come: "), shown)
-        self.assertTrue(shown.endswith("Read the card with birdie_board before you try again."), shown)
+        self.assertTrue(shown.endswith("Read the card with birdie_board, and birdie_list_sent for any ring, before you try again."), shown)
         with mock.patch.object(self.network.bus, "call", side_effect=lost):
             shown = json.loads(self.call(self.ctx, "birdie_board_post", {"title": "T", "done_when": "x", "owner": "maintainer"}))["error"]
-        self.assertTrue(shown.startswith("The job may have been opened") and shown.endswith("List the jobs with birdie_board before you try again."), shown)
+        self.assertTrue(shown.startswith("The job may have been opened") and shown.endswith("List the jobs with birdie_board, and birdie_list_sent for any ring, before you try again."), shown)
         with mock.patch.object(self.network.bus, "call", side_effect=ValueError("cut off")):
             self.assertIn("The post may have been made", self.call(self.ctx, "birdie_board_post", {"job": job, "text": "hello"}))
         with mock.patch.object(self.network.bus, "url", "http://127.0.0.1:1"):  # nothing listens there
@@ -1370,6 +1370,23 @@ class PushRetryTest(PluginCase):
         self.assertIn("answered peer", self.call(self.ctx, "birdie_board_post", {"job": job, "text": "Yes, it is.", "answers": ident}))
         reply, = peer_inbox()
         self.assertEqual((reply["in_reply_to"], status(ident)), (ident, "replied"))
+
+    def test_after_an_answer_that_asks_back_a_wait_is_for_the_next_reply(self):
+        set_role("maintainer", "hermes", self.conversation.id)
+        set_role("peer-lead", "peer")
+        job = peer("POST", "/v1/board", {"title": "Guide", "done_when": "published", "owner": "peer-lead"})["job"]["number"]
+        peer_inbox()
+        asked, = peer("POST", f"/v1/board/{job}/posts", {"text": "@maintainer which chapter first?", "ask": True})["rings"]
+        claim, = self.network.bus.inbox(self.conversation.id)
+        self.network.deliver(self.conversation, claim)
+        self.show()
+        self.call(self.ctx, "birdie_board_post",
+                  {"job": job, "text": "@peer-lead which do you need?", "answers": asked["message_id"], "ask": True})
+        back, = peer_inbox()
+        peer("POST", f"/v1/board/{job}/posts", {"text": "The second.", "answers": back["id"]})
+        waited = self.call(self.ctx, "birdie_wait_for_reply", {"thread_id": asked["thread_id"], "timeout_seconds": 10})
+        self.assertIn("The second.", waited)
+        self.assertNotIn("which chapter first?", waited)
 
     def test_silence_while_a_plan_blocks_replies_is_never_consent(self):
         state = {"open": True}

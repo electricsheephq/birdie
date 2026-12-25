@@ -38,7 +38,7 @@ var boardPostTool = schema{
 		"text":       str("The post, 500 characters at most. Link anything longer."),
 		"ask":        schema{"type": "boolean", "description": "Ask the roles that text tags. Their answer comes to you as a reply."},
 		"answers":    str("The message_id of the board's question to you that text answers. The asker gets text as the reply."),
-		"priority":   schema{"type": "string", "enum": []string{"p3", "p1"}, "description": "How a tag rings: p3 (default) or p1. A question (ask) always rings as p1."},
+		"priority":   schema{"type": "string", "enum": []string{"p3", "p1"}, "description": "How a tag, or the answer, rings: p3 (default) or p1. A question (ask) always rings as p1."},
 		"title":      str("What the job is."),
 		"done_when":  str("How to tell that it is done."),
 		"owner":      str("The role that owns it."),
@@ -157,6 +157,7 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 			in := bus.PostInput{Session: session, Text: a.Text, Priority: a.Priority, Ask: a.Ask, Answers: a.Answers}
 			res, err := s.c.PostToJob(ctx, job, in)
 			if err == nil {
+				s.sentOn(res.Threads()...)
 				board.Posted(&out, in, res, "")
 			}
 			return err
@@ -192,7 +193,7 @@ func (s *Server) postToBoard(ctx context.Context, raw json.RawMessage, session s
 			if job == 0 {
 				look = "List the jobs"
 			}
-			err = fmt.Errorf("%s may have been %s, but birdie's answer didn't come: %w\n%s with the board tool before you try again.", step.what, step.done, err, look)
+			err = fmt.Errorf("%s may have been %s, but birdie's answer didn't come: %w\n%s with the board tool, and list_sent for any ring, before you try again.", step.what, step.done, err, look)
 		} else if out.Len() > 0 {
 			err = fmt.Errorf("%s wasn't %s: %w", step.what, step.done, err)
 		}

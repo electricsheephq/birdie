@@ -108,7 +108,8 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 }
 
 // answer sends v, or with view=text what a tool shows its model, as
-// {"text": ...}. A write adds the job's "number", for the next call.
+// {"text": ...}. A write adds the job's "number", for the next call, and the
+// "threads" it sent a message on.
 func (s *server) answer(w http.ResponseWriter, r *http.Request, status int, v any, err error, text func(show.Board, io.Writer)) {
 	if err != nil {
 		s.fail(w, err)
@@ -124,6 +125,9 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request, status int, v an
 		shown := map[string]any{"text": strings.TrimSpace(out.String())}
 		if res, ok := v.(bus.BoardResult); ok {
 			shown["number"] = res.Job.Number
+			if threads := res.Threads(); len(threads) > 0 {
+				shown["threads"] = threads
+			}
 		}
 		v = shown
 	}

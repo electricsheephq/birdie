@@ -2283,7 +2283,8 @@ class Network:
 
     def board_call(self, method, path, query=(), body=None, *, timeout):
         """Asks the board for text to show, so nothing here renders it. A birdie that doesn't
-        know view=text answers with JSON, which is passed on. Returns the text and the job's number."""
+        know view=text answers with JSON, which is passed on. Returns the text, the job's
+        number and the threads that a write sent a message on (none from an older birdie)."""
         query = urllib.parse.urlencode({**dict(query), "view": "text"})
         try:
             reply = self.bus.call(method, f"/v1/board{path}?{query}", body, timeout=timeout)
@@ -2295,7 +2296,7 @@ class Network:
         except ValueError:
             raise BusError("birdie's answer broke off", maybe_done=True) from None
         if "text" in reply:
-            return clean_frame_text(reply["text"]), reply.get("number")
+            return clean_frame_text(reply["text"]), reply.get("number"), reply.get("threads") or ()
         shown = [clean_frame_text(json.dumps(reply, ensure_ascii=False))]
         # A birdie this old stores a post, but knows neither ask nor answers.
         if body and body.get("answers") and not reply.get("answer"):
@@ -2303,7 +2304,7 @@ class Network:
         if body and body.get("ask") and any(
                 ring["rang"] and ring.get("kind") != "question" for ring in reply.get("rings") or ()):
             shown.append("This birdie is too old to ask: it rang as an ordinary tag, so expect no reply.")
-        return "\n".join(shown), (reply.get("job") or {}).get("number")
+        return "\n".join(shown), (reply.get("job") or {}).get("number"), ()
 
     def board(self, conversation, args):
         limit = time.monotonic() + BOARD_SECONDS
@@ -2316,7 +2317,7 @@ class Network:
         else:
             path = ""
             query.update({key: args[key] for key in ("owner", "repo", "issue", "state") if args.get(key)})
-        shown, _ = self.board_call("GET", path, query, timeout=BOARD_SECONDS)
+        shown, _, _ = self.board_call("GET", path, query, timeout=BOARD_SECONDS)
         if shown.startswith("{"):  # JSON
             shown = BOARD_DATA + "\n" + shown
         return shown + self.unread_note(conversation, limit - time.monotonic())
@@ -2350,12 +2351,13 @@ class Network:
             try:
                 if seconds <= 0:
                     raise BusError("no time was left for it, birdie is slow to answer")
-                shown, number = self.board_call("POST", path.format(urllib.parse.quote(str(job), safe="")),
-                                                body={**body, "session": session}, timeout=seconds)
+                shown, number, threads = self.board_call("POST", path.format(urllib.parse.quote(str(job), safe="")),
+                                                         body={**body, "session": session}, timeout=seconds)
             except BusError as err:
                 if err.maybe_done:
                     failed = (f"{what} may have been {verb}, but birdie's answer didn't come: {err}\n"
-                              f"{'List the jobs' if job is None else 'Read the card'} with birdie_board before you try again.")
+                              f"{'List the jobs' if job is None else 'Read the card'} with birdie_board, and "
+                              "birdie_list_sent for any ring, before you try again.")
                 elif len(done) == 1:
                     failed = str(err)
                 else:
@@ -2364,6 +2366,9 @@ class Network:
                     return json.dumps({"error": failed + left}, ensure_ascii=False)
                 done.append(failed + "\nWhat is listed before that is done; don't send it again." + left)
                 return json.dumps({"error": "\n".join(done)}, ensure_ascii=False)
+            with conversation.lock:  # as in send_message: a later wait is for the answer to this
+                for thread in threads:
+                    conversation.shown.pop(thread, None)
             done.append(shown)
             job = number if job is None else job
         return "\n".join(done) + left + self.unread_note(conversation, limit - time.monotonic())
@@ -2502,7 +2507,7 @@ TOOLS = (
       "text": text("The post, 500 characters at most. Link anything longer."),
       "ask": {"type": "boolean", "description": "Ask the roles that text tags. Their answer comes to you as a reply."},
       "answers": text("The message_id of the board's question to you that text answers. The asker gets text as the reply."),
-      "priority": {**text("How a tag rings: p3 (default) or p1. A question (ask) always rings as p1."), "enum": ["p3", "p1"]},
+      "priority": {**text("How a tag, or the answer, rings: p3 (default) or p1. A question (ask) always rings as p1."), "enum": ["p3", "p1"]},
       "title": text("What the job is."),
       "done_when": text("How to tell that it is done."),
       "owner": text("The role that owns it."),
