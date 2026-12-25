@@ -401,12 +401,20 @@ func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (
 		takenBy = m.Trace.TakenBy
 	}
 	var first int64
-	// Clock steps and equal timestamps cannot change send order.
-	err = s.db.QueryRowContext(ctx, `SELECT created_at, thread_id FROM messages INDEXED BY messages_sent
+	// Clock steps and equal timestamps cannot change send order. Between two sessions of one agent,
+	// the recipient's objection can land beside the sender's session: on another one with its name,
+	// on the default session, or on whoever took a message in a thread they share. In doubt it counts.
+	// HOLD counts from anyone, but not as part of a word, or inside somebody's own notice.
+	err = s.db.QueryRowContext(ctx, `SELECT created_at, thread_id FROM messages l INDEXED BY messages_sent
 		WHERE sender = ?1 AND recipient = ?2 AND seq > (SELECT seq FROM messages WHERE id = ?3)
 		AND (sender != recipient OR ?4 = '' OR (from_session != ?4 AND (to_session IN ('', ?4)
-			OR (from_session IN ('', ?5, ?6) AND to_session IN (?5, ?6))
-			OR substr(content, 1, 200) GLOB '*HOLD*' OR ltrim(content, char(9, 10, 13, 32, 42)) LIKE 'HOLD%')))
+			OR (from_session IN ('', ?5, ?6) AND (to_session IN (?5, ?6)
+				OR EXISTS (SELECT 1 FROM sessions t WHERE t.agent = ?1 AND t.id = l.to_session AND t.name != '' AND t.name IN (
+					(SELECT name FROM sessions WHERE agent = ?1 AND id = ?4),
+					(SELECT json_extract(config, '$.default_session') FROM agents WHERE name = ?1)))
+				OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = l.thread_id AND p.seq < l.seq AND ?4 IN (p.from_session, p.to_session))))
+			OR ltrim(content, char(9, 10, 13, 32, 34, 35, 39, 40, 42, 45, 62, 91, 95, 96, 126, 160)) LIKE 'HOLD%'
+			OR (' ' || substr(content, 1, 200) || ' ' GLOB '*[^A-Za-z]HOLD[^A-Za-z]*' AND json_extract(meta, '$.proceed_at') IS NULL))))
 		ORDER BY seq LIMIT 1`, m.To, m.From, m.ID, m.FromSession, m.ToSession, takenBy).Scan(&first, &thread)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, "", nil
