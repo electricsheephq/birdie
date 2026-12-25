@@ -152,6 +152,11 @@ type PostInput struct {
 	Session  string `json:"session,omitempty"`
 	Text     string `json:"text"`
 	Priority string `json:"priority,omitempty"`
+	// Ask rings as a question.
+	Ask bool `json:"ask,omitempty"`
+	// Answers is the id of the ring this post answers. The post goes to its
+	// sender as the reply.
+	Answers string `json:"answers,omitempty"`
 }
 
 // DecisionInput is a decision in the writer's own words, or a message, which is
@@ -172,7 +177,25 @@ type Ring struct {
 	Rang      bool   `json:"rang"`
 	To        string `json:"to,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
+	ThreadID  string `json:"thread_id,omitempty"`
+	Kind      string `json:"kind,omitempty"` // question if an answer is wanted
 	Note      string `json:"note"`
+}
+
+func newRing(role string, to Writer, m Message, err error) Ring {
+	if err != nil {
+		return Ring{Role: role, To: to.String(), Note: err.Error()}
+	}
+	return Ring{Role: role, To: to.String(), Rang: true, MessageID: m.ID, ThreadID: m.ThreadID, Kind: m.Meta["kind"], Note: m.Note}
+}
+
+// OpenQuestion is a ring that asked the writer of a post something, and that
+// has no answer yet.
+type OpenQuestion struct {
+	From string `json:"from"`
+	// MessageID is empty until the question is delivered, so nobody answers
+	// one they haven't read.
+	MessageID string `json:"message_id,omitempty"`
 }
 
 type BoardResult struct {
@@ -180,7 +203,27 @@ type BoardResult struct {
 	Post     *Post     `json:"post,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
 	Rings    []Ring    `json:"rings,omitempty"`
-	Note     string    `json:"note,omitempty"`
+	// Answer says whether the post reached the one it answers.
+	Answer *Ring          `json:"answer,omitempty"`
+	Open   []OpenQuestion `json:"open_questions,omitempty"`
+	Note   string         `json:"note,omitempty"`
+}
+
+// Threads are those that the write sent a message on. What a client showed on
+// them before isn't what a later wait for a reply is for.
+func (r BoardResult) Threads() []string {
+	rings := r.Rings
+	if r.Answer != nil {
+		rings = append([]Ring{*r.Answer}, rings...)
+	}
+	var threads []string
+	for _, ring := range rings {
+		// A daemon from before questions names no thread.
+		if ring.Rang && ring.ThreadID != "" && !slices.Contains(threads, ring.ThreadID) {
+			threads = append(threads, ring.ThreadID)
+		}
+	}
+	return threads
 }
 
 type BoardFilter struct {
@@ -239,6 +282,9 @@ type BoardStore interface {
 	// Posts and Decisions list those of a job, or of every job for 0, oldest first.
 	Posts(ctx context.Context, job int64) ([]Post, error)
 	Decisions(ctx context.Context, job int64) ([]Decision, error)
+	// OpenQuestions lists the rings on a job that asked w something and that
+	// have no answer, oldest first.
+	OpenQuestions(ctx context.Context, job int64, w Writer) ([]Message, error)
 }
 
 var (
@@ -628,7 +674,7 @@ func (b *Bus) OpenJob(ctx context.Context, a Agent, in CardInput) (BoardResult, 
 	if err != nil {
 		return BoardResult{}, err
 	}
-	rings := b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
+	rings := b.ring(ctx, w, j, p, []string{j.Owner}, "p3", "fyi", roles, "You own this job now, as @%s.", map[Writer]Ring{})
 	setHolder(&j, roles)
 	return BoardResult{Job: j, Post: &p, Rings: rings, Note: cardTagNote(in, roles)}, nil
 }
@@ -670,7 +716,7 @@ func (b *Bus) SetJob(ctx context.Context, a Agent, number int64, in CardInput) (
 	if err != nil {
 		return BoardResult{}, err
 	}
-	if !b.mayChange(ctx, old, w, roles) {
+	if !b.mayChange(ctx, old, a, w, roles) {
 		return BoardResult{}, fmt.Errorf("%w: only the holder of @%s, the session that opened job %d or a configured owner can change its card; you are %s. Post on the job instead, and tag @%s", ErrForbidden, old.Owner, number, w, old.Owner)
 	}
 	now := b.now().UTC()
@@ -688,17 +734,19 @@ func (b *Bus) SetJob(ctx context.Context, a Agent, number int64, in CardInput) (
 	}
 	var rings []Ring
 	if j.Owner != old.Owner {
-		rings = b.ring(ctx, w, j, p, []string{j.Owner}, "p3", roles, "You own this job now, as @%s.")
+		rings = b.ring(ctx, w, j, p, []string{j.Owner}, "p3", "fyi", roles, "You own this job now, as @%s.", map[Writer]Ring{})
 	}
 	setHolder(&j, roles)
 	return BoardResult{Job: j, Post: &p, Rings: rings, Note: cardTagNote(in, roles)}, nil
 }
 
-func (b *Bus) mayChange(ctx context.Context, j Job, w Writer, roles []Role) bool {
+func (b *Bus) mayChange(ctx context.Context, j Job, a Agent, w Writer, roles []Role) bool {
 	if r, ok := findRole(roles, j.Owner); ok && holds(r, w) {
 		return true
 	}
-	if j.OpenedBy == w {
+	// Without a session, two conversations of an agent that has sessions look
+	// the same, so neither counts as the opener.
+	if j.OpenedBy == w && (w.Session != "" || a.Delivery != DeliveryPull) {
 		return true
 	}
 	return b.configuredOwner(ctx, w.Agent)
@@ -710,8 +758,8 @@ func (b *Bus) configuredOwner(ctx context.Context, agent string) bool {
 	return slices.Contains(ReadDecisionFormConfig(raw, err, b.log).Owners, agent)
 }
 
-// PostToJob adds a post, then rings the roles it tags. A ring that is refused
-// leaves the post standing.
+// PostToJob adds a post, sends it to the one it answers, then rings the roles
+// it tags. A refused message leaves the post standing.
 func (b *Bus) PostToJob(ctx context.Context, a Agent, number int64, in PostInput) (BoardResult, error) {
 	w, err := b.boardAuthor(ctx, a, in.Session)
 	if err != nil {
@@ -748,44 +796,124 @@ func (b *Bus) PostToJob(ctx context.Context, a Agent, number int64, in PostInput
 	if len(tags) > maxTags {
 		return BoardResult{}, fmt.Errorf("%w: a post can tag at most %d roles", ErrInvalid, maxTags)
 	}
+	kind, why := "fyi", "A post tags you as @%s."
+	if in.Ask {
+		if len(tags) == 0 {
+			return BoardResult{}, fmt.Errorf("%w: tag the role you ask, such as @name", ErrInvalid)
+		}
+		kind, why = "question", "A post asks you something, as @%s."
+	}
+	var asked Message
+	if in.Answers = strings.TrimSpace(in.Answers); in.Answers != "" {
+		if a.Delivery == "acp" {
+			return BoardResult{}, fmt.Errorf("%w: your final text goes to the asker as the answer; leave out answers", ErrInvalid)
+		}
+		if asked, err = b.askedOf(ctx, w, number, in.Answers); err != nil {
+			return BoardResult{}, err
+		}
+	}
 	p, err := b.store.AddPost(ctx, Post{Job: number, By: w, Text: text, At: b.now().UTC()})
 	if err != nil {
 		return BoardResult{}, err
 	}
-	rings := b.ring(ctx, w, j, p, tags, in.Priority, roles, "A post tags you as @%s.")
+	sent := map[Writer]Ring{} // who has the post already
+	var answer *Ring
+	if asked.ID != "" {
+		asker := Writer{Agent: asked.From, Session: asked.FromSession}
+		kind, why := "result", "This answers your post."
+		if in.Ask && slices.ContainsFunc(tags, func(tag string) bool { r, _ := findRole(roles, tag); return holds(r, asker) }) {
+			kind, why = "question", "This answers your post and asks you something back."
+		}
+		// The post is stored, so a caller that hangs up must not cost the answer.
+		ctx := context.WithoutCancel(ctx)
+		to, _ := b.store.GetAgent(ctx, asker.Agent) // if it's gone, Send says so
+		m, err := b.Send(ctx, w.Agent, SendInput{InReplyTo: asked.ID, FromSession: w.Session,
+			Priority: in.Priority, Kind: kind, Content: ringText(w, j, p, kind, to, why, roles), Meta: ringMeta(number)})
+		r := newRing("", asker, m, err)
+		answer = &r
+		if r.Rang {
+			sent[asker] = r
+		}
+	}
+	rings := b.ring(ctx, w, j, p, tags, in.Priority, kind, roles, why, sent)
 	setHolder(&j, roles)
-	return BoardResult{Job: j, Post: &p, Rings: rings}, nil
+	res := BoardResult{Job: j, Post: &p, Rings: rings, Answer: answer}
+	if a.Delivery != "acp" { // the final text of an ACP agent is its answer
+		open, err := b.store.OpenQuestions(ctx, number, w)
+		if err != nil {
+			res.Note = "couldn't look for open questions to you: " + err.Error()
+		}
+		for _, m := range open {
+			q := OpenQuestion{From: Writer{Agent: m.From, Session: m.FromSession}.String()}
+			if m.Status != StatusQueued && m.Status != StatusClaimed {
+				q.MessageID = m.ID
+			}
+			res.Open = append(res.Open, q)
+		}
+	}
+	return res, nil
+}
+
+// askedOf is the ring that a post to a job answers. It must have come to w.
+func (b *Bus) askedOf(ctx context.Context, w Writer, job int64, id string) (Message, error) {
+	m, err := b.store.GetMessage(ctx, id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Message{}, err
+	}
+	// One answer for both, so it doesn't tell whether somebody else's message exists.
+	if err != nil || m.To != w.Agent || m.ToSession != w.Session {
+		return Message{}, fmt.Errorf("%w: no message %q came to you, %s; answers takes the id of a message from the board to this session", ErrForbidden, id, w)
+	}
+	switch about := m.Meta[BoardRingKey]; about {
+	case strconv.FormatInt(job, 10):
+	case "":
+		return Message{}, fmt.Errorf("%w: message %s isn't from the board; reply to it directly", ErrInvalid, id)
+	default:
+		return Message{}, fmt.Errorf("%w: message %s is about job %s, not job %d", ErrInvalid, id, about, job)
+	}
+	thread, err := b.store.Thread(ctx, m.ThreadID, w.Agent) // with traces
+	if err != nil {
+		return Message{}, err
+	}
+	for _, t := range thread {
+		if t.ID != id {
+			continue
+		}
+		switch t.state(b.now()) {
+		case StatusDelivered, StatusReplied, StatusClaimed: // Hermes holds what its turn has shown as claimed
+			return m, nil
+		}
+		if t.Status == StatusClaimed { // the lease ran out, maybe after a turn had shown it
+			return Message{}, fmt.Errorf("%w: birdie can't tell whether message %s was shown to you; if you have read it, reply directly (send_message, in_reply_to %s)", ErrForbidden, id, id)
+		}
+	}
+	return Message{}, fmt.Errorf("%w: message %s hasn't reached you yet; read it on the card (job %d)", ErrForbidden, id, job)
 }
 
 // ring sends one ordinary message to each tagged role's holder, from the
 // author. It never picks another session: the one the role names gets it, or
-// nobody does.
-func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, priority string, roles []Role, why string) []Ring {
+// nobody does. sent holds who has the post already.
+func (b *Bus) ring(ctx context.Context, w Writer, j Job, p Post, tags []string, priority, kind string, roles []Role, why string, sent map[Writer]Ring) []Ring {
 	// The post is stored, so a caller that hangs up must not cost a ring.
 	ctx = context.WithoutCancel(ctx)
 	var rings []Ring
-	sent := map[Writer]Ring{}
 	for _, tag := range tags {
 		r, _ := findRole(roles, tag)
 		holder := Writer{Agent: r.Agent, Session: r.Session}
-		out := Ring{Role: tag, To: holder.String()}
 		if earlier, ok := sent[holder]; ok {
 			earlier.Role = tag
 			rings = append(rings, earlier)
 			continue
 		}
-		if m, err := b.ringHolder(ctx, w, r, j.Number, priority, ringText(w, j, p, fmt.Sprintf(why, tag), roles)); err != nil {
-			out.Note = err.Error()
-		} else {
-			out.Rang, out.MessageID, out.Note = true, m.ID, m.Note
-		}
+		m, err := b.ringHolder(ctx, w, r, j, p, priority, kind, fmt.Sprintf(why, tag), roles)
+		out := newRing(tag, holder, m, err)
 		sent[holder] = out
 		rings = append(rings, out)
 	}
 	return rings
 }
 
-func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, job int64, priority, text string) (Message, error) {
+func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, j Job, p Post, priority, kind, why string, roles []Role) (Message, error) {
 	if holds(r, w) {
 		return Message{}, errors.New("you hold this role")
 	}
@@ -808,14 +936,25 @@ func (b *Bus) ringHolder(ctx context.Context, w Writer, r Role, job int64, prior
 	}
 	return b.Send(ctx, w.Agent, SendInput{
 		To: Address{Agent: r.Agent, Session: r.Session}.String(), FromSession: w.Session,
-		Priority: priority, Kind: "fyi", Content: text,
-		Meta: map[string]string{BoardRingKey: strconv.FormatInt(job, 10)},
+		Priority: priority, Kind: kind, Content: ringText(w, j, p, kind, to, why, roles), Meta: ringMeta(j.Number),
 	})
 }
 
-func ringText(w Writer, j Job, p Post, why string, roles []Role) string {
-	text := fmt.Sprintf("Board job %d: %s\n%s\n\n%s\n\nAnswer on the board: birdie board post %d \"TEXT\". The card: birdie board show %d.",
-		j.Number, j.Title, why, p.Text, j.Number, j.Number)
+func ringMeta(job int64) map[string]string {
+	return map[string]string{BoardRingKey: strconv.FormatInt(job, 10)}
+}
+
+// ringText names the tool and, for a session without the tools, the command.
+func ringText(w Writer, j Job, p Post, kind string, to Agent, why string, roles []Role) string {
+	text := fmt.Sprintf("Board job %d: %s\n%s\n\n%s\n\n", j.Number, j.Title, why, p.Text)
+	card := fmt.Sprintf("The card: tool board (job %d), or birdie board show %d.", j.Number, j.Number)
+	switch {
+	case kind == "question" && to.Delivery != "acp":
+		return text + fmt.Sprintf("Answer with tool board_post (job %d, answers: the id of this message), or birdie board post %d \"TEXT\" --answers ID. A direct reply is just as good. %s", j.Number, j.Number, card)
+	case kind != "fyi": // an answer, or a question to an agent whose final text is its reply
+		return text + card
+	}
+	text += fmt.Sprintf("Answer on the board: tool board_post (job %d), or birdie board post %d \"TEXT\". %s", j.Number, j.Number, card)
 	for _, own := range roles {
 		if own.Agent == w.Agent && own.Session == w.Session {
 			return text + fmt.Sprintf(" To ring the author, tag @%s in it.", own.Name)
@@ -900,7 +1039,7 @@ func (b *Bus) Decide(ctx context.Context, a Agent, number int64, in DecisionInpu
 		}
 		// Who decides counts, not who records.
 		if by := decisions[i].Who.Agent; by != d.Who.Agent && !b.configuredOwner(ctx, d.Who.Agent) {
-			return BoardResult{}, fmt.Errorf("%w: D%d was decided by %s; only %s or an owner can replace it. Record yours without --replaces", ErrForbidden, d.Replaces, by, by)
+			return BoardResult{}, fmt.Errorf("%w: D%d was decided by %s; only %s or an owner can replace it. Record yours without replacing it", ErrForbidden, d.Replaces, by, by)
 		}
 		if said := decisions[i].Said; !said.Before(d.Said) {
 			when := "later than"

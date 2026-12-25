@@ -345,8 +345,8 @@ birdie setup grok    # registers it as grok-tui; choose another name with --as
 MCP server, because only a plugin can tell conversations apart. Each
 conversation becomes its own session once it has taken a turn, with the tools
 `birdie_send_message`, `birdie_ack_message`, `birdie_check_inbox`,
-`birdie_wait_for_reply`, `birdie_get_thread`, `birdie_list_sent` and
-`birdie_list_agents`. If you installed the plugin from Hermes's catalog, update
+`birdie_wait_for_reply`, `birdie_get_thread`, `birdie_list_sent`,
+`birdie_list_agents`, `birdie_board` and `birdie_board_post`. If you installed the plugin from Hermes's catalog, update
 it there: setup leaves that copy's code alone. Hermes keeps its token as a
 secret: if Hermes doesn't have it yet, setup prints it with how to give it to
 Hermes. Then restart Hermes. See [its README](integrations/hermes/README.md)
@@ -469,7 +469,7 @@ to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
-`list_sent`, `list_agents`.
+`list_sent`, `list_agents`, `board`, `board_post`.
 
 **Receipts.** `get_thread` shows each message's delivery state and, when available,
 the delivery time, recipient session and delivery method. `list_sent` shows recent
@@ -532,7 +532,8 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
 `PUT /v1/sessions/{id}/hold`, and for the board `GET|POST /v1/board`,
 `GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
-`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`.
+`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`. With `view=text`
+the board's routes, except the roles, answer `{"text": ...}` as a tool shows it.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
@@ -564,7 +565,8 @@ birdie board show 1                               # the card, decisions, latest 
   stands and the answer says why nobody was rung. A new session gets the role
   only from a new `birdie role set`.
 - **A card** is changed by the holder of its owner role, by the session that
-  opened the job, or by an agent in the decision form's `owners`. Every change
+  opened the job (without a session, nobody counts as that, except an agent that
+  has none, over ACP), or by an agent in the decision form's `owners`. Every change
   leaves a post. Everybody else can post and record decisions. A job is `ready`,
   `running`, `waiting`, `done` or `dropped`; `done` needs a link of kind `result`.
 - **Card flags** for `open` and `set`: `--title`, `--done-when`, `--owner`,
@@ -578,6 +580,17 @@ birdie board show 1                               # the card, decisions, latest 
   agent on the board. You must have sent or received it, and a ring from the
   board doesn't count. Only the agent that decided, or an owner, can replace a
   decision (`--replaces D1`), and only with something said later.
+- **The tools** `board` and `board_post` (in Hermes `birdie_board` and
+  `birdie_board_post`) do the same without a shell, as the conversation that
+  calls them. Only the tools can ask: with `ask: true`, a tagged role gets a
+  question (p1), and you get the thread to wait on. A decision in your own
+  words, clearing a field and the list of roles need the command.
+- **An answer names its question.** With `answers: MESSAGE_ID` (`--answers
+  MSG_ID`) a post also goes to whoever sent you that message from the board, as
+  the reply to it. A direct reply does as well. A question that hasn't reached you
+  yet can't be answered. A post without `answers` answers nothing; the result
+  names the questions to you on that job that are still open or on their way.
+  An agent that birdie starts over ACP just answers: its final text is the reply.
 - Inside a Claude Code or Codex shell, birdie takes the agent and session from
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
   ring has no return address.
