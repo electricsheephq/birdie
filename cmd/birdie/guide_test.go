@@ -75,6 +75,7 @@ func TestTheGuideHasTheWholeRuleOnActingUnlessSomebodyObjects(t *testing.T) {
 		"Delivered and acked both count only for something you may decide yourself",
 		"never for an install, an owner gate, a public or third-party post, anything that names the owner, or anything that needs an owner's yes",
 		"start with HOLD",
+		"Silence is never an owner's yes", "Only a message from that owner is the answer", "never of your own question",
 	} {
 		if !strings.Contains(birdie.Guide, part) {
 			t.Errorf("the guide lacks %q", part)
@@ -124,7 +125,10 @@ func newGuideCheck(t *testing.T) guideCheck {
 			Tools []struct {
 				Name        string
 				InputSchema struct {
-					Properties map[string]struct{ Enum []any }
+					Properties map[string]struct {
+						Type string
+						Enum []any
+					}
 				}
 			}
 		}
@@ -135,6 +139,9 @@ func newGuideCheck(t *testing.T) guideCheck {
 	for _, tool := range list.Result.Tools {
 		g.tools[tool.Name] = map[string][]any{}
 		for name, p := range tool.InputSchema.Properties {
+			if p.Type == "boolean" {
+				p.Enum = []any{"true", "false"}
+			}
 			g.tools[tool.Name][name] = p.Enum
 		}
 	}
@@ -147,15 +154,28 @@ var (
 )
 
 func (g guideCheck) faults(text string) (faults []string) {
-	for _, span := range codeSpan.FindAllStringSubmatch(text, -1) {
-		if err := g.check(span[1]); err != nil {
-			faults = append(faults, fmt.Sprintf("%s: %v", span[1], err))
+	for line := range strings.Lines(text) {
+		spans := codeSpan.FindAllStringSubmatch(line, -1)
+		// An argument belongs to a tool that its line names, or else to any.
+		tools := map[string]map[string][]any{}
+		for _, span := range spans {
+			if arguments, ok := g.tools[span[1]]; ok {
+				tools[span[1]] = arguments
+			}
+		}
+		if len(tools) == 0 {
+			tools = g.tools
+		}
+		for _, span := range spans {
+			if err := g.check(span[1], tools); err != nil {
+				faults = append(faults, fmt.Sprintf("%s: %v", span[1], err))
+			}
 		}
 	}
 	return faults
 }
 
-func (g guideCheck) check(code string) error {
+func (g guideCheck) check(code string, tools map[string]map[string][]any) error {
 	if command, ok := strings.CutPrefix(code, "birdie "); ok {
 		return g.command(command)
 	}
@@ -172,7 +192,7 @@ func (g guideCheck) check(code string) error {
 	if arg := toolArgument.FindStringSubmatch(code); arg != nil {
 		name, value = arg[1], arg[2]
 	}
-	for _, arguments := range g.tools {
+	for _, arguments := range tools {
 		enum, ok := arguments[name]
 		if ok && (value == "" || len(enum) == 0 || slices.Contains(enum, any(value))) && (name != "guide" || slices.Contains(guideSections, value)) {
 			return nil
@@ -188,7 +208,7 @@ func (g guideCheck) command(line string) error {
 	if strings.Contains(line, "--answers") {
 		message = g.ring
 	}
-	args := strings.Fields(strings.NewReplacer(`"…"`, "x", "…", "example.com", "MESSAGE_ID", message, "WORDS", "guide", "ROLE", "docs", "NAME", "carol").Replace(line))
+	args := strings.Fields(strings.NewReplacer("--as NAME", "--as alice", "--session ID", "--session a1", `"…"`, "x", "…", "example.com", "MESSAGE_ID", message, "WORDS", "guide", "ROLE", "docs", "NAME", "carol").Replace(line))
 	for i := range args {
 		if args[i] == "N" {
 			args[i] = "1"
@@ -223,6 +243,7 @@ func TestTheGuideNamesOnlyWhatExists(t *testing.T) {
 		"birdie frob", "birdie frob NAME", "birdie rm", "birdie setup frob", "birdie board frob", "birdie board frob N", "birdie board --frob", `birdie board post N --frob "…"`,
 		"birdie agent frob NAME", "birdie agent add NAME --frob", "birdie guide frob",
 		"frob_message", "birdie_frob", "frob: true", "kind=frob", "guide: frob", "--answers",
+		"ask: frob", "board` with `ask: true", "send_message` with `answers: MESSAGE_ID",
 	} {
 		if len(g.faults("Use `"+invented+"` for it.")) != 1 {
 			t.Errorf("%s passes for real", invented)
