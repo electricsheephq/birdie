@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react';
 export type Route =
   | { page: 'dashboard' }
   | { page: 'agents'; section?: 'send' | 'add'; to?: string }
-  | { page: 'messages'; id?: string };
+  | { page: 'messages'; id?: string }
+  | { page: 'board'; job?: string };
 
 export function parseHash(hash: string): Route {
   const path = hash.replace(/^#/, '').split('?')[0];
@@ -20,6 +21,7 @@ export function parseHash(hash: string): Route {
     return { page: 'agents', section };
   }
   if (parts[0] === 'messages') return { page: 'messages', id: parts[1] || undefined };
+  if (parts[0] === 'board') return { page: 'board', job: parts[1] || undefined };
   return { page: 'dashboard' };
 }
 
@@ -32,6 +34,8 @@ export const href = {
   agent: (name: string) => '#/agents/to/' + encodeURIComponent(name),
   messages: '#/messages',
   thread: (id: string) => '#/messages/' + encodeURIComponent(id),
+  board: '#/board',
+  job: (number: number) => '#/board/' + number,
 };
 
 /** The current hash route, kept in step with the address bar. */

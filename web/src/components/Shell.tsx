@@ -14,6 +14,7 @@ const NAV: { page: Route['page']; label: string; href: string }[] = [
   { page: 'dashboard', label: 'Dashboard', href: href.dashboard },
   { page: 'agents', label: 'Agents', href: href.agents },
   { page: 'messages', label: 'Messages', href: href.messages },
+  { page: 'board', label: 'Board', href: href.board },
 ];
 
 export function Header({ route }: { route: Route }) {
