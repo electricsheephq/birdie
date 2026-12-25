@@ -359,6 +359,17 @@ func TestANewP0DoesntWaitForAnotherOnesPause(t *testing.T) {
 	}
 	c.want(fresh, bus.StatusDelivered)
 	c.want(old, bus.StatusQueued)
+	// The bus counts new mail at once but hands it out only after a moment.
+	for range 3 {
+		c.h.failed()
+	}
+	fresh = c.send("p0", "third")
+	c.advance(-bus.Coalesce)
+	c.poll()
+	c.want(fresh, bus.StatusQueued)
+	c.advance(bus.Coalesce - time.Second)
+	c.poll()
+	c.want(fresh, bus.StatusDelivered)
 	c.advance(time.Hour)
 	c.poll()
 	c.want(old, bus.StatusDelivered)
@@ -407,6 +418,16 @@ func TestFailedReadsDontEachBringAReminder(t *testing.T) {
 	c.poll()
 	if got := len(c.frames()); got != 3 {
 		t.Fatal("a read that worked didn't end the pause")
+	}
+	c.call(c.s, readInbox)
+	c.set("refuse", true)
+	c.send("p1", "last")
+	c.poll()
+	c.set("refuse", false)
+	c.advance(3 * time.Second)
+	c.poll()
+	if got := len(c.frames()); got != 4 {
+		t.Fatal("the next pause doesn't start at 3 seconds")
 	}
 }
 

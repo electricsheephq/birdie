@@ -93,7 +93,10 @@ func (h *codexHost) looked(msgs, given []bus.Message, n int) {
 			urgent++
 		}
 	}
-	h.seen = max(urgent, n-len(msgs)+len(given))
+	// An empty claim says nothing: the bus counts new mail before it hands it out.
+	if len(msgs) > 0 || n == 0 {
+		h.seen = max(urgent, n-len(msgs)+len(given))
+	}
 	maps.DeleteFunc(h.urgent, func(id string, b backoff) bool {
 		return b.over() && !slices.ContainsFunc(msgs, func(m bus.Message) bool { return m.ID == id })
 	})

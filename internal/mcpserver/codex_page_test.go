@@ -286,7 +286,8 @@ func TestAPageWithARestIsFollowedByTheNextReminder(t *testing.T) {
 			t.Helper()
 			round(c.s, c.h, false)
 			round(other, second, false)
-			round(c.s, c.h, true)
+			c.h.pair.wait.next = c.h.pair.started
+			c.poll()
 			round(other, second, true)
 			got := c.frames()
 			if len(got) != want || got[want-1] != c.h.pair.notice() {
@@ -315,6 +316,7 @@ func TestAPausedSideStaysInTheJointReminder(t *testing.T) {
 	c.poll()
 	c.h.failed()
 	since := c.h.pair.wait.since
+	c.h.pair.wait.next = since // due, but for the pause
 	old := int64(0)
 	for range 3 {
 		c.poll()

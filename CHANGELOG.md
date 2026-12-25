@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Codex: after `codex queue` or an inbox read fails, the bridge waits longer before each new try, from 3 seconds up to an hour. Before it sends a P0 again, it checks whether Codex already has it. A new P0 is still tried at once.
+- Codex: `check_inbox`, `wait_for_reply` and `get_thread` answer in pages that Codex shows whole. Only messages in the answer count as delivered. The rest stay unread, and a long message can be read to its end with `get_thread`.
+- Codex: a subagent's own bridge no longer takes the main chat's mail or ends its session. With two Birdie servers in one chat, the instructions and P0 messages name the right server. `check_inbox` no longer hangs when the bus or a `codex` process doesn't answer.
 - Hermes keeps a shown push claimed until its turn ends. Failed turns put it back in the inbox up to twice, and long turns renew the claim. So a Hermes recipient's delivery receipt now comes when the turn ends, not when it starts: a `proceed_at` sender sees "delivered" later, which makes the 10-minute consent rule more conservative.
 - In decision-form enforce mode, a p0 decision without the form is delivered with a warning and recorded as incomplete instead of being returned; a one-way one also loses its `proceed_at`, so silence can't count as consent. p1 and p3 are still returned.
 - Hermes: a push stays pending while the conversation runs a turn (until the turn ends, or has made no model request and run no tool for 30 minutes; two hours in all), and a conversation that fell back to pull retries push after 10 minutes, or on the next heartbeat when p0, p1 or unranked mail waits. `/v1/unread?urgent=1` counts that mail.
