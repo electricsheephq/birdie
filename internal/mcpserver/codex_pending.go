@@ -15,11 +15,27 @@ import (
 // input: the user can edit it between a list and an unconditional delete.
 // Unsupported clients, large replies and errors keep the normal wakeup.
 func (h *codexHost) noticeQueued(ctx context.Context, session string) bool {
+	return h.inspectQueue(ctx, session, nil, false).own
+}
+
+type codexTurn struct {
+	ID, Status  string
+	StartedAt   int64
+	CompletedAt *int64
+}
+type codexSnapshot struct {
+	own, peer, joint bool
+	turn             codexTurn
+	timeout          bool
+}
+
+func (h *codexHost) inspectQueue(ctx context.Context, session string, pair *codexPair, checkTurn bool) (snapshot codexSnapshot) {
 	if session == "" || h.current() != session {
-		return false
+		return snapshot
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	defer func() { snapshot.timeout = ctx.Err() == context.DeadlineExceeded }()
 	cmd := exec.CommandContext(ctx, "codex", "app-server", "--stdio")
 	cmd.Dir = h.fallback.Cwd
 	// This process only needs Codex's environment, never a Birdie credential.
@@ -32,17 +48,17 @@ func (h *codexHost) noticeQueued(ctx context.Context, session string) bool {
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return false
+		return snapshot
 	}
 
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		in.Close()
-		return false
+		return snapshot
 	}
 
 	if err = cmd.Start(); err != nil {
-		return false
+		return snapshot
 	}
 	defer func() {
 		in.Close()
@@ -78,7 +94,14 @@ func (h *codexHost) noticeQueued(ctx context.Context, session string) bool {
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}
 	if !rpc(1, "initialize", init, &struct{}{}) || enc.Encode(map[string]string{"method": "initialized"}) != nil {
-		return false
+		return snapshot
+	}
+	if checkTurn {
+		var turns struct{ Data []codexTurn }
+		args := map[string]any{"threadId": session, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}
+		if rpc(20, "thread/turns/list", args, &turns) && len(turns.Data) == 1 {
+			snapshot.turn = turns.Data[0]
+		}
 	}
 	params := map[string]any{"threadId": session, "limit": 100}
 	const maxPages = 10
@@ -93,21 +116,35 @@ func (h *codexHost) noticeQueued(ctx context.Context, session string) bool {
 			NextCursor string
 		}
 		if !rpc(2+pageNo, "thread/queue/list", params, &page) {
-			return false
+			return snapshot
 		}
 		for _, item := range page.Data {
 			if len(item.Input) != 1 {
 				continue
 			}
 			part := item.Input[0]
-			if part.Type == "text" && len(part.Elements) == 0 && part.Text == h.notice() {
-				return true
+			if part.Type != "text" || len(part.Elements) != 0 {
+				continue
+			}
+			if part.Text == h.notice() {
+				snapshot.own = true
+			}
+			if pair != nil {
+				if part.Text == pair.otherNotice() {
+					snapshot.peer = true
+				}
+				if part.Text == pair.notice() {
+					snapshot.joint = true
+				}
+			}
+			if snapshot.own || snapshot.joint {
+				return snapshot
 			}
 		}
 		if page.NextCursor == "" {
-			return false
+			return snapshot
 		}
 		params["cursor"] = page.NextCursor
 	}
-	return false
+	return snapshot
 }

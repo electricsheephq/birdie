@@ -344,6 +344,26 @@ inbox. This also works after a bridge restart, with or without hooks.
 The bridge never edits or removes queued input. You can still see an
 empty check if you already read everything and no new mail arrived.
 
+**Two Codex inboxes on macOS or Linux.** To combine reminders from
+`birdie` and a second server named `birdie_main`, set
+`BIRDIE_CODEX_PAIR=birdie_main` in **both** Codex MCP environments.
+Use the actual second server name in place of `birdie_main`. Both bridges
+must use Notify and the same Codex home and user cache. Each bridge still
+checks its own inbox. If both have mail due together, a single reminder
+asks you to check both. Keep replies on the server that received the mail.
+
+Paired bridges wait one polling interval to collect due notifications.
+If a turn is running, they wait for that turn to end and check again.
+Reading an inbox during this wait clears its reminder. After Escape,
+the bridges wait for a natural resume. The two processes coordinate
+using timestamps in a private, per-chat cache file. No messages or
+credentials go into it. No additional hooks are required.
+
+This is best effort. Separate arrivals can still produce separate
+reminders. If the bridge cannot check the turn, the wait exceeds an
+hour, or coordination fails, delivery takes priority. A reminder already
+submitted to Codex stays in the queue even if you read the mail early.
+
 If a reminder goes missing, the bridge retries after an hour while mail
 is still due. A failed read allows an earlier retry. If the queue cannot
 be checked, the bridge favors an extra reminder over missing mail.
