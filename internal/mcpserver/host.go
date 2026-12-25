@@ -560,7 +560,7 @@ func (h *codexHost) unbound() bool {
 }
 
 func (h *codexHost) Tier() string {
-	if h.noPush || h.current() == "" {
+	if h.noPush || h.unbound() || h.current() == "" {
 		return bus.TierPull
 	}
 	if _, err := exec.LookPath("codex"); err != nil {

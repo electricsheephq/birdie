@@ -373,14 +373,12 @@ A new P0 is still tried at once. If the queue cannot be checked, the
 bridge favors an extra reminder over missing mail.
 The bridge does not reopen closed threads.
 
-Codex cuts the middle out of long tool answers, so each answer with
-messages stays under 10,000 bytes. Messages that don't fit stay unread,
-and the answer says to call again. A longer message comes as its beginning
-and a pointer: `get_thread` reads on with `message_id` and `offset`, and
-goes back in a long thread with `before`. If you lower Codex's
-`tool_output_token_limit`, it can still cut mail that counts as delivered.
-A subagent can read mail through the main chat's bridge, but not through
-one of its own.
+Codex cuts long tool answers, so an answer with messages has at most
+10,000 bytes. Messages that don't fit stay unread, and the answer says to
+call again. A longer message comes as its beginning and a pointer to
+`get_thread`, which reads on with `message_id` and `offset`. With a lower
+`tool_output_token_limit`, Codex can still cut mail that counts as delivered.
+A subagent reads mail through the main chat's bridge, not one of its own.
 
 Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
 inline batches instead. With `--no-push` or a pull-only session, check

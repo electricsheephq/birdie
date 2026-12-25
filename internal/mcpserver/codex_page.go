@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 	"unicode/utf8"
 
 	"birdie/internal/bus"
@@ -18,7 +19,7 @@ import (
 // mail in there would be confirmed unread. Any four bytes are a token to it, and
 // (rust-v0.180.0-alpha.5.1, core/src/tools/context.rs and code_mode/mod.rs) a call
 // may return 10,000 tokens plus 20%, 48,000 bytes, or 12,000 bytes on a model it
-// doesn't know. In code mode, as on all current models, one script may print
+// doesn't know. In code mode, as on most current models, one script may print
 // 40,000 bytes, and printing an answer escapes it again, which can double it.
 // 10,000 bytes fit all of these, even with two inboxes read in one script. A
 // lower limit that the user or the script sets isn't covered.
@@ -42,10 +43,7 @@ func codexTools() []schema {
 
 // tool is a tool's name as this chat has to call it.
 func (h *codexHost) tool(name string) string {
-	if h.serverName == "" {
-		return name
-	}
-	return h.serverName + "." + name
+	return strings.TrimPrefix(h.serverName+"."+name, ".")
 }
 
 // fits leaves room for the notice callTool can add below an answer.

@@ -284,7 +284,7 @@ func TestAPageWithARestIsFollowedByTheNextReminder(t *testing.T) {
 		}
 		joint := func(want int) {
 			t.Helper()
-			round(c.s, c.h, false)
+			c.poll()
 			round(other, second, false)
 			c.h.pair.wait.next = c.h.pair.started
 			c.poll()

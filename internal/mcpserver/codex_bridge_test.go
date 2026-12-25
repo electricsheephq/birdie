@@ -35,13 +35,14 @@ func (c *codexChat) live(id string) bool {
 }
 
 func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
-	for _, neutral := range []bool{false, true} {
-		t.Run(fmt.Sprint("neutral ", neutral), func(t *testing.T) {
+	for name, env := range map[string]string{"plain": "", "neutral": "", "own thread in the environment": "sub"} {
+		t.Run(name, func(t *testing.T) {
+			neutral := name == "neutral"
 			c := newCodexChat(t, HostOptions{}) // the root chat's bridge
-			t.Setenv("CODEX_THREAD_ID", "")
+			t.Setenv("CODEX_THREAD_ID", env)
 			own, h := c.bridge(HostOptions{NeutralName: neutral, ServerName: "birdie"})
 			own.syncSession(t.Context(), h)
-			if c.live(procID()) == neutral {
+			if (c.live(procID()) || c.live("sub")) == neutral {
 				t.Fatal("wrong stand-in session")
 			}
 			m := c.send("p1", "result")
@@ -55,10 +56,10 @@ func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 				}
 			}
 			c.want(m, bus.StatusQueued)
-			if h.current() != "" || h.Tier() != bus.TierPull {
+			if h.thread != "" || h.Tier() != bus.TierPull {
 				t.Fatal("a subagent bound a bridge of its own")
 			}
-			if c.live(procID()) {
+			if c.live(procID()) || c.live("sub") {
 				t.Fatal("the stand-in session still takes mail")
 			}
 			// Sending works, and answers go to the root chat.

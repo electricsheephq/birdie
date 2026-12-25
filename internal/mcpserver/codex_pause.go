@@ -87,12 +87,7 @@ func (s *Server) news(ctx context.Context, h *codexHost) (n int, ok bool, err er
 func (h *codexHost) looked(msgs, given []bus.Message, n int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	urgent := 0
-	for _, m := range given {
-		if m.Priority != "p3" {
-			urgent++
-		}
-	}
+	urgent := len(slices.DeleteFunc(slices.Clone(given), func(m bus.Message) bool { return m.Priority == "p3" }))
 	// An empty claim says nothing: the bus counts new mail before it hands it out.
 	if len(msgs) > 0 || n == 0 {
 		h.seen = max(urgent, n-len(msgs)+len(given))
