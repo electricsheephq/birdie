@@ -914,6 +914,8 @@ func TestMailBetweenOtherSessionsOfTheAgentIsNoAnswer(t *testing.T) {
 		{"the recipient's HOLD to another session", "sender", "desk", "", "desk", "third", "\n **Hold** it", true},
 		{"a HOLD between two others, as after /clear", "sender", "desk", "", "third", "fourth", "Re your notice: HOLD", true},
 		{"a HOLD far down between two others", "sender", "desk", "", "third", "fourth", strings.Repeat("x", 200) + "HOLD", false},
+		{"a longer word that starts with hold between two others", "sender", "desk", "", "third", "fourth", "Holding until the build is green", false},
+		{"hold alone between two others", "sender", "desk", "", "third", "fourth", "hold", true},
 		{"HOLD as part of a word between two others", "sender", "desk", "", "third", "fourth", "raise THRESHOLD to 5", false},
 		{"HOLD behind a quote mark between two others", "sender", "desk", "", "third", "fourth", "> - _hold_ this", true},
 		{"another session to the recipient", "sender", "desk", "", "third", "desk", "wait", false},
@@ -1023,6 +1025,21 @@ func TestAnObjectionBesideTheSendersSessionCounts(t *testing.T) {
 			in.ProceedAt = p.now.Add(2 * time.Hour).Format(time.RFC3339)
 			return in
 		}, false},
+		{"the recipient's own notice with HOLD in it", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			in.To, in.Content = "bob/third", "Re your merge: HOLD. Mine goes at 18:00"
+			in.ProceedAt = p.now.Add(2 * time.Hour).Format(time.RFC3339)
+			return in
+		}, true},
+		{"a third session, in a thread the sender only took a message of", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			report(t, p.Bus, "bob", "gone", "gone", bus.TierPush, *p.now)
+			first := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/gone", FromSession: "desk", Content: "hi"})
+			if err := p.EndSession(t.Context(), "bob", "gone"); err != nil {
+				t.Fatal(err)
+			}
+			holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "bob", Session: "sender", Thread: first.ThreadID, Lease: time.Minute}, first.ID)
+			in.To, in.ThreadID = "bob/third", first.ThreadID
+			return in
+		}, true},
 		{"somebody else's notice that starts with HOLD", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
 			in.FromSession, in.To, in.Content = "third", "bob/desk", "HOLD the merge. I look at it at 18:00"
 			in.ProceedAt = p.now.Add(2 * time.Hour).Format(time.RFC3339)

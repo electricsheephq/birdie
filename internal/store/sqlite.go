@@ -412,9 +412,9 @@ func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (
 				OR EXISTS (SELECT 1 FROM sessions t WHERE t.agent = ?1 AND t.id = l.to_session AND t.name != '' AND t.name IN (
 					(SELECT name FROM sessions WHERE agent = ?1 AND id = ?4),
 					(SELECT json_extract(config, '$.default_session') FROM agents WHERE name = ?1)))
-				OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = l.thread_id AND p.seq < l.seq AND ?4 IN (p.from_session, p.to_session))))
-			OR ltrim(content, char(9, 10, 13, 32, 34, 35, 39, 40, 42, 45, 62, 91, 95, 96, 126, 160)) LIKE 'HOLD%'
-			OR (' ' || substr(content, 1, 200) || ' ' GLOB '*[^A-Za-z]HOLD[^A-Za-z]*' AND json_extract(meta, '$.proceed_at') IS NULL))))
+				OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = l.thread_id AND p.seq < l.seq AND ?4 IN (p.from_session, p.to_session, p.taken_by))))
+			OR ltrim(content, char(9, 10, 13, 32, 34, 35, 39, 40, 42, 45, 62, 91, 95, 96, 126, 160)) || ' ' GLOB '[Hh][Oo][Ll][Dd][^A-Za-z]*'
+			OR (' ' || substr(content, 1, 200) || ' ' GLOB '*[^A-Za-z]HOLD[^A-Za-z]*' AND (from_session IN ('', ?5, ?6) OR json_extract(meta, '$.proceed_at') IS NULL)))))
 		ORDER BY seq LIMIT 1`, m.To, m.From, m.ID, m.FromSession, m.ToSession, takenBy).Scan(&first, &thread)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, "", nil
