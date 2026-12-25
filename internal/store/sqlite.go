@@ -392,20 +392,36 @@ func (s *SQLite) Thread(ctx context.Context, threadID, agent string) ([]bus.Mess
 		threadID, agent, agent))
 }
 
-func (s *SQLite) FirstMessageBetween(ctx context.Context, from, to, originalSenderSession, afterID string) (time.Time, error) {
-	if bus.IsSystemSender(from) {
-		return time.Time{}, nil
+func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (at time.Time, thread string, err error) {
+	if bus.IsSystemSender(m.To) {
+		return time.Time{}, "", nil
 	}
-	var first sql.NullInt64
-	// Clock steps and equal timestamps cannot change send order.
-	err := s.db.QueryRowContext(ctx, `SELECT (SELECT created_at FROM messages INDEXED BY messages_sent
-		WHERE sender = ? AND recipient = ? AND seq > (SELECT seq FROM messages WHERE id = ?)
-		AND (sender != recipient OR ? = '' OR from_session != ?)
-		ORDER BY seq LIMIT 1)`, from, to, afterID, originalSenderSession, originalSenderSession).Scan(&first)
-	if err != nil || !first.Valid {
-		return time.Time{}, err
+	takenBy := ""
+	if m.Trace != nil {
+		takenBy = m.Trace.TakenBy
 	}
-	return time.UnixMilli(first.Int64).UTC(), nil
+	var first int64
+	// Clock steps and equal timestamps cannot change send order. Between two sessions of one agent,
+	// the recipient's objection can land beside the sender's session: on another one with its name,
+	// on the default session, or on whoever took a message in a thread they share. In doubt it counts.
+	// HOLD counts from anyone, but not as part of a word, or inside somebody's own notice.
+	err = s.db.QueryRowContext(ctx, `SELECT created_at, thread_id FROM messages l INDEXED BY messages_sent
+		WHERE sender = ?1 AND recipient = ?2 AND seq > (SELECT seq FROM messages WHERE id = ?3)
+		AND (sender != recipient OR ?4 = '' OR (from_session != ?4 AND (to_session IN ('', ?4)
+			OR (from_session IN ('', ?5, ?6) AND (to_session IN (?5, ?6)
+				OR EXISTS (SELECT 1 FROM sessions t WHERE t.agent = ?1 AND t.id = l.to_session AND t.name != '' AND t.name IN (
+					(SELECT name FROM sessions WHERE agent = ?1 AND id = ?4),
+					(SELECT json_extract(config, '$.default_session') FROM agents WHERE name = ?1)))
+				OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = l.thread_id AND p.seq < l.seq AND ?4 IN (p.from_session, p.to_session, p.taken_by))))
+			OR ltrim(content, char(9, 10, 13, 32, 34, 35, 39, 40, 42, 45, 62, 91, 95, 96, 126, 160)) || ' ' GLOB '[Hh][Oo][Ll][Dd][^A-Za-z]*'
+			OR (' ' || substr(content, 1, 200) || ' ' GLOB '*[^A-Za-z]HOLD[^A-Za-z]*' AND (from_session IN ('', ?5, ?6) OR json_extract(meta, '$.proceed_at') IS NULL)))))
+		ORDER BY seq LIMIT 1`, m.To, m.From, m.ID, m.FromSession, m.ToSession, takenBy).Scan(&first, &thread)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, "", nil
+	} else if err != nil {
+		return time.Time{}, "", err
+	}
+	return time.UnixMilli(first).UTC(), thread, nil
 }
 
 func (s *SQLite) Sent(ctx context.Context, agent, session string, since time.Time, open bool, limit int) ([]bus.Message, error) {

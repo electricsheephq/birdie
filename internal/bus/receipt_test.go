@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/store"
 )
 
 func TestAnAckIsRecordedAndShownToTheSender(t *testing.T) {
@@ -821,7 +822,7 @@ func TestAMessageOnAnotherThreadOverridesOpenAckedAndPassed(t *testing.T) {
 				*p.now = at
 			}
 			// The message sent before the deadline message at the same timestamp can't count.
-			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + ": read it"
+			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + " in " + reply.ThreadID + ": read it"
 			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
 				t.Fatalf("thread deadline = %q, want %q", got, want)
 			}
@@ -850,7 +851,7 @@ func TestALaterMessageCountsEvenWhenItsTimestampIsNotLater(t *testing.T) {
 			if reply.ThreadID == m.ThreadID {
 				t.Fatal("expected a new thread")
 			}
-			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + ": read it"
+			want := "message from recipient at " + reply.CreatedAt.Local().Format("15:04") + " in " + reply.ThreadID + ": read it"
 			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
 				t.Fatalf("deadline = %q, want %q", got, want)
 			}
@@ -858,14 +859,15 @@ func TestALaterMessageCountsEvenWhenItsTimestampIsNotLater(t *testing.T) {
 	}
 }
 
-func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testing.T) {
+func TestSameAgentMailToTheSenderCounts(t *testing.T) {
 	for _, tc := range []struct {
 		name, fromSession string
 		sameThread        bool
 	}{
-		{"own session on a new thread", "sender", false},      // Red: drop the store's session exclusion.
-		{"sibling session on a new thread", "other", false},   // Red: exclude all same-agent mail in the store.
-		{"sibling session on the same thread", "other", true}, // Red: exclude all same-agent replies in the thread.
+		{"own session on a new thread", "sender", false},
+		{"recipient on a new thread", "desk", false},
+		{"sibling session on a new thread", "other", false},
+		{"sibling session on the same thread", "other", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newDeadlineInbox(t)
@@ -876,7 +878,7 @@ func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testin
 				ProceedAt: at.Format(time.RFC3339)})
 			*p.now = p.now.Add(time.Minute)
 			in := bus.SendInput{To: "bob/desk", FromSession: tc.fromSession, Content: "HOLD"}
-			if tc.fromSession == "other" {
+			if tc.fromSession != "sender" {
 				in.To = "bob/sender"
 			}
 			if tc.sameThread {
@@ -887,14 +889,229 @@ func TestSameAgentMailCountsSiblingSessionsAndIgnoresTheSendersSession(t *testin
 			want := "open until " + at.Local().Format("15:04")
 			if tc.sameThread {
 				want = "replied at " + clock
-			} else if tc.fromSession == "other" {
-				want = "message from recipient at " + clock + ": read it"
+			} else if tc.fromSession != "sender" {
+				want = "message from recipient at " + clock + " in " + reply.ThreadID + ": read it"
 			}
 			if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
 				t.Fatalf("deadline = %q, want %q", got, want)
 			}
 		})
 	}
+}
+
+// A name alone doesn't tell sessions of one agent apart, so the store compares the sessions too.
+func TestMailBetweenOtherSessionsOfTheAgentIsNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, sender, addressed, takenBy string // the notice
+		from, to, content                string // the later message
+		counts                           bool
+	}{
+		{"two other sessions", "sender", "desk", "", "third", "fourth", "keep hold of it", false},
+		{"the recipient to the sender", "sender", "desk", "", "desk", "sender", "wait", true},
+		{"another session to the sender", "sender", "desk", "", "third", "sender", "wait", true},
+		{"the recipient to no session", "sender", "desk", "third", "desk", "", "wait", true},
+		{"the recipient to another session", "sender", "desk", "", "desk", "third", "wait", false},
+		{"the recipient's HOLD to another session", "sender", "desk", "", "desk", "third", "\n **Hold** it", true},
+		{"a HOLD between two others, as after /clear", "sender", "desk", "", "third", "fourth", "Re your notice: HOLD", true},
+		{"a HOLD far down between two others", "sender", "desk", "", "third", "fourth", strings.Repeat("x", 200) + "HOLD", false},
+		{"a longer word that starts with hold between two others", "sender", "desk", "", "third", "fourth", "Holding until the build is green", false},
+		{"hold alone between two others", "sender", "desk", "", "third", "fourth", "hold", true},
+		{"HOLD as part of a word between two others", "sender", "desk", "", "third", "fourth", "raise THRESHOLD to 5", false},
+		{"HOLD behind a quote mark between two others", "sender", "desk", "", "third", "fourth", "> - _hold_ this", true},
+		{"another session to the recipient", "sender", "desk", "", "third", "desk", "wait", false},
+		{"no session to the recipient", "sender", "desk", "third", "", "desk", "wait", true},
+		{"no session to another session", "sender", "desk", "third", "", "fourth", "wait", false},
+		{"the recipient to itself", "sender", "desk", "third", "desk", "desk", "wait", true},
+		{"the taker to itself", "sender", "desk", "third", "third", "third", "wait", true},
+		{"the sender to no session", "sender", "", "", "sender", "", "wait", false},
+		{"sender unknown, two other sessions", "", "desk", "", "third", "fourth", "wait", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notice := bus.Message{From: "bob", FromSession: tc.sender, To: "bob", ToSession: tc.addressed, Trace: &bus.Trace{TakenBy: tc.takenBy}}
+			if got := countsAsAnswer(t, notice, tc.from, tc.to, tc.content); got != tc.counts {
+				t.Fatalf("counts = %v, want %v", got, tc.counts)
+			}
+		})
+	}
+	t.Run("another agent, from any session to any", func(t *testing.T) {
+		notice := bus.Message{From: "bob", FromSession: "sender", To: "alice", ToSession: "desk", Trace: &bus.Trace{TakenBy: "desk"}}
+		if !countsAsAnswer(t, notice, "phone", "third", "wait") {
+			t.Fatal("another agent's objection was missed")
+		}
+	})
+}
+
+// countsAsAnswer reports whether a later message from notice's recipient to its sender counts as the answer.
+func countsAsAnswer(t *testing.T, notice bus.Message, from, to, content string) bool {
+	t.Helper()
+	now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+	_, st := holdInbox(t, func() time.Time { return now })
+	notice.ID, notice.ThreadID, notice.Content, notice.Status, notice.CreatedAt = "msg_notice", "thr_notice", "update", bus.StatusQueued, now
+	later := bus.Message{ID: "msg_later", ThreadID: "thr_later", From: notice.To, FromSession: from, To: notice.From, ToSession: to,
+		Content: content, Status: bus.StatusQueued, CreatedAt: now}
+	for _, m := range []bus.Message{notice, later} {
+		if err := st.InsertMessage(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at, _, err := st.FirstMessageFromRecipient(t.Context(), notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return !at.IsZero()
+}
+
+func TestAnObjectionThatMissesTheSendersSessionCounts(t *testing.T) {
+	p := newDeadlineInbox(t)
+	report(t, p.Bus, "bob", "sender", "sender", bus.TierPush, *p.now)
+	report(t, p.Bus, "bob", "other", "other", bus.TierPush, *p.now)
+	at := p.now.Add(time.Hour)
+	first := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "sender", Content: "hello"})
+	holdSend(t, p.Bus, "bob", bus.SendInput{InReplyTo: first.ID, FromSession: "desk", Content: "hello back"})
+	m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "sender", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+	deadline := func(want string) {
+		t.Helper()
+		sent, err := p.Sent(t.Context(), "bob", "sender", m.CreatedAt, false, 1)
+		if err != nil || len(sent) != 1 || sent[0].ID != m.ID || sent[0].Receipt.Deadline != want {
+			t.Fatalf("sent = %+v, %v, want deadline %q", sent, err, want)
+		}
+		if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+			t.Fatalf("deadline = %q, want %q", got, want)
+		}
+	}
+	holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/other", FromSession: "desk", Content: "something else"})
+	deadline("open until " + at.Local().Format("15:04"))
+	// The recipient's session gets its real id; what it wrote and got moves along.
+	if err := p.ReportSession(t.Context(), "bob", "desk2", bus.SessionInput{Name: "desk", Tier: bus.TierPush, ActiveAt: *p.now, Replaces: "desk"}); err != nil {
+		t.Fatal(err)
+	}
+	holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk#desk2", ThreadID: first.ThreadID, FromSession: "desk2", Content: "please wait"})
+	deadline("message from recipient at " + p.now.Local().Format("15:04") + " in " + first.ThreadID + ": read it")
+}
+
+// An objection without HOLD can land beside the session that sent the notice.
+func TestAnObjectionBesideTheSendersSessionCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		send   func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput
+		counts bool
+	}{
+		{"another session with the sender's name", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			in.To = "bob/api"
+			return in
+		}, true},
+		{"the default session, when only the agent is named", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			for k, v := range map[string]string{"fallback": "off", "default_session": "main"} {
+				if err := st.SetAgentConfig(t.Context(), "bob", k, v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report(t, p.Bus, "bob", "main-id", "main", bus.TierPush, *p.now)
+			in.To = "bob"
+			return in
+		}, true},
+		{"a third session, in a thread with the sender", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			first := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/sender", FromSession: "desk", Content: "hi"})
+			in.To, in.ThreadID = "bob/third", first.ThreadID
+			return in
+		}, true},
+		{"a third session, in a thread without the sender", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			first := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/third", FromSession: "desk", Content: "hi"})
+			in.To, in.ThreadID = "bob/third", first.ThreadID
+			return in
+		}, false},
+		{"somebody else's own notice that mentions HOLD", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			in.FromSession, in.To, in.Content = "third", "bob/desk", "I merge B at 18:00 unless you reply HOLD"
+			in.ProceedAt = p.now.Add(2 * time.Hour).Format(time.RFC3339)
+			return in
+		}, false},
+		{"the recipient's own notice with HOLD in it", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			in.To, in.Content = "bob/third", "Re your merge: HOLD. Mine goes at 18:00"
+			in.ProceedAt = p.now.Add(2 * time.Hour).Format(time.RFC3339)
+			return in
+		}, true},
+		{"a third session, in a thread the sender only took a message of", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			report(t, p.Bus, "bob", "gone", "gone", bus.TierPush, *p.now)
+			first := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/gone", FromSession: "desk", Content: "hi"})
+			if err := p.EndSession(t.Context(), "bob", "gone"); err != nil {
+				t.Fatal(err)
+			}
+			holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "bob", Session: "sender", Thread: first.ThreadID, Lease: time.Minute}, first.ID)
+			in.To, in.ThreadID = "bob/third", first.ThreadID
+			return in
+		}, true},
+		{"somebody else's notice that starts with HOLD", func(p priorityInbox, st *store.SQLite, in bus.SendInput) bus.SendInput {
+			in.FromSession, in.To, in.Content = "third", "bob/desk", "HOLD the merge. I look at it at 18:00"
+			in.ProceedAt = p.now.Add(2 * time.Hour).Format(time.RFC3339)
+			return in
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2030, 7, 10, 12, 0, 0, 0, time.Local)
+			b, st := holdInbox(t, func() time.Time { return now })
+			p := priorityInbox{b, &now}
+			report(t, p.Bus, "bob", "desk", "desk", bus.TierPush, now)
+			report(t, p.Bus, "bob", "sender", "api", bus.TierPush, *p.now)
+			report(t, p.Bus, "bob", "third", "third", bus.TierPush, *p.now)
+			in := tc.send(p, st, bus.SendInput{FromSession: "desk", Content: "Please wait, the build is red"})
+			at := p.now.Add(time.Hour)
+			m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "sender", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+			if in.To == "bob/api" { // a second one, used more recently
+				now = now.Add(time.Minute)
+				report(t, p.Bus, "bob", "twin", "api", bus.TierPush, now)
+			}
+			later := holdSend(t, p.Bus, "bob", in)
+			if later.ToSession == "sender" || later.ToSession == "" {
+				t.Fatalf("the test needs mail that misses the sender, got %q", later.ToSession)
+			}
+			got := threadReceipt(t, p.Bus, m).Deadline
+			if strings.HasPrefix(got, "message from recipient") != tc.counts {
+				t.Fatalf("to %q: deadline = %q, want counted = %v", later.ToSession, got, tc.counts)
+			}
+		})
+	}
+}
+
+func TestANoticeThatOnlyTheSenderHasIsNeverConsent(t *testing.T) {
+	const want = "went to the sender's own session: not consent"
+	t.Run("addressed to itself", func(t *testing.T) {
+		p := newDeadlineInbox(t)
+		m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "desk", Content: "update", ProceedAt: p.now.Add(time.Hour).Format(time.RFC3339)})
+		if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+			t.Fatalf("deadline = %q, want %q", got, want)
+		}
+	})
+	t.Run("taken back from a closed session", func(t *testing.T) {
+		p := newDeadlineInbox(t)
+		at := p.now.Add(time.Hour)
+		report(t, p.Bus, "bob", "other", "other", bus.TierPush, *p.now)
+		m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/other", FromSession: "desk", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+		if err := p.EndSession(t.Context(), "bob", "other"); err != nil {
+			t.Fatal(err)
+		}
+		take := func() { // with birdie's note that the other session closed
+			t.Helper()
+			got, err := p.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "desk", Thread: m.ThreadID, DeadlineShown: true, Lease: time.Minute})
+			if err != nil || len(got) == 0 || got[0].ID != m.ID {
+				t.Fatalf("took %+v, %v, want the notice first", got, err)
+			}
+		}
+		take()
+		if err := p.Nack(t.Context(), "bob", m.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := threadReceipt(t, p.Bus, m).Deadline; got != "open until "+at.Local().Format("15:04") {
+			t.Fatalf("given back: deadline = %q", got)
+		}
+		take()
+		if err := p.Ack(t.Context(), "bob", m.ID); err != nil {
+			t.Fatal(err)
+		}
+		*p.now = at.Add(time.Minute)
+		if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+			t.Fatalf("deadline = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestSessionlessSameAgentMailCountsAsAReply(t *testing.T) {
@@ -913,7 +1130,7 @@ func TestSessionlessSameAgentMailCountsAsAReply(t *testing.T) {
 				t.Fatal("expected a sessionless send and reply on the requested thread")
 			}
 			clock := reply.CreatedAt.Local().Format("15:04")
-			want := "message from recipient at " + clock + ": read it"
+			want := "message from recipient at " + clock + " in " + reply.ThreadID + ": read it"
 			if path == "same thread" {
 				want = "replied at " + clock
 			}
