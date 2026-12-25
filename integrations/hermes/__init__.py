@@ -1247,7 +1247,8 @@ class Network:
                         # A slow push can have both user input and another push behind it.
                         # Count only time between turns, before registering this one.
                         before = started - DROPPED_SECONDS
-                        if not conversation.running_turns and conversation.last_turn_end <= before:
+                        if (not conversation.running_turns
+                                and float("-inf") < conversation.last_turn_end <= before):
                             conversation.idle_before = before
                         conversation.running_turns[session_id] = (turn_id, started, 0)
                         conversation.quiet_until = 0.0  # a real turn can follow a missing end hook

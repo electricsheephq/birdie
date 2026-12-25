@@ -1120,6 +1120,25 @@ class PushRetryTest(PluginCase):
         self.end_turn("second", completed=True)
         self.assertEqual(status(ident), "delivered")
 
+    def test_a_reload_during_a_long_push_does_not_prove_the_queue_was_idle(self):
+        self.end_turn("owner", completed=True)
+        self.push("p1")
+        self.show("long")
+        # Simulate a fresh plugin that missed the running turn's start.
+        self.conversation.running_turns.clear()
+        self.conversation.last_turn_end = float("-inf")
+        ident = self.push("p1")  # accepted after reload, behind queued user input
+        self.clock += 100
+        self.end_turn("long", completed=True)
+        self.turn(self.ctx, turn_id="human", user_message="continue")
+        self.end_turn("human", completed=True)
+        self.clock += 40
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+        self.show("second")
+        self.end_turn("second", completed=True)
+        self.assertEqual(status(ident), "delivered")
+
     def test_a_stop_in_another_chat_is_not_a_gap_in_the_queue(self):
         self.end_turn("owner", completed=True)
         self.clock += 100
