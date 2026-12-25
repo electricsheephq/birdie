@@ -88,12 +88,12 @@ func (h *codexHost) looked(msgs, given []bus.Message, n int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	urgent := len(slices.DeleteFunc(slices.Clone(given), func(m bus.Message) bool { return m.Priority == "p3" }))
-	// An empty claim says nothing: the bus counts new mail before it hands it out.
+	// An empty claim says nothing: for a moment, new mail holds up all of it.
 	if len(msgs) > 0 || n == 0 {
 		h.seen = max(urgent, n-len(msgs)+len(given))
 	}
 	maps.DeleteFunc(h.urgent, func(id string, b backoff) bool {
-		return b.over() && !slices.ContainsFunc(msgs, func(m bus.Message) bool { return m.ID == id })
+		return len(msgs) > 0 && b.over() && !slices.ContainsFunc(msgs, func(m bus.Message) bool { return m.ID == id })
 	})
 }
 

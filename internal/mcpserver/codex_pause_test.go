@@ -295,6 +295,29 @@ func TestAP0IsTriedAgainAfterItsPauseIfCodexDoesntHaveIt(t *testing.T) {
 	}
 }
 
+// New mail makes the bus hold everything for a moment, and the p0 with it.
+func TestAFailedP0IsStillLookedUpAfterTheBusHeldItBack(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.set("uncertain", true)
+	c.listing()
+	m := c.send("p0", "stop")
+	c.poll()
+	c.listing(c.frames()[0])
+	c.advance(3 * time.Second) // its pause is over
+	c.send("p1", "result")
+	c.advance(-bus.Coalesce)
+	c.poll()
+	c.want(m, bus.StatusQueued)
+	c.advance(bus.Coalesce)
+	c.poll()
+	c.want(m, bus.StatusDelivered)
+	for _, frame := range c.frames()[1:] {
+		if strings.Contains(frame, m.ID) {
+			t.Fatal("queued twice")
+		}
+	}
+}
+
 func TestAReminderThatCodexTookBeforeFailingIsQueuedOnce(t *testing.T) {
 	c := newCodexChat(t, HostOptions{})
 	c.set("uncertain", true)
