@@ -85,6 +85,9 @@ func (h *codexHost) inspectQueue(ctx context.Context, session string, pair *code
 		_ = cmd.Wait()
 	}()
 
+	// WaitDelay only ends Wait. A child can hold the read below up too.
+	defer context.AfterFunc(ctx, func() { out.Close() })()
+
 	// Only the thread ID leaves the bridge. Don't log queue contents or
 	// propagate them to either Birdie server.
 	lines := bufio.NewScanner(io.LimitReader(out, 2<<20))
