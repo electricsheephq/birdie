@@ -134,6 +134,8 @@ printf '%s\n' "$5" >> frames
 	if err := os.Remove(fail); err != nil {
 		t.Fatal(err)
 	}
+	poll(0)                     // the pause after the failure
+	h.retry.until = time.Time{} // is over
 	poll(1)
 	batch := []bus.Message{first}
 	for _, prio := range []string{"p1", "p1", "p3"} {

@@ -265,8 +265,14 @@ func TestCodexLearnsThreadFromToolCall(t *testing.T) {
 		t.Fatalf("before any call: tier %s, id %s", h.Tier(), h.Session().ID)
 	}
 	h.Observe(json.RawMessage(`{"callId":"x","x-codex-turn-metadata":{"session_id":"root","thread_id":"sub"}}`))
-	if h.Tier() != bus.TierPush || h.Session().ID != "root" {
-		t.Fatalf("after a call: tier %s, id %s", h.Tier(), h.Session().ID)
+	if h.Tier() != bus.TierPull || h.Session().ID != "" {
+		t.Fatalf("a subagent bound a bridge of its own: tier %s, id %s", h.Tier(), h.Session().ID)
+	}
+	for _, thread := range []string{"root", "sub"} {
+		h.Observe(json.RawMessage(`{"callId":"x","x-codex-turn-metadata":{"session_id":"root","thread_id":"` + thread + `"}}`))
+		if h.Tier() != bus.TierPush || h.Session().ID != "root" {
+			t.Fatalf("after a call from %s: tier %s, id %s", thread, h.Tier(), h.Session().ID)
+		}
 	}
 }
 

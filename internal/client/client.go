@@ -57,6 +57,11 @@ func (c *Client) Session() string {
 	return c.session
 }
 
+// As returns a client like c that acts for another session.
+func (c *Client) As(id string) *Client {
+	return &Client{BaseURL: c.BaseURL, Token: c.Token, HTTP: c.HTTP, Leased: c.Leased, session: id}
+}
+
 func New(baseURL, token string) *Client {
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{}}
 }
@@ -252,6 +257,13 @@ func (c *Client) Unread(ctx context.Context) (int, error) {
 		path += "?session=" + url.QueryEscape(id)
 	}
 	return out.Unread, c.do(ctx, http.MethodGet, path, nil, &out)
+}
+
+// Urgent counts the waiting mail no digest holds: p0, p1 and unranked. It is
+// -1 if the daemon is too old to say.
+func (c *Client) Urgent(ctx context.Context) (int, error) {
+	out := struct{ Urgent int }{-1}
+	return out.Urgent, c.do(ctx, http.MethodGet, "/v1/unread?urgent=1&session="+url.QueryEscape(c.Session()), nil, &out)
 }
 
 // ReportSession tells the bus this session is running.

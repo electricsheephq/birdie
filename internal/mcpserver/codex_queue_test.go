@@ -118,7 +118,7 @@ func TestCodexQueueKeepsOverflowForTheNextTurn(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(frame), "Digest: 1 updates.") || strings.Contains(string(frame), `message_id="two"`) {
 		t.Fatalf("wrong digest, %d bytes: %v", len(frame), err)
 	}
-	if text := pushTextLimit(messages[0], 14<<10, MessageText(messages[0])); len(text) > 14<<10 || !strings.Contains(text, "get_thread") {
+	if text := pushTextLimit(messages[0], 14<<10, MessageText(messages[0]), "birdie"); len(text) > 14<<10 || !strings.Contains(text, "get_thread") {
 		t.Error("oversize argv body was not replaced with a pointer")
 	}
 }

@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,5 +47,27 @@ func TestTheInstructionsFitAndPutSafetyAndReplyingFirst(t *testing.T) {
 			}
 		}
 		t.Logf("%s: %d characters", tier, len(text))
+	}
+}
+
+// The longest agent and server names together, in each way Codex gets mail.
+func TestTheInstructionsForANamedCodexServerFit(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "desk")
+	t.Setenv("PATH", t.TempDir())
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := strings.Repeat("a", 64)
+	for mode, opts := range map[string]HostOptions{"notify": {}, "push": {}, "pull": {NoPush: true}} {
+		t.Setenv("BIRDIE_CODEX_DELIVERY", mode)
+		opts.ServerName = strings.Repeat("b", 64)
+		text := []rune((&Server{name: name, host: DetectHost("codex", opts)}).instructions())
+		if len(text) >= 4096 {
+			t.Errorf("%s: %d characters", mode, len(text))
+		}
+		if !strings.Contains(string(text), opts.ServerName) {
+			t.Errorf("%s: doesn't name its server", mode)
+		}
+		t.Logf("%s: %d characters", mode, len(text))
 	}
 }

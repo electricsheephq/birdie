@@ -171,7 +171,7 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 	}
 	w.blocked = time.Time{}
 	if own.Since == w.since.UnixNano() && own.Covered != 0 {
-		h.pending, h.pendingAt = session, time.Unix(0, own.Covered)
+		s.reminded(h, session, time.Unix(0, own.Covered), false)
 		p.wait = pairWait{}
 		return true
 	}
@@ -179,10 +179,10 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 	if hints.save(f) != nil {
 		return false
 	}
-	if now.Before(w.next) {
+	if now.Before(w.next) || h.paused() {
 		return true
 	}
-	snap := h.inspectQueue(ctx, session, p, p.timeouts < 2)
+	snap := s.inspectQueue(ctx, h, session, p, p.timeouts < 2, "")
 	if snap.timeout {
 		p.timeouts++
 		if p.timeouts == 2 {
@@ -194,7 +194,8 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 	if s.check(session, conv) != nil || s.pullOnly.Load() || ctx.Err() != nil {
 		return true
 	}
-	if !snap.own && !snap.joint {
+	found := snap.own || snap.joint
+	if !found {
 		if p.busy(snap.turn, now) {
 			return true
 		}
@@ -204,13 +205,13 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 		}
 		if err := h.queue(ctx, session, notice); err != nil {
 			s.log.Printf("Codex paired reminder: %v", err)
-			w.next = time.Now().Add(30 * time.Second)
+			h.failed()
 			return true
 		}
 		snap.joint = notice == p.notice()
 	}
 	sent := time.Now()
-	h.pending, h.pendingAt = session, sent
+	s.reminded(h, session, sent, found)
 	*own = pairHint{}
 	if snap.joint && peer.fresh(now) {
 		peer.Covered = sent.UnixNano()
