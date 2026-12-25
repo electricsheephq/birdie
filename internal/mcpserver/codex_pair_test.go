@@ -239,8 +239,9 @@ read a
 echo '{"id":1,"result":{}}'
 read a
 read a
-echo '{"id":20,"result":{"data":[]}}'
-read a
+case "$a" in
+ *thread/turns/list*) echo '{"id":20,"result":{"data":[]}}'; read a ;;
+esac
 if [ -f frames ]; then
  IFS= read -r msg <frames
  printf '{"id":2,"result":{"data":[{"input":[{"type":"text","text":"%s"}]}]}}\n' "$msg"
@@ -259,6 +260,13 @@ fi
 			}
 			poll(a, ha)
 			poll(a, ha)
+			// Simulate a retry with the longer notice still queued, both
+			// with pairing enabled and after falling back to one inbox.
+			poll(a, ha)
+			poll(a, ha)
+			if !a.inspectQueue(ctx, ha, "s1", nil, false, "").own {
+				t.Error("single-inbox fallback missed its paired reminder")
+			}
 			poll(b, hb)
 			poll(b, hb)
 			frames := filepath.Join(dir, "frames")
@@ -273,10 +281,19 @@ fi
 			if status(t, st, m.ID) == bus.StatusDelivered {
 				t.Fatal("peer consumed by wrong bridge")
 			}
+			if skipped && reverse {
+				// Even a stuck peer prompt must not suppress mail forever.
+				hb.pair.wait.since = time.Now().Add(-time.Hour)
+				poll(b, hb)
+				got, err := os.ReadFile(frames)
+				if err != nil || string(got) != ha.notice()+latePeer+"\n"+hb.notice()+latePeer+"\n" {
+					t.Error("hour fallback did not wake the second inbox")
+				}
+			}
 			if err := os.Remove(frames); err != nil {
 				t.Fatal(err)
 			}
-			if skipped {
+			if skipped && !reverse {
 				// The peer did not follow the hint. Its prompt has left the queue.
 				poll(b, hb)
 				if got, err := os.ReadFile(frames); err != nil || strings.TrimSpace(string(got)) != hb.notice()+latePeer {

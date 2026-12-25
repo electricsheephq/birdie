@@ -158,7 +158,7 @@ func (h *codexHost) inspectQueue(ctx context.Context, session string, pair *code
 			if part.Type != "text" || len(part.Elements) != 0 {
 				continue
 			}
-			if part.Text == h.notice() || pair != nil && part.Text == h.notice()+latePeer {
+			if part.Text == h.notice() || part.Text == h.notice()+latePeer {
 				snapshot.own = true
 			}
 			if pair != nil {

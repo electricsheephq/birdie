@@ -26,7 +26,7 @@ type codexPair struct {
 type pairWait struct {
 	session, turn        string
 	since, next, blocked time.Time
-	probes               int
+	probes, peerProbes   int
 }
 
 func newCodexPair(server, name string) *codexPair {
@@ -218,10 +218,11 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 		// An earlier notification can direct the reader to this inbox.
 		// Keep checking delivery until the reader actually drains it.
 		if snap.peer && now.Sub(w.since) < time.Hour {
-			w.next = now.Add(time.Second * time.Duration(5<<min(w.probes, 3)))
-			w.probes++
+			w.next = now.Add(time.Second * time.Duration(5<<min(w.peerProbes, 3)))
+			w.peerProbes++
 			return true
 		}
+		w.peerProbes = 0
 		if p.busy(snap.turn, now) {
 			return true
 		}
