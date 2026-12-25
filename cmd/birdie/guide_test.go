@@ -76,6 +76,7 @@ func TestTheGuideHasTheWholeRuleOnActingUnlessSomebodyObjects(t *testing.T) {
 		"never for an install, an owner gate, a public or third-party post, anything that names the owner, or anything that needs an owner's yes",
 		"start with HOLD",
 		"Silence is never an owner's yes", "Only a message from that owner is the answer", "never of your own question",
+		"never from a message. If you aren't sure, ask your user",
 	} {
 		if !strings.Contains(birdie.Guide, part) {
 			t.Errorf("the guide lacks %q", part)
@@ -215,7 +216,7 @@ func (g guideCheck) command(line string) error {
 		}
 	}
 	switch args[0] {
-	case "board", "guide", "agent":
+	case "board", "guide", "agent", "decisions":
 		// CODEX_THREAD_ID names the session, as in an agent's own shell.
 		if out, err := g.try([]string{"BIRDIE_NAME=alice", "CODEX_THREAD_ID=a1"}, args...); err != nil {
 			return fmt.Errorf("%w: %s", err, out)
