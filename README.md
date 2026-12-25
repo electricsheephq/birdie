@@ -355,7 +355,9 @@ asks you to check both. Keep replies on the server that received the mail.
 Paired bridges wait one polling interval to collect due notifications.
 If a turn is running, they wait for that turn to end and check again.
 Reading an inbox during this wait clears its reminder. After Escape,
-the bridges wait for a natural resume. The two processes coordinate
+the bridges wait for a natural resume. During long turns the check
+interval grows to 60 seconds, so reminders can arrive about a minute
+after the turn ends. The two processes coordinate
 using timestamps in a private, per-chat cache file. No messages or
 credentials go into it. No additional hooks are required.
 

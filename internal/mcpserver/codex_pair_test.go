@@ -34,6 +34,20 @@ func TestCodexWaitsForOneTurnAndRespectsEsc(t *testing.T) {
 	if !p.busy(turn, now) {
 		t.Fatal("queued after escape")
 	}
+	beforeRestart := turn
+	beforeRestart.StartedAt = p.started.Unix() - 10
+	if p.busy(beforeRestart, now) {
+		t.Error("shutdown from an earlier bridge held mail")
+	}
+	// Escape can end the very turn that busy() was already tracking.
+	p.wait.turn = turn.ID
+	if !p.busy(turn, now) {
+		t.Fatal("ignored escape during a tracked turn")
+	}
+	turn.ID, turn.CompletedAt = "resumed", nil
+	if !p.busy(turn, now) || p.wait.turn != turn.ID {
+		t.Error("queued during the first turn after escape")
+	}
 	turn.Status = "completed"
 	if p.busy(turn, now) || p.busy(codexTurn{}, now) {
 		t.Fatal("lost wake on completion or unknown status")

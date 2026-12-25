@@ -120,23 +120,22 @@ func (p *codexPair) clear(session string) {
 // an unbounded turn whose end we might never observe.
 func (p *codexPair) busy(t codexTurn, now time.Time) bool {
 	w := &p.wait
-	// Esc leaves the queue stopped. Wait for a natural resume instead of
-	// storing a stale wake that would follow the user's next turn.
-	if t.ID != "" && t.Status == "interrupted" && t.CompletedAt != nil {
+	// The first prompt can predate its MCP process by a rounded second.
+	// A previous process shutting down can look just like Escape.
+	if t.ID == "" || t.StartedAt < p.started.Unix()-2 {
+		return false
+	}
+	if t.Status == "interrupted" && t.CompletedAt != nil {
+		// Esc stops queue delivery. Forget the aborted turn so that the
+		// first turn after resume has its own chance to drain the mail.
+		w.turn = ""
+	} else {
+		if t.CompletedAt != nil || (t.Status != "inProgress" && t.Status != "interrupted") ||
+			now.Sub(w.since) >= time.Hour || (w.turn != "" && w.turn != t.ID) {
+			return false
+		}
 		w.turn = t.ID
-		w.next = now.Add(15 * time.Second)
-		return true
 	}
-	// A first prompt can start just before its MCP process. The server
-	// reports the start rounded down to whole seconds.
-	if t.ID == "" || t.CompletedAt != nil || t.StartedAt < p.started.Unix()-2 ||
-		(t.Status != "inProgress" && t.Status != "interrupted") || now.Sub(w.since) >= time.Hour {
-		return false
-	}
-	if w.turn != "" && w.turn != t.ID {
-		return false
-	}
-	w.turn = t.ID
 	delays := [...]time.Duration{5, 15, 30, 60}
 	w.next = now.Add(delays[min(w.probes, len(delays)-1)] * time.Second)
 	w.probes++
@@ -186,6 +185,9 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 	snap := h.inspectQueue(ctx, session, p, p.timeouts < 2)
 	if snap.timeout {
 		p.timeouts++
+		if p.timeouts == 2 {
+			s.log.Printf("Codex status timed out twice. Skipping turn checks until this bridge restarts.")
+		}
 	} else if snap.turn.ID != "" {
 		p.timeouts = 0
 	}
