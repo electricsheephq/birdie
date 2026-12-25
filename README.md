@@ -537,9 +537,9 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
 `PUT /v1/sessions/{id}/hold`, and for the board `GET|POST /v1/board`,
 `GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
-`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`.
-`GET /v1/guide?section=NAME` answers `{"text": ...}` with a section of the guide. With `view=text`
+`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`. With `view=text`
 the board's routes, except the roles, answer `{"text": ...}` as a tool shows it.
+`GET /v1/guide?section=NAME` answers `{"text": ...}` with one section of the guide.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
