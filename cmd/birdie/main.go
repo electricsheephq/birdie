@@ -60,6 +60,7 @@ Usage:
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
   birdie session reply-lift AGENT[/NAME] [on|off|inherit]
   birdie session triage AGENT[/NAME] [on|off|inherit]
+  birdie session fyi-wait AGENT[/NAME] [off|DURATION|inherit]
   birdie session pull-only ADDRESS on|off
   birdie session hold ADDRESS [45m|15:30|clear]
   birdie send --as NAME --to AGENT[/SESSION] [--thread ID] [--context TEXT] [--wanted TEXT] MESSAGE
@@ -332,7 +333,7 @@ func runMCP(ctx context.Context, args []string) error {
 
 func session(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | reply-lift AGENT[/NAME] [on|off|inherit] | triage AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off | hold ADDRESS [45m|15:30|clear]")
+		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | reply-lift AGENT[/NAME] [on|off|inherit] | triage AGENT[/NAME] [on|off|inherit] | fyi-wait AGENT[/NAME] [off|DURATION|inherit] | pull-only ADDRESS on|off | hold ADDRESS [45m|15:30|clear]")
 	}
 	st, err := store.Open(defaultDB())
 	if err != nil {
@@ -345,6 +346,9 @@ func session(ctx context.Context, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "triage" {
 		return sessionTriage(ctx, b, st, args[1:])
+	}
+	if len(args) > 0 && args[0] == "fyi-wait" {
+		return sessionFYIWait(ctx, b, st, args[1:])
 	}
 	return sessionCmd(ctx, b, func(agent, name string) error {
 		if err := st.SetAgentConfig(ctx, agent, "default_session", name); err != nil {
@@ -503,6 +507,55 @@ func sessionTriage(ctx context.Context, b *bus.Bus, st *store.SQLite, args []str
 		return err
 	}
 	fmt.Printf("%s: triage is %s\n", addr, a.TriageSetting(addr.Session))
+	printSessionSettingCoverage(addr.Session, covers)
+	return nil
+}
+
+func sessionFYIWait(ctx context.Context, b *bus.Bus, st *store.SQLite, args []string) error {
+	usage := errors.New("usage: birdie session fyi-wait AGENT[/NAME] [off|DURATION|inherit] (DURATION is from 1h to 12h; omit the value to read; inherit requires a session name or address)")
+	if len(args) < 1 || len(args) > 2 {
+		return usage
+	}
+	addr, err := bus.ParseAddress(args[0])
+	if err != nil || !bus.ValidName(addr.Agent) || addr.Node != "" {
+		return usage
+	}
+	var covers []bus.Session
+	if addr.Session != "" {
+		a, err := st.GetAgent(ctx, addr.Agent)
+		if err != nil {
+			return err
+		}
+		name, sessions, err := b.UnrankedTarget(ctx, a, addr)
+		if err != nil {
+			if prefix, ok := strings.CutSuffix(err.Error(), "set unranked mail for "+addr.Agent+" instead"); ok {
+				return fmt.Errorf("%sset fyi wait for %s instead", prefix, addr.Agent)
+			}
+			return err
+		}
+		addr.Session, addr.ID, covers = name, "", sessions
+	}
+	if len(args) == 2 {
+		value := args[1]
+		if value == "inherit" && addr.Session != "" {
+			value = ""
+		} else if _, err := bus.ParseFYIWait(value); err != nil {
+			return usage
+		}
+		if err := st.SetAgentConfig(ctx, addr.Agent, bus.FYIWaitKey(addr.Session), value); err != nil {
+			return fmt.Errorf("set fyi wait for %q: %w", addr, err)
+		}
+	}
+	a, err := st.GetAgent(ctx, addr.Agent)
+	if err != nil {
+		return err
+	}
+	if wait := a.FYIWait(addr.Session); wait > 0 {
+		fmt.Printf("%s: fyi wait is %s\n", addr, wait)
+		fmt.Println("a p3 fyi or status that needs no reply waits up to that long for other mail to go along with, where birdie holds p3 for a digest (Claude Code and Hermes)")
+	} else {
+		fmt.Printf("%s: fyi wait is off\n", addr)
+	}
 	printSessionSettingCoverage(addr.Session, covers)
 	return nil
 }
