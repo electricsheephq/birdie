@@ -254,6 +254,12 @@ func (c *Client) Unread(ctx context.Context) (int, error) {
 	return out.Unread, c.do(ctx, http.MethodGet, path, nil, &out)
 }
 
+// Urgent counts the waiting mail no digest holds: p0, p1 and unranked.
+func (c *Client) Urgent(ctx context.Context) (int, error) {
+	var out struct{ Urgent int }
+	return out.Urgent, c.do(ctx, http.MethodGet, "/v1/unread?urgent=1&session="+url.QueryEscape(c.Session()), nil, &out)
+}
+
 // ReportSession tells the bus this session is running.
 func (c *Client) ReportSession(ctx context.Context, id string, in bus.SessionInput) (pullOnly bool, err error) {
 	out, err := c.ReportSessionState(ctx, id, in)

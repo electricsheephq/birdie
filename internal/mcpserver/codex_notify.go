@@ -33,63 +33,90 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	}
 	// A turn may end without reading its reminder. Retry only when mail
 	// is still due, and at most once per hour for an unanswered reminder.
-	if h.pending == session && time.Since(h.pendingAt) >= time.Hour {
-		h.pending = ""
+	if h.pending == session && codexNow().Sub(h.pendingAt) >= time.Hour {
+		h.pending, h.overdue = "", true
+	}
+	poll, cancel := context.WithTimeout(ctx, codexPollLimit)
+	defer cancel()
+	paused, urgent := h.paused(), 0
+	if paused {
+		if h.pair != nil && h.pair.wait.session == session {
+			s.pairReminder(ctx, h, session, conv) // only keeps its hint fresh
+		}
+		n, ok, err := s.news(poll, h)
+		if err != nil || !ok {
+			return nil, err
+		}
+		urgent = n
 	}
 	at := bus.Turn
-	if h.pending == session {
+	if h.pending == session || paused {
 		// Keep the urgent lane open without reclaiming ordinary replies.
 		at = bus.Midturn
 	}
-	msgs, err := s.c.PushInboxAt(ctx, 0, at)
-	if err == nil && len(msgs) == 0 && h.pair != nil && h.pending != session {
-		h.pair.clear(session)
-	}
-	if err != nil || len(msgs) == 0 {
+	msgs, err := s.c.PushInboxAt(poll, 0, at)
+	if err != nil {
 		return nil, err
 	}
 	b := s.newBatch(ctx)
-	var direct []bus.Message
+	var direct, given []bus.Message
 	var remind bool
 	for _, m := range msgs {
+		failed, due := h.urgentState(m.ID)
 		switch {
-		case m.Priority == "p0" || s.wasPushed(m.ID):
+		case due && !s.wasPushed(m.ID) && s.inspectQueue(ctx, h, session, nil, false, messageHeader(m)).found:
+			// The try that failed did hand it over.
+			s.remember(m, conv)
+			b.ack(m)
+		case m.Priority == "p0" && (due || !failed) || s.wasPushed(m.ID):
 			direct = append(direct, m)
 		case s.check(session, conv) == nil && s.route(m):
 			// A matching wait_for_reply owns this lease.
 		default:
 			b.nack(m)
-			if !s.focusHeld(session, m) {
+			given = append(given, m)
+			if !failed && !s.focusHeld(session, m) {
 				remind = true
 			}
 		}
 	}
-	if h.pair != nil && !b.stalled && (!remind || s.pullOnly.Load()) {
+	h.looked(msgs, given, urgent)
+	if h.pair != nil && at == bus.Turn && !b.stalled && (!remind || s.pullOnly.Load()) {
 		h.pair.clear(session)
 	}
 	// Queue urgent bodies before a reminder if they arrived together.
 	// The ordinary messages will still be waiting on the next poll.
-	if remind && len(direct) == 0 && !b.stalled && h.pending != session && !s.pullOnly.Load() && s.check(session, conv) == nil {
+	if remind && len(direct) == 0 && !b.stalled && at == bus.Turn && !s.pullOnly.Load() && s.check(session, conv) == nil {
 		if h.pair != nil && s.pairReminder(ctx, h, session, conv) {
 			return nil, nil
 		}
-		queued := h.noticeQueued(ctx, session)
+		found := s.inspectQueue(ctx, h, session, nil, false, "").own
 		if err := s.check(session, conv); err != nil {
 			return nil, err
 		}
 		if s.pullOnly.Load() {
 			return nil, nil
 		}
-		if !queued {
+		if !found {
 			if err := h.queue(ctx, session, h.notice()); err != nil {
 				s.log.Printf("Codex inbox reminder: %v", err)
+				h.failed()
 				return nil, nil
 			}
 		}
-		h.pending = session
-		h.pendingAt = time.Now()
+		s.reminded(h, session, codexNow(), found)
 	}
 	return direct, nil
+}
+
+// reminded notes a reminder just queued, or found in the queue. One stuck there
+// is logged once: nothing else says that this chat doesn't get to its mail.
+func (s *Server) reminded(h *codexHost, session string, at time.Time, found bool) {
+	if found && h.overdue && !h.stuck {
+		s.log.Printf("A reminder has been in Codex's queue for over an hour. Not adding a second one.")
+	}
+	h.stuck = found && (h.stuck || h.overdue)
+	h.pending, h.pendingAt, h.overdue = session, at, false
 }
 
 func (h *codexHost) notice() string {

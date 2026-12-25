@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -465,16 +466,17 @@ const maxPushBytes = 100 << 10
 
 // PushText is what a push puts into a conversation for m.
 func PushText(m bus.Message) string {
-	return pushTextLimit(m, maxPushBytes, MessageText(m))
+	return pushTextLimit(m, maxPushBytes, MessageText(m), "birdie")
 }
 
-func pushTextLimit(m bus.Message, limit int, text string) string {
+// server names the MCP server whose tools the text sends the reader to.
+func pushTextLimit(m bus.Message, limit int, text, server string) string {
 	if m.ContentBytes > 0 || len(text) > limit {
 		answer := ", and answer with"
 		if quiet := noReplyNeeded(m); quiet != "" {
 			answer = ". " + quiet + " To reply, use"
 		}
-		pointer := fmt.Sprintf("%s\nThis message is too long to show here (%d bytes). Read it with the birdie get_thread tool%s send_message, in_reply_to %q.", messageHeader(m), max(m.ContentBytes, len(m.Content)), answer, m.ID)
+		pointer := fmt.Sprintf("%s\nThis message is too long to show here (%d bytes). Read it with the %s get_thread tool%s send_message, in_reply_to %q.", messageHeader(m), max(m.ContentBytes, len(m.Content)), server, answer, m.ID)
 		if via := m.SentVia(); via != "" {
 			pointer += "\n" + defangMessage.Replace(via)
 		}
@@ -506,12 +508,20 @@ type codexHost struct {
 	inboxMu    sync.Mutex // serialize the notify probe and check_inbox
 	pending    string     // session with a queued reminder
 	pendingAt  time.Time
+	overdue    bool     // the reminder went unread for an hour
+	stuck      bool     // and was still queued then, which was logged
+	checkFails []string // why the queue check failed, as logged
 	pair       *codexPair
 	noPush     bool
 	fallback   SessionInfo
 
 	mu     sync.Mutex
 	thread string
+
+	subagent bool               // unbound, and the last call came from a subagent
+	retry    backoff            // after a failed queue or read, until a read works
+	urgent   map[string]backoff // p0s whose push failed, by message id
+	seen     int                // urgent mail that isn't news (see news)
 }
 
 func (h *codexHost) current() string {
@@ -536,7 +546,17 @@ func (h *codexHost) Session() SessionInfo {
 	if t := h.current(); t != "" {
 		info.ID = t
 	}
+	if h.unbound() {
+		return SessionInfo{} // the chat has a bridge of its own
+	}
 	return info
+}
+
+// unbound says that this bridge belongs to a subagent, not to the main chat.
+func (h *codexHost) unbound() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.subagent
 }
 
 func (h *codexHost) Tier() string {
@@ -559,11 +579,12 @@ func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus
 		// Reserve room for UTF-16 command-line quoting, even for the first member.
 		limit = 14 << 10
 	}
+	server := cmp.Or(h.serverName, "birdie")
 	text := make([]string, len(msgs))
 	for i, m := range msgs {
 		body := strings.TrimSpace(strings.TrimPrefix(m.Content, "QUEUE TASK · "))
 		quiet := m.Meta["kind"] == "result" && m.Priority != "p0" && m.Meta["wanted"] == "" && m.Meta["proceed_at"] == "" && strings.HasPrefix(body, "No reply needed.")
-		text[i] = pushTextLimit(m, limit, messageText(m, quiet))
+		text[i] = pushTextLimit(m, limit, messageText(m, quiet, server), server)
 	}
 	text = claimFrame(msgs, text, limit)
 	frame := codexFrame(msgs[:len(text)], text)
@@ -571,8 +592,12 @@ func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus
 		frame = "Birdie MCP server " + h.serverName + ". Use this server for replies.\n" + frame
 	}
 	if err := h.queue(ctx, session, frame); err != nil {
+		if !errors.Is(err, ErrOtherConversation) {
+			h.failed(msgs[:len(text)]...)
+		}
 		return nil, nil, err
 	}
+	h.recovered()
 	return msgs[:len(text)], msgs[len(text):], nil
 }
 
@@ -617,21 +642,33 @@ func (h *codexHost) queue(ctx context.Context, session, text string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text)
 	cmd.Dir = h.fallback.Cwd
-	if out, err := cmd.CombinedOutput(); err != nil {
+	cmd.WaitDelay = codexWaitDelay
+	// ErrWaitDelay is a success whose output a child process kept open.
+	if out, err := cmd.CombinedOutput(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("codex queue: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 func (h *codexHost) Observe(meta json.RawMessage) {
-	if id := codexConversation(meta); id != "" {
-		h.mu.Lock()
+	id, sub := codexConversation(meta)
+	if id == "" {
+		return
+	}
+	cur := h.current()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// A subagent can use its root chat's bridge. On a bridge of its own it must
+	// not bind: two bridges would remind one chat, and the first to exit end it.
+	h.subagent = sub && h.thread == "" && cur != id
+	if !h.subagent {
 		h.thread = id
-		h.mu.Unlock()
 	}
 }
 
-func codexConversation(meta json.RawMessage) string {
+// codexConversation is the root conversation that made a call, and whether the
+// call came from one of its subagents, whose thread id differs.
+func codexConversation(meta json.RawMessage) (id string, sub bool) {
 	var m struct {
 		Turn struct {
 			SessionID string `json:"session_id"`
@@ -641,15 +678,10 @@ func codexConversation(meta json.RawMessage) string {
 		ThreadID  string `json:"threadId"`
 	}
 	if json.Unmarshal(meta, &m) != nil {
-		return ""
+		return "", false
 	}
-	// The session id is the root conversation; a subagent's thread id differs.
-	for _, id := range []string{m.Turn.SessionID, m.SessionID, m.Turn.ThreadID, m.ThreadID} {
-		if id != "" {
-			return id
-		}
-	}
-	return ""
+	session, thread := cmp.Or(m.Turn.SessionID, m.SessionID), cmp.Or(m.Turn.ThreadID, m.ThreadID)
+	return cmp.Or(session, thread), session != "" && thread != "" && session != thread
 }
 
 // GrokHooksPath is where `birdie setup grok` puts its hooks.

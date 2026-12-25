@@ -23,7 +23,7 @@ func (s *Server) registerCodex(ctx context.Context, p callParams) any {
 	if len(p.Arguments) > 0 && (json.Unmarshal(p.Arguments, &args) != nil || len(args) != 0) {
 		return toolText("register_session takes no arguments.", true)
 	}
-	id := codexConversation(p.Meta)
+	id, _ := codexConversation(p.Meta)
 	if id == "" {
 		return toolText("Codex did not identify this conversation.", true)
 	}
@@ -34,8 +34,12 @@ func (s *Server) registerCodex(ctx context.Context, p callParams) any {
 		h.mu.Unlock()
 		return toolText("This bridge is already serving another conversation.", true)
 	}
-	h.thread = id
 	h.mu.Unlock()
+	h.Observe(p.Meta)
+	if h.unbound() {
+		s.syncSessionLocked(ctx, h)
+		return toolText("This is a subagent's own bridge. Messages go to the main chat.", true)
+	}
 	// SessionStart and UserPromptSubmit can fire on the same turn.
 	if s.c.Session() != id || !s.reported {
 		s.syncSessionLocked(ctx, h)
