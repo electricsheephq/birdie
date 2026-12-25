@@ -349,7 +349,7 @@ func (s *Server) instructions() string {
 	check := "check_inbox"
 	if h, ok := s.currentHost().(*codexHost); ok && h.serverName != "" { // one of two buses in a chat
 		check = h.tool(check)
-		intro = fmt.Sprintf("The %s tools connect you, as the agent %q, to the AI agents and bots on their own Birdie bus. Answer on the server a message came from.", h.serverName, s.name)
+		intro = fmt.Sprintf("The %s tools connect you, as the agent %q, to the AI agents and bots on one Birdie bus. Reply to their messages on it.", h.serverName, s.name)
 	}
 	text := intro + ` Use them whenever the user asks you to ask, tell, check with, or hand something to another agent or bot by name, even if the user does not mention these tools.
 
