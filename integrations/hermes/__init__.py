@@ -68,6 +68,8 @@ PULL_RETRY_SECONDS = 600
 # Hermes queues pushes in order, but each is admitted by a task of its own, so two made close
 # together can swap. One pushed at least this long before a push that a turn shows was dropped.
 DROPPED_SECONDS = 60
+# After the owner finishes, let Hermes start the next turn before checking the queue.
+FIFO_GRACE_SECONDS = 15
 # This run of Hermes. Kept on sys, because a plugin reload loads this module again; a process id
 # can be the same after a restart.
 PROCESS = sys.__dict__.setdefault("_birdie_process", uuid.uuid4().hex)
@@ -710,6 +712,11 @@ class Conversation:
         # Pushed and accepted by Hermes, but no turn has shown them yet:
         # message id -> (message, initial idle deadline). Still claimed.
         self.pending = {}
+        # Only this run knows when inject_message returned success. A reservation made
+        # before it returned, or a claim restored after a restart, isn't evidence.
+        self.accepted_at = {}
+        self.last_owner_end = float("-inf")
+        self.overtaken_before = float("-inf")  # pushes accepted by this time may have been skipped
         self.unsettled = {}  # shown but still claimed, until the turn settles
         self.give_backs = {}  # message id -> number of turns that gave it back
         # Given back because no turn showed them in time. A turn can still show
@@ -994,6 +1001,11 @@ class Network:
         with self.lock, conversation.lock:
             for message in taken:
                 conversation.pending.pop(message["id"], None)
+            for ident in conversation.accepted_at.keys() - conversation.pending.keys():
+                del conversation.accepted_at[ident]
+            for message in accepted:
+                if message["id"] in conversation.pending:
+                    conversation.accepted_at[message["id"]] = time.monotonic()
             record = conversation.restart_record
             if record is None:
                 return
@@ -1209,6 +1221,11 @@ class Network:
         if self.closed.is_set():
             return None
         try:
+            # Detached reviews can share the chat's id. They neither replace its
+            # running turn nor mean that Hermes has advanced its input queue.
+            if (not parent_session_id and platform not in NOT_SESSIONS
+                    and (self.optional("fork_origin") or self.optional("in_delegated_child"))):
+                return None
             text = turn_text(kwargs.get("user_message"))
             turn_id = kwargs.get("turn_id") or ""
             keep_warm = is_keep_warm(text)
@@ -1299,6 +1316,9 @@ class Network:
         with self.lock:
             conversation = self.conversations.get(self.sessions.get(session_id))
         if conversation is not None:
+            if conversation.is_session and (self.optional("fork_origin") or self.optional("in_delegated_child")):
+                return
+            owner_input = not self.optional("turn_origin")
             settlements = []
             with conversation.lock:
                 owner, turn = conversation.quiet_owner
@@ -1308,8 +1328,18 @@ class Network:
                 if running is not None and (not turn_id or not running[0] or running[0] == turn_id):
                     del conversation.running_turns[session_id]
                     conversation.last_turn_end = time.monotonic()
-                    if conversation.owner_turns.pop(session_id, None) is not None:
+                    finished = conversation.owner_turns.pop(session_id, None)
+                    if finished is not None:
                         conversation.owner_at = int(time.time() * 1000)
+                        # Two owner turns can be ahead of the push. Time spent
+                        # working on the first isn't a gap in the input queue.
+                        # A second push may run just before the user input that
+                        # broke the wait, so compare only the owner's turns.
+                        before = finished[1] - DROPPED_SECONDS
+                        if (turn_id and finished[0] == turn_id and owner_input and not failed
+                                and not interrupted and conversation.last_owner_end <= before):
+                            conversation.overtaken_before = max(conversation.overtaken_before, before)
+                        conversation.last_owner_end = conversation.last_turn_end
                 for ident, claim in list(conversation.unsettled.items()):
                     if claim.matches(session_id, turn_id):
                         # Hermes doesn't run a cut-off turn again, and neither does birdie: it may have
@@ -1869,13 +1899,27 @@ class Network:
                     and cutoff >= conversation.last_turn_end + PENDING_SECONDS)
             late = [message for message, deadline in conversation.pending.values()
                     if (idle and cutoff >= deadline) or cutoff >= deadline + MAX_PENDING_SECONDS - PENDING_SECONDS]
-            for message in late:
+            # A push can die before its first model request and leave no hook.
+            # Apply the same ordering margin as confirm_shown, but only once and
+            # only after a later chat turn finished and the FIFO had time to drain.
+            retry = []
+            if (not late and conversation.is_session and conversation.wake and not conversation.pull_only
+                    and not self.closed.is_set() and not conversation.closed.is_set()
+                    and not conversation.running_turns and not conversation.quiet()
+                    and cutoff >= conversation.last_turn_end + FIFO_GRACE_SECONDS):
+                retry = [message for ident, (message, _) in conversation.pending.items()
+                         if ident not in conversation.expired
+                         and conversation.accepted_at.get(ident, float("inf")) <= conversation.overtaken_before]
+            for message in late or retry:
                 del conversation.pending[message["id"]]
                 conversation.expired[message["id"]] = True
             while len(conversation.expired) > MAX_DELIVERED:
                 conversation.expired.popitem(last=False)
             if late:
                 conversation.fall_back_to_pull("a push was not shown in time", queued=True)
+        if retry:
+            self.give_back(retry, timeout=CONFIRM_SECONDS)
+            self.save_pending(conversation)
         if not late:
             return
         log.warning("birdie: Hermes accepted %d pushed message(s) that no turn showed in time; "

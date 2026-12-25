@@ -1055,6 +1055,137 @@ class PushRetryTest(PluginCase):
         self.end_turn(completed=True, turn_exit_reason="text_response(finish_reason=stop)")
         self.assertEqual((status(ident), self.told(ident)), ("delivered", []))
 
+    def test_a_later_user_turn_recovers_unseen_mail_without_another_push(self):
+        first, second = self.push("p1"), self.push("p1")
+        self.end_turn("owner", completed=True)
+        # Hermes ended the pushed turn before pre_llm_call. No hook announced it.
+        self.clock += 100
+        self.turn(self.ctx, turn_id="human", user_message="continue")
+        self.clock += 90
+        self.end_turn("stale", completed=True)
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(first), "claimed")
+        self.end_turn("human", completed=True)
+        self.network.expire_pending(self.conversation)
+        self.assertEqual(status(first), "claimed")
+        self.clock += 25
+        self.beat()
+        self.assertEqual((status(first), status(second)), ("queued", "queued"))
+        self.assertTrue(self.conversation.wake)
+        for claim in self.network.bus.inbox(self.conversation.id):
+            self.network.deliver(self.conversation, claim)
+        self.assertEqual(len(self.ctx.injected), 4)
+        # Another owner turn mustn't create a loop if a retry also waits.
+        self.clock += 100
+        self.turn(self.ctx, turn_id="next", user_message="one more")
+        self.end_turn("next", completed=True)
+        self.clock += 30
+        self.beat()
+        self.assertEqual((status(first), status(second)), ("claimed", "claimed"))
+        for i, (_, text) in enumerate(self.ctx.injected[2:]):
+            self.turn(self.ctx, turn_id=str(i), user_message=text)
+            self.end_turn(str(i), completed=True)
+        self.assertEqual((status(first), status(second)), ("delivered", "delivered"))
+
+    def test_a_second_push_queued_with_the_first_does_not_hide_the_skipped_one(self):
+        first, second = self.push("p1"), self.push("p1")
+        self.end_turn("owner", completed=True)
+        self.clock += 100
+        # The user released the wait. The next push ahead of the user's
+        # input went through, too close to the first to establish ordering.
+        self.show()
+        self.end_turn(completed=True)
+        self.turn(self.ctx, turn_id="human", user_message="continue")
+        self.end_turn("human", completed=True)
+        self.clock += 25
+        self.beat()
+        self.assertEqual((status(first), status(second)), ("queued", "delivered"))
+
+    def test_two_user_turns_leave_a_waiting_push_time_to_start(self):
+        ident = self.push("p1")
+        self.end_turn("owner", completed=True)
+        self.clock += 2
+        for turn in ("first", "second"):
+            self.turn(self.ctx, turn_id=turn, user_message="working")
+            self.clock += 100
+            self.beat()
+            self.end_turn(turn, completed=True)
+            self.clock += 3
+            self.beat()
+            self.assertEqual(status(ident), "claimed")
+        # Both owner turns were already in line. After them the push itself
+        # can still wait on a review before reaching its first model request.
+        self.clock += 100
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+        self.show()
+        self.end_turn(interrupted=True)
+        self.clock += 90
+        self.beat()
+        self.assertEqual(status(ident), "delivered")
+        self.assertEqual(len(self.ctx.injected), 1)
+
+    def test_a_background_review_neither_triggers_nor_holds_up_recovery(self):
+        ident = self.push("p1")
+        self.end_turn("owner", completed=True)
+        self.clock += 100
+        self.ctx.fork_origin = lambda: "background_review"
+        self.turn(self.ctx, turn_id="review", user_message="review")
+        self.end_turn("review", completed=True)
+        self.clock += 30
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+        self.ctx.fork_origin = lambda: ""
+        self.turn(self.ctx, turn_id="human", user_message="hello")
+        self.ctx.fork_origin = lambda: "background_review"
+        self.turn(self.ctx, turn_id="long-review", user_message="review")
+        self.ctx.fork_origin = lambda: ""
+        self.end_turn("human", completed=True)
+        self.clock += 30
+        self.beat()
+        self.assertEqual(status(ident), "queued")
+
+    def test_a_turn_cannot_overtake_mail_accepted_while_it_was_running(self):
+        ident = self.push("p1")
+        self.clock += 100
+        self.end_turn("owner", completed=True)
+        self.clock += 30
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+
+    def test_a_turn_before_injection_returns_and_a_nearby_turn_prove_nothing(self):
+        def inject(*args, **kwargs):
+            self.clock += 100
+            self.turn(self.ctx, turn_id="during", user_message="still here")
+            self.end_turn("during", completed=True)
+            return True
+
+        with mock.patch.object(self.ctx, "inject_message", inject):
+            ident = self.push("p1")
+        self.clock += 30
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+        self.turn(self.ctx, turn_id="near", user_message="hello")
+        self.end_turn("near", completed=True)
+        self.clock += 90
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+
+    def test_helpers_and_process_notifications_do_not_advance_the_chat_queue(self):
+        ident = self.push("p1")
+        self.end_turn("owner", completed=True)
+        self.clock += 100
+        self.ctx.in_delegated_child = lambda: True
+        self.turn(self.ctx, turn_id="helper", user_message="working")
+        self.end_turn("helper", completed=True)
+        self.ctx.in_delegated_child = lambda: False
+        self.ctx.turn_origin = lambda: "process_notification"
+        self.turn(self.ctx, turn_id="notice", user_message="finished")
+        self.end_turn("notice", completed=True)
+        self.clock += 90
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+
     def test_a_push_hermes_dropped_comes_back_when_a_later_one_is_shown(self):
         dropped = self.push()
         self.clock += plugin.DROPPED_SECONDS
