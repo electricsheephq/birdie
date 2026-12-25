@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiFailure } from '../api/client';
-import { FINISHED, useBoard, useBoardSearch, useJob } from '../api/hooks';
+import { BOARD_OLD, FINISHED, useBoard, useBoardSearch, useJob } from '../api/hooks';
 import type { BoardSearch, Decision, Job, JobState, Post } from '../api/types';
 import { Loading, Skeleton } from '../components/Signal';
 import { InstallCommand, TextField } from '../ds';
@@ -243,12 +243,15 @@ function Owner({ job: j }: { job: Job }) {
   );
 }
 
-/** Says that what's on screen, from at, is old: the last try to refresh it failed. */
+/** Says that what's on screen, from at, is old: the last try to refresh it failed, or none has
+ *  finished for a while. A request can also hang, for example when other tabs use up the browser's
+ *  connections, and then it never fails. */
 function Old({ asked, at, now }: { asked: { error: Error | null; failureReason: Error | null }; at: number; now: number }) {
-  if (!asked.error && !asked.failureReason) return null;
+  const failed = asked.error || asked.failureReason;
+  if (!failed && now - at < BOARD_OLD) return null;
   return (
     <p className="board-old" role="status">
-      <strong>What you see is old,</strong> from {clock(new Date(at).toISOString(), now)}. Refreshing it failed. This page keeps trying.
+      <strong>What you see is old,</strong> from {clock(new Date(at).toISOString(), now)}. {failed ? 'Refreshing it failed.' : 'There is no answer yet.'} This page keeps trying.
     </p>
   );
 }

@@ -61,6 +61,8 @@ export function useTools(enabled: boolean) {
 
 // The event stream carries messages and sessions, not board changes, so the board is asked again.
 const BOARD_REFETCH = 15000;
+/** Older than this, what the board shows may be wrong: three refreshes in a row brought nothing. */
+export const BOARD_OLD = 3 * BOARD_REFETCH;
 
 // What needs somebody comes first.
 const OPEN: JobState[] = ['waiting', 'running', 'ready'];
