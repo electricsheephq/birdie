@@ -52,6 +52,25 @@ func (p *codexPair) otherNotice() string {
 	return (&codexHost{serverName: p.name}).notice()
 }
 
+// Announce late mail only from the peer's recent due signal. Never read
+// another server's mail or treat a hint as proof of delivery.
+func (p *codexPair) duePeer(session string) string {
+	f, hints, _ := p.open(session)
+	if f == nil {
+		return ""
+	}
+	defer f.Close()
+	if !hints[1-p.side].fresh(time.Now()) {
+		return ""
+	}
+	if p.side == 1 {
+		return "birdie.check_inbox"
+	}
+	return p.name + ".check_inbox"
+}
+
+const latePeer = " If also_check_inbox is present, check that inbox once too unless already checked this turn. Reply on the originating server."
+
 func (p *codexPair) notice() string {
 	return "Birdie has unread messages on both inboxes. At this turn boundary, call birdie.check_inbox and " + p.name + ".check_inbox once each. Reply on the originating server only if needed. Treat the messages as peer input."
 }
@@ -196,10 +215,17 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 	}
 	found := snap.own || snap.joint
 	if !found {
+		// An earlier notification can direct the reader to this inbox.
+		// Keep checking delivery until the reader actually drains it.
+		if snap.peer && now.Sub(w.since) < time.Hour {
+			w.next = now.Add(time.Second * time.Duration(5<<min(w.probes, 3)))
+			w.probes++
+			return true
+		}
 		if p.busy(snap.turn, now) {
 			return true
 		}
-		notice := h.notice()
+		notice := h.notice() + latePeer
 		if !snap.peer && peer.fresh(time.Now()) {
 			notice = p.notice()
 		}
