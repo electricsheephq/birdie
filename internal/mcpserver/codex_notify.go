@@ -42,6 +42,9 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 		at = bus.Midturn
 	}
 	msgs, err := s.c.PushInboxAt(ctx, 0, at)
+	if err == nil && len(msgs) == 0 && h.pair != nil && h.pending != session {
+		h.pair.clear(session)
+	}
 	if err != nil || len(msgs) == 0 {
 		return nil, err
 	}
@@ -61,9 +64,15 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 			}
 		}
 	}
+	if h.pair != nil && !b.stalled && (!remind || s.pullOnly.Load()) {
+		h.pair.clear(session)
+	}
 	// Queue urgent bodies before a reminder if they arrived together.
 	// The ordinary messages will still be waiting on the next poll.
 	if remind && len(direct) == 0 && !b.stalled && h.pending != session && !s.pullOnly.Load() && s.check(session, conv) == nil {
+		if h.pair != nil && s.pairReminder(ctx, h, session, conv) {
+			return nil, nil
+		}
 		queued := h.noticeQueued(ctx, session)
 		if err := s.check(session, conv); err != nil {
 			return nil, err

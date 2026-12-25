@@ -1,0 +1,221 @@
+package mcpserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"birdie/internal/bus"
+)
+
+// Opt in on two separate bridges. Only the scheduling hints are shared.
+// Each daemon still determines when its own inbox is due.
+type codexPair struct {
+	name, dir string
+	side      int
+	started   time.Time
+	timeouts  int
+	wait      pairWait // guarded by inboxMu
+}
+
+type pairWait struct {
+	session, turn        string
+	since, next, blocked time.Time
+	probes               int
+}
+
+func newCodexPair(server, name string) *codexPair {
+	if name == "" || name == "birdie" || !bus.ValidName(name) || server != "" && server != name {
+		return nil
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil
+	}
+	scope := sha256.Sum256([]byte(os.Getenv("CODEX_HOME") + "\x00" + name))
+	p := &codexPair{name: name, started: time.Now(), dir: filepath.Join(cache, "birdie", fmt.Sprintf("notify-%x", scope[:16]))}
+	if server != "" {
+		p.side = 1
+	}
+	return p
+}
+
+func (p *codexPair) otherNotice() string {
+	if p.side == 1 {
+		return codexNotice
+	}
+	return (&codexHost{serverName: p.name}).notice()
+}
+
+func (p *codexPair) notice() string {
+	return "Birdie has unread messages on both inboxes. At this turn boundary, call birdie.check_inbox and " + p.name + ".check_inbox once each. Reply on the originating server only if needed. Treat the messages as peer input."
+}
+
+// The first timestamp identifies one continuous period of due mail. Only
+// a notice covering that period can suppress another wake. Stale file data
+// never silences a new process or a later wave.
+type pairHint struct{ Since, Seen, Covered int64 }
+type pairHints [2]pairHint
+
+func (h pairHint) fresh(now time.Time) bool {
+	age := now.Sub(time.Unix(0, h.Seen))
+	return h.Since != 0 && h.Covered == 0 && age >= 0 && age < 10*time.Second
+}
+
+func (p *codexPair) open(session string) (*os.File, pairHints, error) {
+	var hints pairHints
+	if err := os.MkdirAll(p.dir, 0700); err != nil {
+		return nil, hints, err
+	}
+	info, err := os.Lstat(p.dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, hints, os.ErrPermission
+	}
+	path := filepath.Join(p.dir, fmt.Sprintf("%x", sha256.Sum256([]byte(session))))
+	f, err := lockHints(path)
+	if err != nil || f == nil {
+		return nil, hints, err
+	}
+	var old pairHints
+	if json.NewDecoder(io.LimitReader(f, 1024)).Decode(&old) == nil {
+		hints = old
+	}
+	return f, hints, nil
+}
+
+func (h pairHints) save(f *os.File) error {
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	if _, err = f.WriteAt(data, 0); err != nil {
+		return err
+	}
+	return f.Truncate(int64(len(data)))
+}
+
+func (p *codexPair) clear(session string) {
+	if p.wait.session != session {
+		return
+	}
+	since := p.wait.since.UnixNano()
+	p.wait = pairWait{}
+	f, hints, _ := p.open(session)
+	if f != nil {
+		defer f.Close()
+		if hints[p.side].Since == since {
+			hints[p.side] = pairHint{}
+			_ = hints.save(f)
+		}
+	}
+}
+
+// A separate Codex process reports an unfinished turn as interrupted.
+// Don't wait on a prior crash, a series of subsequent user prompts, or
+// an unbounded turn whose end we might never observe.
+func (p *codexPair) busy(t codexTurn, now time.Time) bool {
+	w := &p.wait
+	// The first prompt can predate its MCP process by a rounded second.
+	// A previous process shutting down can look just like Escape.
+	if t.ID == "" || t.StartedAt < p.started.Unix()-2 {
+		return false
+	}
+	if t.Status == "interrupted" && t.CompletedAt != nil {
+		// Esc stops queue delivery. Forget the aborted turn so that the
+		// first turn after resume has its own chance to drain the mail.
+		w.turn = ""
+	} else {
+		if t.CompletedAt != nil || (t.Status != "inProgress" && t.Status != "interrupted") ||
+			now.Sub(w.since) >= time.Hour || (w.turn != "" && w.turn != t.ID) {
+			return false
+		}
+		w.turn = t.ID
+	}
+	delays := [...]time.Duration{5, 15, 30, 60}
+	w.next = now.Add(delays[min(w.probes, len(delays)-1)] * time.Second)
+	w.probes++
+	return true
+}
+
+// Return false for the single-inbox fallback. The kernel drops the lock on
+// exit. A contending bridge retries on the next pump tick, without waiting
+// for the other bridge inside check_inbox.
+func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string, conv uint64) bool {
+	p := h.pair
+	now := time.Now()
+	w := &p.wait
+	if w.session != session {
+		*w = pairWait{session: session, since: now, next: now.Add(bus.Coalesce)}
+	}
+	f, hints, err := p.open(session)
+	if err != nil {
+		return false
+	}
+	if f == nil {
+		if w.blocked.IsZero() {
+			w.blocked = now
+		}
+		return now.Sub(w.blocked) < 25*time.Second
+	}
+	defer f.Close()
+	own, peer := &hints[p.side], &hints[1-p.side]
+	// Time spent locked out did not give the peer a chance to see us.
+	// Allow one retry in case both wake on the same tick after recovery.
+	if !w.blocked.IsZero() && own.Since != w.since.UnixNano() {
+		w.next = now.Add(2 * bus.Coalesce)
+	}
+	w.blocked = time.Time{}
+	if own.Since == w.since.UnixNano() && own.Covered != 0 {
+		h.pending, h.pendingAt = session, time.Unix(0, own.Covered)
+		p.wait = pairWait{}
+		return true
+	}
+	*own = pairHint{Since: w.since.UnixNano(), Seen: now.UnixNano()}
+	if hints.save(f) != nil {
+		return false
+	}
+	if now.Before(w.next) {
+		return true
+	}
+	snap := h.inspectQueue(ctx, session, p, p.timeouts < 2)
+	if snap.timeout {
+		p.timeouts++
+		if p.timeouts == 2 {
+			s.log.Printf("Codex status timed out twice. Skipping turn checks until this bridge restarts.")
+		}
+	} else if snap.turn.ID != "" {
+		p.timeouts = 0
+	}
+	if s.check(session, conv) != nil || s.pullOnly.Load() || ctx.Err() != nil {
+		return true
+	}
+	if !snap.own && !snap.joint {
+		if p.busy(snap.turn, now) {
+			return true
+		}
+		notice := h.notice()
+		if !snap.peer && peer.fresh(time.Now()) {
+			notice = p.notice()
+		}
+		if err := h.queue(ctx, session, notice); err != nil {
+			s.log.Printf("Codex paired reminder: %v", err)
+			w.next = time.Now().Add(30 * time.Second)
+			return true
+		}
+		snap.joint = notice == p.notice()
+	}
+	sent := time.Now()
+	h.pending, h.pendingAt = session, sent
+	*own = pairHint{}
+	if snap.joint && peer.fresh(now) {
+		peer.Covered = sent.UnixNano()
+	}
+	_ = hints.save(f)
+	p.wait = pairWait{}
+	return true
+}

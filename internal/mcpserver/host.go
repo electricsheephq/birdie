@@ -77,6 +77,9 @@ func DetectHost(client string, opts HostOptions) Host {
 		if opts.ServerName != "birdie" && bus.ValidName(opts.ServerName) {
 			h.serverName = opts.ServerName
 		}
+		if !h.inline && !h.noPush {
+			h.pair = newCodexPair(h.serverName, os.Getenv("BIRDIE_CODEX_PAIR"))
+		}
 		return h
 	case opts.NeutralName:
 		// An unexpected MCP client must never fall back to reporting a directory.
@@ -503,6 +506,7 @@ type codexHost struct {
 	inboxMu    sync.Mutex // serialize the notify probe and check_inbox
 	pending    string     // session with a queued reminder
 	pendingAt  time.Time
+	pair       *codexPair
 	noPush     bool
 	fallback   SessionInfo
 
