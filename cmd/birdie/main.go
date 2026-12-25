@@ -74,6 +74,7 @@ Usage:
   birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--replaces D]
   birdie board decide N --message MSG_ID [--replaces D]
   birdie role set NAME ADDRESS | rm NAME [--db PATH]
+  birdie guide [SECTION]
   birdie version
 
 Each agent's token is stored in %s/<name> (mode 0600).
@@ -136,6 +137,8 @@ func main() {
 		err = boardCmd(ctx, args, os.Stdout)
 	case "role":
 		err = roleCmd(ctx, args, os.Stdout)
+	case "guide":
+		err = guideCmd(ctx, args, os.Stdout)
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":

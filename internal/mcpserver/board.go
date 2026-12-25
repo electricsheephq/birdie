@@ -26,6 +26,7 @@ var boardTool = schema{
 		"repo":   str("Only this owner/name."),
 		"issue":  str("Only jobs that link this issue or PR: N or owner/name#N."),
 		"state":  schema{"type": "string", "enum": boardStates, "description": "Only this state."},
+		"guide":  str("Read birdie's guide instead: start, which names its other sections."),
 		"all":    schema{"type": "boolean", "description": "Also done and dropped jobs; with job, every post."},
 	}),
 }
@@ -59,6 +60,7 @@ func (s *Server) readBoard(ctx context.Context, raw json.RawMessage) (string, er
 	var a struct {
 		Job                               *int64
 		Search, Owner, Repo, Issue, State string
+		Guide                             string
 		All                               bool
 	}
 	if _, err := boardArguments(raw, &a); err != nil {
@@ -66,6 +68,8 @@ func (s *Server) readBoard(ctx context.Context, raw json.RawMessage) (string, er
 	}
 	var out strings.Builder
 	switch {
+	case a.Guide != "":
+		return s.c.Guide(ctx, a.Guide)
 	case a.Job != nil:
 		card, err := s.c.JobCard(ctx, *a.Job, a.All)
 		if err != nil {

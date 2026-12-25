@@ -426,6 +426,20 @@ class BoardTest(PluginCase):
             self.assertEqual(json.loads(self.call(self.ctx, tool, args))["error"], "this birdie has no board yet; it needs a newer daemon")
         self.network.bus.url = URL
 
+    def test_the_board_tool_reads_the_guide(self):
+        guide = (Path(__file__).resolve().parents[2] / "docs" / "guide.md").read_text(encoding="utf-8")
+        names = re.findall(r"^# (.+)$", guide, re.MULTILINE)
+        shown = [self.call(self.ctx, "birdie_board", {"guide": name, "search": ""}) for name in names]
+        self.assertEqual("\n\n".join(shown) + "\n", guide)
+        self.assertEqual(names, ["start", "messages", "board", "decisions", "safety", "connect"])
+        self.assertIn('no section "frob"; it has start, messages', self.call(self.ctx, "birdie_board", {"guide": "frob"}).replace('\\"', '"'))
+
+    def test_a_birdie_without_a_guide_is_named(self):
+        self.network.bus.url += "/older"  # nothing is served there
+        self.assertEqual(json.loads(self.call(self.ctx, "birdie_board", {"guide": "start"}))["error"],
+                         "this birdie has no guide yet; read the README of the version that is running")
+        self.network.bus.url = URL
+
     def test_the_two_tools_stay_small(self):
         def described(value):
             if isinstance(value, dict):
