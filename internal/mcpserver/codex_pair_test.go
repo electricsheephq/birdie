@@ -196,7 +196,7 @@ echo '{"id":2,"result":{"data":[]}}'
 		}
 		want := hosts[1].pair.notice()
 		if early {
-			want = hosts[1].notice()
+			want = hosts[1].notice() + latePeer
 		}
 		got, err := os.ReadFile(frames)
 		if err != nil || strings.TrimSpace(string(got)) != want {
@@ -204,6 +204,112 @@ echo '{"id":2,"result":{"data":[]}}'
 		}
 		if err := os.Remove(frames); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestPairedLateArrival(t *testing.T) {
+	for _, skipped := range []bool{false, true} {
+		for _, reverse := range []bool{false, true} {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_CACHE_HOME", dir)
+			t.Setenv("PATH", dir)
+			t.Setenv("CODEX_THREAD_ID", "s1")
+			t.Setenv("BIRDIE_CODEX_PAIR", "second")
+			t.Setenv("BIRDIE_CODEX_DELIVERY", "")
+			names := [2]string{"birdie", "second"}
+			if reverse {
+				names[0], names[1] = names[1], names[0]
+			}
+			ctx := t.Context()
+			a, _, _, out := bridge(t)
+			b, st, m, _ := bridge(t)
+			makeHost := func(s *Server, name string) *codexHost {
+				h := DetectHost("codex", HostOptions{ServerName: name}).(*codexHost)
+				h.fallback.Cwd = dir
+				s.host = h
+				s.syncSession(ctx, h)
+				return h
+			}
+			ha, hb := makeHost(a, names[0]), makeHost(b, names[1])
+			const cli = `#!/bin/sh
+if [ "$1" = queue ]; then echo "$5" >>frames; exit 0; fi
+read a
+echo '{"id":1,"result":{}}'
+read a
+read a
+case "$a" in
+ *thread/turns/list*) echo '{"id":20,"result":{"data":[]}}'; read a ;;
+esac
+if [ -f frames ]; then
+ IFS= read -r msg <frames
+ printf '{"id":2,"result":{"data":[{"input":[{"type":"text","text":"%s"}]}]}}\n' "$msg"
+else
+ echo '{"id":2,"result":{"data":[]}}'
+fi
+`
+			if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(cli), 0700); err != nil {
+				t.Fatal(err)
+			}
+			poll := func(s *Server, h *codexHost) {
+				h.pair.wait.next = time.Time{}
+				if !s.pairReminder(ctx, h, "s1", s.convNow()) {
+					t.Fatal("pair fallback")
+				}
+			}
+			poll(a, ha)
+			poll(a, ha)
+			// Simulate a retry with the longer notice still queued, both
+			// with pairing enabled and after falling back to one inbox.
+			poll(a, ha)
+			poll(a, ha)
+			if !a.inspectQueue(ctx, ha, "s1", nil, false, "").own {
+				t.Error("single-inbox fallback missed its paired reminder")
+			}
+			poll(b, hb)
+			poll(b, hb)
+			frames := filepath.Join(dir, "frames")
+			got, err := os.ReadFile(frames)
+			if err != nil || strings.Count(string(got), "\n") != 1 {
+				t.Errorf("expected one reminder, got %q", got)
+			}
+			a.handle(ctx, checkInbox)
+			if !strings.Contains(out.String(), "also_check_inbox") || !strings.Contains(out.String(), names[1]+".check_inbox") {
+				t.Error("missing late peer direction")
+			}
+			if status(t, st, m.ID) == bus.StatusDelivered {
+				t.Fatal("peer consumed by wrong bridge")
+			}
+			if skipped && reverse {
+				// Even a stuck peer prompt must not suppress mail forever.
+				hb.pair.wait.since = time.Now().Add(-time.Hour)
+				poll(b, hb)
+				got, err := os.ReadFile(frames)
+				if err != nil || string(got) != ha.notice()+latePeer+"\n"+hb.notice()+latePeer+"\n" {
+					t.Error("hour fallback did not wake the second inbox")
+				}
+			}
+			if err := os.Remove(frames); err != nil {
+				t.Fatal(err)
+			}
+			if skipped && !reverse {
+				// The peer did not follow the hint. Its prompt has left the queue.
+				poll(b, hb)
+				if got, err := os.ReadFile(frames); err != nil || strings.TrimSpace(string(got)) != hb.notice()+latePeer {
+					t.Fatal("lost fallback for skipped inbox")
+				}
+			}
+			b.handle(ctx, checkInbox)
+			if ha.pair.duePeer("s1") != "" {
+				t.Fatal("stale hint after read")
+			}
+			if status(t, st, m.ID) != bus.StatusDelivered {
+				t.Fatal("missing late mail")
+			}
+			if hb.pair.wait.session != "" {
+				t.Fatal("obsolete wait retained")
+			}
 		}
 	}
 }
