@@ -3,12 +3,13 @@
 package mcpserver
 
 import (
-	"birdie/internal/bus"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"birdie/internal/bus"
 )
 
 func TestCodexWaitsForOneTurnAndRespectsEsc(t *testing.T) {
@@ -137,6 +138,21 @@ echo '{"id":2,"result":{"data":[]}}'
 		}
 		busy := filepath.Join(dir, "busy")
 		frames := filepath.Join(dir, "frames")
+		// Neither side has advertised yet. If the lock outlives the
+		// coalescing interval, the first writer must still let its peer
+		// publish before deciding which inboxes to include.
+		lock, _, err := hosts[0].pair.open("s1")
+		if err != nil || lock == nil {
+			t.Fatal("missing test lock", err)
+		}
+		poll(0)
+		poll(1)
+		lock.Close()
+		poll(0)
+		poll(1)
+		if _, err := os.Stat(frames); !os.IsNotExist(err) {
+			t.Fatal("queued separate reminders on lock recovery")
+		}
 		if err := os.WriteFile(busy, nil, 0600); err != nil {
 			t.Fatal(err)
 		}

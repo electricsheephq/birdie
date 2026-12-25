@@ -164,8 +164,13 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 		return now.Sub(w.blocked) < 25*time.Second
 	}
 	defer f.Close()
-	w.blocked = time.Time{}
 	own, peer := &hints[p.side], &hints[1-p.side]
+	// Time spent locked out did not give the peer a chance to see us.
+	// Allow one retry in case both wake on the same tick after recovery.
+	if !w.blocked.IsZero() && own.Since != w.since.UnixNano() {
+		w.next = now.Add(2 * bus.Coalesce)
+	}
+	w.blocked = time.Time{}
 	if own.Since == w.since.UnixNano() && own.Covered != 0 {
 		h.pending, h.pendingAt = session, time.Unix(0, own.Covered)
 		p.wait = pairWait{}
