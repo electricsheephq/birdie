@@ -87,7 +87,7 @@ type guideCheck struct {
 	*machine
 	tools        map[string]map[string][]any // arguments by tool, each with its enum
 	ring, direct string                      // messages to alice: a question from the board, and another
-	source       string                      // of main, which starts each command
+	dispatch     string                      // the part of main that starts each command
 }
 
 func newGuideCheck(t *testing.T) guideCheck {
@@ -116,7 +116,9 @@ func newGuideCheck(t *testing.T) guideCheck {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := guideCheck{machine: m, tools: map[string]map[string][]any{}, ring: asked.Rings[0].MessageID, direct: direct.ID, source: string(source)}
+	_, dispatch, _ := strings.Cut(string(source), "\tswitch cmd {\n")
+	dispatch, _, _ = strings.Cut(dispatch, "\tdefault:\n")
+	g := guideCheck{machine: m, tools: map[string]map[string][]any{}, ring: asked.Rings[0].MessageID, direct: direct.ID, dispatch: dispatch}
 	var list struct {
 		Result struct {
 			Tools []struct {
@@ -203,7 +205,7 @@ func (g guideCheck) command(line string) error {
 	if len(args) > 1 {
 		return fmt.Errorf("this test can't check more than the name of birdie %s", args[0])
 	}
-	if !strings.Contains(g.source, "\tcase \""+args[0]+"\":\n") {
+	if !strings.Contains(g.dispatch, "\tcase \""+args[0]+"\":\n") {
 		return errors.New("no such command")
 	}
 	return nil
@@ -218,7 +220,7 @@ func TestTheGuideNamesOnlyWhatExists(t *testing.T) {
 		t.Error(fault)
 	}
 	for _, invented := range []string{
-		"birdie frob", "birdie frob NAME", "birdie setup frob", "birdie board frob", "birdie board frob N", "birdie board --frob", `birdie board post N --frob "…"`,
+		"birdie frob", "birdie frob NAME", "birdie rm", "birdie setup frob", "birdie board frob", "birdie board frob N", "birdie board --frob", `birdie board post N --frob "…"`,
 		"birdie agent frob NAME", "birdie agent add NAME --frob", "birdie guide frob",
 		"frob_message", "birdie_frob", "frob: true", "kind=frob", "guide: frob", "--answers",
 	} {

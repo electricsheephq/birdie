@@ -541,6 +541,13 @@ class ToolDescriptionTest(unittest.TestCase):
         self.assertIsNotNone(literal)
         self.assertEqual(plugin.PROCEED_AT_CONSENT, json.loads(literal.group(1)))
 
+    def test_the_board_tool_points_to_the_guide_as_in_go(self):
+        source = Path(__file__).resolve().parents[2] / "internal" / "mcpserver" / "board.go"
+        literal = re.search(r'^\t\t"guide": +str\(("[^\n]+")\),$', source.read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertIsNotNone(literal)
+        properties = next(tool[3] for tool in plugin.TOOLS if tool[0] == "birdie_board")
+        self.assertEqual(properties["guide"], plugin.text(json.loads(literal.group(1))))
+
     def test_the_send_tool_names_the_ack_tool_with_the_correct_article(self):
         properties = next(tool[3] for tool in plugin.TOOLS if tool[0] == "birdie_send_message")
         self.assertIn("A birdie_ack_message from the recipient", properties["proceed_at"]["description"])
