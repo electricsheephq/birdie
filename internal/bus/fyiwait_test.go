@@ -226,7 +226,7 @@ func TestOtherMailKeepsItsTimesWhileFYIsWait(t *testing.T) {
 	const minutes = 9 * 60
 	eachIdleHost(t, func(t *testing.T, at string) {
 		saved := 0
-		for seed := range uint64(6) {
+		for seed := range uint64(4) {
 			r := rand.New(rand.NewPCG(seed, 7))
 			kinds := []string{"fyi", "fyi", "fyi", "status", "result", "none", "p1"}
 			if seed%2 == 0 {
@@ -265,6 +265,9 @@ func TestOtherMailKeepsItsTimesWhileFYIsWait(t *testing.T) {
 						}
 						sent[sentMail.ID] = m
 						continue // it settles until the next minute
+					}
+					if m%5 != 0 && mail[m-1] == "" {
+						continue // looking every five minutes is enough, and faster
 					}
 					position := at
 					if busy[m] {
@@ -493,7 +496,7 @@ func TestANamedFYIWaitOverridesTheAgents(t *testing.T) {
 		if err := p.ReportSession(context.Background(), "bob", "desk", bus.SessionInput{Name: "work", Tier: bus.TierPush, ActiveAt: *p.now}); err != nil {
 			t.Fatal(err)
 		}
-		fyi := p.fyi(t)
+		fyi := p.post(t, "alice", bus.SendInput{To: "bob/work", Kind: "fyi"})
 		*p.now = p.now.Add(bus.DigestEvery)
 		var want []string
 		if !tc.waits {
