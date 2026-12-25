@@ -428,9 +428,12 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	if info.ID == "" {
 		codex, _ := h.(*codexHost)
 		if id := s.owned.Load(); id != nil && codex != nil && codex.unbound() {
-			if err := s.giveToRoot(ctx, *id, codex.rootChat()); err != nil {
-				s.log.Printf("report session: %v", err)
-				return
+			// Any other id came from the environment, and can be another chat's.
+			if *id == procID() {
+				if err := s.giveToRoot(ctx, *id, codex.rootChat()); err != nil {
+					s.log.Printf("report session: %v", err)
+					return
+				}
 			}
 			s.owned.Store(nil)
 		}
@@ -491,8 +494,8 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	s.replaces = ""
 }
 
-// giveToRoot ends session id and moves its mail to root, whose own bridge says
-// what else there is to know about it.
+// giveToRoot ends session id and moves its mail to root if that is running. What
+// its own bridge said about root stays as it is.
 func (s *Server) giveToRoot(ctx context.Context, id, root string) error {
 	ctx, cancel := context.WithTimeout(ctx, codexPollLimit)
 	defer cancel()
@@ -500,16 +503,15 @@ func (s *Server) giveToRoot(ctx context.Context, id, root string) error {
 	if err != nil {
 		return err
 	}
-	in := bus.SessionInput{Replaces: id}
 	for _, a := range agents {
 		for _, r := range a.Sessions {
-			if a.Name == s.name && r.ID == root {
-				in = bus.SessionInput{Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Tier: r.Tier, State: r.State, ActiveAt: r.ActiveAt, Replaces: id}
+			if a.Name == s.name && r.ID == root && r.Running {
+				_, err = s.c.ReportSessionState(ctx, root, bus.SessionInput{Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Tier: r.Tier, State: r.State, ActiveAt: r.ActiveAt, Replaces: id})
+				return err
 			}
 		}
 	}
-	_, err = s.c.ReportSessionState(ctx, root, in)
-	return err
+	return s.c.EndSession(ctx, id)
 }
 
 func (s *Server) reportLoop(ctx context.Context, h Host) {

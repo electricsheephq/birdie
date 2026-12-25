@@ -371,7 +371,7 @@ is still due. After a failed read or a failed `codex queue`, it waits 3
 seconds, then twice as long each time, up to an hour, until a read works.
 A new P0 is still tried at once. One that failed is tried again within 5
 minutes, or as soon as `codex queue` works, unless it is already in the
-queue or in one of the last turns. If Codex cannot be checked, the bridge
+queue or in one of the last 50 turns. If Codex cannot be checked, the bridge
 favors a repeat over missing mail. None of these pauses apply with
 `BIRDIE_CODEX_DELIVERY=push`.
 The bridge does not reopen closed threads.

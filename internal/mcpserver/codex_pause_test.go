@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -28,8 +29,8 @@ import (
 // clock that the test moves. Only the codex executable is a stub: it logs each
 // start in calls and each queued text in frames. The files refuse and uncertain
 // make `codex queue` fail before or after it took the text, and listing is what
-// its queue holds; without it, the queue can't be read. turns is the same for
-// the turns of its thread.
+// its queue holds; without it, the queue can't be read. turns-N is the same
+// for the N latest turns of its thread.
 type codexChat struct {
 	t     *testing.T
 	dir   string
@@ -58,8 +59,8 @@ if [ "$1" = app-server ]; then
   printf '%s\n' "$reply"
   IFS= read -r list || exit 0
   echo turns >> calls
-  [ -f turns ] || exit 1
-  IFS= read -r reply < turns
+  limit=${list#*\"limit\":}
+  IFS= read -r reply < "turns-${limit%%,*}" || exit 1
   printf '%s\n' "$reply"
   exit 0
 fi
@@ -162,9 +163,11 @@ func (c *codexChat) turns(texts ...string) {
 			map[string]any{"type": "agentMessage", "content": "done", "text": "done"},
 		}})
 	}
-	raw, _ := json.Marshal(map[string]any{"id": 21, "result": map[string]any{"data": data}})
-	if err := os.WriteFile(filepath.Join(c.dir, "turns"), append(raw, '\n'), 0o600); err != nil {
-		c.t.Fatal(err)
+	for _, limit := range []int{5, 50} {
+		raw, _ := json.Marshal(map[string]any{"id": 21, "result": map[string]any{"data": data[:min(limit, len(data))]}})
+		if err := os.WriteFile(filepath.Join(c.dir, fmt.Sprint("turns-", limit)), append(raw, '\n'), 0o600); err != nil {
+			c.t.Fatal(err)
+		}
 	}
 }
 
@@ -478,7 +481,7 @@ func TestAP0ThatAnIdleChatStartedIsntQueuedAgain(t *testing.T) {
 	if c.lookups() != 0 {
 		t.Fatal("listed the turns before anything failed")
 	}
-	c.turns("a later prompt", c.frames()[0])
+	c.turns("later 1", "later 2", "later 3", "later 4", "later 5", c.frames()[0])
 	c.advance(time.Minute)
 	c.poll()
 	c.want(m, bus.StatusDelivered)
@@ -494,6 +497,41 @@ func TestAP0ThatAnIdleChatStartedIsntQueuedAgain(t *testing.T) {
 	c.poll()
 	if n := len(c.frames()); n != 3 || c.lookups() != 2 {
 		t.Fatalf("queued %d times, turns listed %d times", n, c.lookups())
+	}
+}
+
+// Looking for a p0 that failed takes time, and a new one must not wait for it.
+func TestANewP0GoesOutBeforeFailedOnesAreChecked(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.set("refuse", true)
+	c.listing()
+	c.turns("a prompt")
+	var old []bus.Message
+	for i := range 3 {
+		old = append(old, c.send("p0", fmt.Sprint("old ", i)))
+		c.poll()
+	}
+	c.set("refuse", false)
+	c.advance(5 * time.Minute)
+	c.s.syncSession(t.Context(), c.h)
+	fresh := c.send("p0", "new")
+	checked := c.lookups()
+	c.poll()
+	c.want(fresh, bus.StatusDelivered)
+	if n := c.lookups() - checked; n != 0 {
+		t.Fatalf("%d checks came before it", n)
+	}
+	for i := range old {
+		c.poll()
+		if n := c.lookups() - checked; n != i+1 {
+			t.Fatalf("%d checks after %d polls", n, i+1)
+		}
+	}
+	for _, m := range old {
+		c.want(m, bus.StatusDelivered)
+	}
+	if n := len(c.frames()); n != 4 {
+		t.Fatalf("queued %d times", n)
 	}
 }
 

@@ -431,6 +431,9 @@ func (s *Server) unreadNotice(ctx context.Context) string {
 	if s.currentHost() == nil || s.pushing() {
 		return ""
 	}
+	if h, ok := s.currentHost().(*codexHost); ok && h.unbound() {
+		return "" // check_inbox is refused here
+	}
 	n, err := s.c.Unread(ctx)
 	if err != nil || n == 0 {
 		return ""

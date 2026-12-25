@@ -55,11 +55,12 @@ func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 			if (c.live(procID()) || c.live("sub")) == neutral {
 				t.Fatal("wrong stand-in session")
 			}
+			standIn := own.c.Session()
 			before := c.session("desk")
 			var pinned bus.Message // to the stand-in, before the bridge knew whose it is
 			if !neutral {
 				var err error
-				if pinned, err = c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/" + own.c.Session(), Content: "early", Priority: "p1"}); err != nil {
+				if pinned, err = c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/" + standIn, Content: "early", Priority: "p1"}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -68,8 +69,13 @@ func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 			if text, isErr := c.call(own, toolCall("register_session", "", fromSubagent)); isErr || text != "{}" {
 				t.Fatal(text)
 			}
+			// An id from the environment can be another chat's: hands off.
+			home := "desk"
+			if env != "" {
+				home = env
+			}
 			if !neutral {
-				if got, err := c.st.GetMessage(t.Context(), pinned.ID); err != nil || got.ToSession != "desk" || got.Status != bus.StatusQueued {
+				if got, err := c.st.GetMessage(t.Context(), pinned.ID); err != nil || got.ToSession != home || got.Status != bus.StatusQueued {
 					t.Fatalf("mail for the stand-in is %s, for %q (%v)", got.Status, got.ToSession, err)
 				}
 				notices, err := c.b.Receive(t.Context(), "peer", "", 0)
@@ -92,8 +98,8 @@ func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 			if h.thread != "" || h.Tier() != bus.TierPull {
 				t.Fatal("a subagent bound a bridge of its own")
 			}
-			if c.live(procID()) || c.live("sub") {
-				t.Fatal("the stand-in session still takes mail")
+			if c.live(procID()) || c.live("sub") != (env != "") {
+				t.Fatal("ended the wrong session")
 			}
 			// Sending works, and answers go to the root chat.
 			text, isErr := c.call(own, toolCall("send_message", `"to":"peer","content":"hi","kind":"fyi"`, fromSubagent))
@@ -107,20 +113,38 @@ func TestASubagentsOwnBridgeTakesNoMailAndEndsNoChat(t *testing.T) {
 				t.Fatalf("sent from %q (%v)", got.FromSession, err)
 			}
 			// It sees what the root chat sent, and can acknowledge what that read.
-			if text, isErr := c.call(own, toolCall("list_sent", "", fromSubagent)); isErr || !strings.Contains(text, sent.ID) {
+			if text, isErr := c.call(own, toolCall("list_sent", "", fromSubagent)); isErr || !strings.Contains(text, sent.ID) || strings.Contains(text, "unread birdie message") {
 				t.Fatal(text)
 			}
-			if text, _ := c.call(c.s, toolCall("check_inbox", "", fromRoot)); !strings.Contains(text, m.ID) || !strings.Contains(text, pinned.ID) {
+			if text, _ := c.call(c.s, toolCall("check_inbox", "", fromRoot)); !strings.Contains(text, m.ID) || env == "" && !strings.Contains(text, pinned.ID) {
 				t.Fatal(text)
 			}
 			if text, isErr := c.call(own, toolCall("ack_message", fmt.Sprintf(`"message_id":%q`, m.ID), fromSubagent)); isErr {
 				t.Fatal(text)
 			}
 			own.endSession()
-			if !c.live("desk") {
-				t.Fatal("the second bridge ended the root chat")
+			if !c.live("desk") || c.live("sub") != (env != "") {
+				t.Fatal("the second bridge ended another chat")
 			}
 		})
+	}
+}
+
+func TestASubagentsBridgeDoesntReviveAStoppedRootChat(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.send("p1", "waits for desk") // so the bus lists it, stopped or not
+	c.s.endSession()
+	t.Setenv("CODEX_THREAD_ID", "")
+	own, h := c.bridge(HostOptions{})
+	own.syncSession(t.Context(), h)
+	if !c.live(procID()) {
+		t.Fatal("no stand-in session")
+	}
+	if text, isErr := c.call(own, toolCall("register_session", "", fromSubagent)); isErr {
+		t.Fatal(text)
+	}
+	if c.live("desk") || c.live(procID()) {
+		t.Fatal("a stopped session is live")
 	}
 }
 

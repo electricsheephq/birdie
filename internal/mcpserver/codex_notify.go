@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"birdie/internal/bus"
@@ -64,10 +65,20 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	b := s.newBatch(ctx)
 	var direct, given []bus.Message
 	var remind bool
+	// The check for a p0 that failed can take a while, so a new one goes out
+	// before any check, and each poll makes only one.
+	later := slices.ContainsFunc(msgs, func(m bus.Message) bool {
+		failed, _ := h.urgentState(m.ID)
+		return m.Priority == "p0" && !failed
+	})
 	for _, m := range msgs {
 		failed, due := h.urgentState(m.ID)
+		check := due && !s.wasPushed(m.ID)
+		if check {
+			due, check, later = !later, !later, true
+		}
 		switch {
-		case due && !s.wasPushed(m.ID) && s.inspectQueue(ctx, h, session, nil, false, messageHeader(m)).found:
+		case check && s.inspectQueue(ctx, h, session, nil, false, messageHeader(m)).found:
 			// The try that failed did hand it over.
 			s.remember(m, conv)
 			b.ack(m)

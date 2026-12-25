@@ -192,7 +192,7 @@ func (h *codexHost) inspectQueue(ctx context.Context, session string, pair *code
 			}
 		}
 	}
-	args := map[string]any{"threadId": session, "limit": 5, "sortDirection": "desc", "itemsView": "summary"}
+	args := map[string]any{"threadId": session, "limit": 50, "sortDirection": "desc", "itemsView": "summary"}
 	if !rpc(21, "thread/turns/list", args, &turns) {
 		return snapshot
 	}
