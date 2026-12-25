@@ -27,13 +27,13 @@ func TestSessionFYIWaitSetsReadsAndTurnsOffAgentAndNamedSettings(t *testing.T) {
 	}
 	for _, tc := range []struct{ target, set, want string }{
 		{"claude", "", "off"},
-		{"claude", "3h", "3h0m0s"},
-		{"claude/api", "", "3h0m0s"},
-		{"claude/api", "90m", "1h30m0s"},
-		{"claude/api#a1b2", "", "1h30m0s"},
+		{"claude", "3h", "3h"},
+		{"claude/api", "", "3h"},
+		{"claude/api", "90m", "1h30m"},
+		{"claude/api#a1b2", "", "1h30m"},
 		{"claude/api", "off", "off"},
-		{"claude", "", "3h0m0s"},
-		{"claude/api", "inherit", "3h0m0s"},
+		{"claude", "", "3h"},
+		{"claude/api", "inherit", "3h"},
 		{"claude", "off", "off"},
 		{"claude/api", "", "off"},
 	} {

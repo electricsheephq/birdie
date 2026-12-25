@@ -551,7 +551,7 @@ func sessionFYIWait(ctx context.Context, b *bus.Bus, st *store.SQLite, args []st
 		return err
 	}
 	if wait := a.FYIWait(addr.Session); wait > 0 {
-		fmt.Printf("%s: fyi wait is %s\n", addr, wait)
+		fmt.Printf("%s: fyi wait is %s\n", addr, strings.Replace(strings.TrimSuffix(wait.Round(time.Minute).String(), "0s"), "h0m", "h", 1))
 		fmt.Println("a p3 fyi or status that needs no reply waits up to that long for other mail to go along with, where birdie holds p3 for a digest (Claude Code and Hermes)")
 	} else {
 		fmt.Printf("%s: fyi wait is off\n", addr)

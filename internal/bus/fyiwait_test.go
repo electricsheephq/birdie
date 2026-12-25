@@ -244,6 +244,10 @@ func TestOtherMailKeepsItsTimesWhileFYIsWait(t *testing.T) {
 			}
 			run := func(wait string) (got map[int]int, wakes int) {
 				p := newFYIInbox(t, wait)
+				if seed%2 == 1 {
+					p.set(t, "triage", "on")
+				}
+				var ownerAt time.Time
 				got = make(map[int]int)
 				sent := make(map[string]int)
 				for m := range minutes {
@@ -271,12 +275,14 @@ func TestOtherMailKeepsItsTimesWhileFYIsWait(t *testing.T) {
 					}
 					position := at
 					if busy[m] {
+						ownerAt = *p.now
 						p.report(t, *p.now)
 						if at == bus.Boundary {
 							position = bus.Midturn
 						}
 					}
-					msgs, err := p.ReceiveFor(context.Background(), bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: position, Lease: time.Minute})
+					msgs, err := p.ReceiveFor(context.Background(), bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: position, Lease: time.Minute,
+						Triage: true, OwnerAt: ownerAt, OwnerBusy: busy[m]})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -475,6 +481,23 @@ func TestAnotherRecipientsDigestDoesNotRestartTheClockOfWaitingFYIs(t *testing.T
 	result := p.result(t)
 	*p.now = p.now.Add(bus.Coalesce)
 	p.claim(t, bus.Boundary, result.ID, fyi.ID)
+}
+
+func TestMailJustAfterAnFYIToAnIdleSessionGoesWithItAsAlways(t *testing.T) {
+	for _, wait := range []string{"", "4h"} {
+		p := newFYIInbox(t, wait)
+		*p.now = p.now.Add(time.Hour) // idle: birdie holds no p3 for it
+		fyi := p.fyi(t)
+		p.claim(t, bus.Boundary)
+		*p.now = p.now.Add(time.Second)
+		result := p.result(t)
+		*p.now = p.now.Add(bus.Coalesce)
+		want := []string{fyi.ID, result.ID}
+		if wait != "" {
+			slices.Reverse(want)
+		}
+		p.claim(t, bus.Boundary, want...)
+	}
 }
 
 func TestTurningFYIWaitOffLeavesNothingBehind(t *testing.T) {

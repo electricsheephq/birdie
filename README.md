@@ -433,6 +433,7 @@ birdie session list [--all] | default AGENT [NAME]
 birdie session unranked AGENT[/NAME] [immediate|p1|p3]
 birdie session reply-lift AGENT[/NAME] [on|off|inherit]
 birdie session triage AGENT[/NAME] [on|off|inherit]
+birdie session fyi-wait AGENT[/NAME] [off|DURATION|inherit]
 birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
@@ -467,6 +468,14 @@ Claude Code socket pushes and Hermes turns. Triage defaults to off. Named settin
 override agent settings. Pass a name or an address from `birdie session list`
 to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
+
+`birdie session fyi-wait AGENT[/NAME] DURATION` keeps mail that needs nothing from waking a session by itself. A p3 that
+its sender marked `fyi` or `status`, and that needs no reply, then goes along with the next digest or p0 or p1 that the session gets,
+or joins a turn that has run for a while. After DURATION, from `1h` to `12h` counted from the send, it goes like any other p3.
+All other mail keeps its times: questions, deadlines, a `wanted` result, `blocked` and `failing`,
+birdie's notices, and mail from you or a configured decision owner. The sender's note says that it waits and until when, and
+`check_inbox` shows it at once. It applies where birdie holds p3 for a digest: Claude Code socket pushes and Hermes turns.
+It defaults to off, and takes names, addresses and `inherit` like triage.
 
 MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
 `list_sent`, `list_agents`.
