@@ -2306,9 +2306,19 @@ class Network:
             shown.append("This birdie is too old to ask: it rang as an ordinary tag, so expect no reply.")
         return "\n".join(shown), (reply.get("job") or {}).get("number"), ()
 
+    def guide(self, section):
+        try:
+            return self.bus.call("GET", "/v1/guide?" + urllib.parse.urlencode({"section": section}), timeout=BOARD_SECONDS)["text"]
+        except BusError as err:
+            if err.status == 404 and str(err).startswith("HTTP Error"):  # as in board_call
+                raise BusError("this birdie has no guide yet; read the README of the version that is running", 404) from None
+            raise
+
     def board(self, conversation, args):
         limit = time.monotonic() + BOARD_SECONDS
         args, _ = filled(args)
+        if args.get("guide"):
+            return self.guide(args["guide"]) + self.unread_note(conversation, limit - time.monotonic())
         query = {"all": 1} if args.get("all") else {}
         if args.get("job") is not None:
             path = "/" + urllib.parse.quote(str(args["job"]), safe="")
@@ -2497,6 +2507,7 @@ TOOLS = (
       "repo": text("Only this owner/name."),
       "issue": text("Only jobs that link this issue or PR: N or owner/name#N."),
       "state": {**text("Only this state."), "enum": BOARD_STATES},
+      "guide": text("Read birdie's guide instead: start, which names its other sections."),
       "all": {"type": "boolean", "description": "Also done and dropped jobs; with job, every post."}},
      []),
     ("birdie_board_post", "board_post",

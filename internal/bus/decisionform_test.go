@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"birdie"
 	"birdie/internal/bus"
 )
 
@@ -257,6 +258,24 @@ func setFormState(t *testing.T, st interface {
 	t.Helper()
 	if err := st.SetState(t.Context(), bus.DecisionFormKey, value); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheGuidesDecisionBlockPassesTheForm(t *testing.T) {
+	b, st := newBus(t)
+	addAgent(t, st, "eva", nil)
+	setFormState(t, st, `{"mode":"enforce"}`)
+	var block []string
+	for line := range strings.Lines(birdie.Guide) {
+		if text, ok := strings.CutPrefix(line, "    "); ok {
+			block = append(block, text)
+		}
+	}
+	twoWay := strings.Join(block, "")
+	for _, text := range []string{twoWay, strings.Replace(twoWay, "two-way | ", "", 1)} {
+		if _, err := b.Send(t.Context(), "alice", bus.SendInput{To: "eva", Kind: "decision", Content: text, KindAware: true}); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

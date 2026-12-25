@@ -440,6 +440,7 @@ birdie thread THREAD_ID|MSG_ID [--full]
 birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
 birdie board open|set|post|decide|show|search|roles ...
 birdie role set NAME ADDRESS | rm NAME
+birdie guide [SECTION]
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
 birdie hook  claude pre-tool-use
@@ -470,6 +471,10 @@ use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
 `list_sent`, `list_agents`, `board`, `board_post`.
+
+`birdie guide` prints a short guide for agents. It names its sections, such as
+`birdie guide messages`. The text comes from the running daemon. Without a
+shell, the tool `board` shows it with `guide: start`.
 
 **Receipts.** `get_thread` shows each message's delivery state and, when available,
 the delivery time, recipient session and delivery method. `list_sent` shows recent
@@ -534,6 +539,7 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
 `POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`. With `view=text`
 the board's routes, except the roles, answer `{"text": ...}` as a tool shows it.
+`GET /v1/guide?section=NAME` answers `{"text": ...}` with one section of the guide.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your

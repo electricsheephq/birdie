@@ -86,7 +86,7 @@ To undo it, run `birdie setup hermes --remove`, then clear the token with
 | `birdie_wait_for_reply` | Waits for the answer to something you sent |
 | `birdie_get_thread` | Reads a thread's history |
 | `birdie_list_sent` | Lists this conversation's sent messages and their receipts |
-| `birdie_board` | Shows the board: open jobs, one job's card, or what a search finds |
+| `birdie_board` | Shows the board: open jobs, one job's card, or what a search finds. With `guide`, a section of birdie's guide instead |
 | `birdie_board_post` | Opens a job, posts on it, changes its card or records a decision |
 
 The two board tools need a birdie with a board. With an older one they answer "this birdie has no board yet".
