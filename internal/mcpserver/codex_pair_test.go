@@ -313,3 +313,90 @@ fi
 		}
 	}
 }
+
+// The store temporarily withholds even the old mail while a new arrival
+// settles. The busy turn must still reach its original one-hour limit.
+func TestNewMailDoesNotRestartTheBusyTurnWait(t *testing.T) {
+	t.Setenv("BIRDIE_CODEX_PAIR", "second")
+	c := newCodexChat(t, HostOptions{ServerName: "birdie"})
+	c.stub(`#!/bin/sh
+if [ "$1" = app-server ]; then
+  IFS= read -r init
+  echo '{"id":1,"result":{}}'
+  IFS= read -r ready
+  IFS= read -r list
+  echo '{"id":20,"result":{"data":[{"id":"first","status":"inProgress","startedAt":2500000000}]}}'
+  IFS= read -r list
+  echo '{"id":2,"result":{"data":[]}}'
+  exit 0
+fi
+[ "$1 $2 $3 $4" = "queue --thread desk --message" ] || exit 2
+printf '%s\0' "$5" >> frames
+`)
+	first := c.send("p1", "one")
+	c.poll()
+	w := &c.h.pair.wait
+	w.next = time.Time{}
+	c.poll()
+	if w.turn != "first" || len(c.frames()) != 0 {
+		t.Fatal("expected a busy turn without a reminder")
+	}
+	w.since = time.Now().Add(-61 * time.Minute)
+	second, err := c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/desk", Content: "two", Priority: "p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.poll()
+	if w.session != "" || len(c.frames()) != 0 {
+		t.Fatal("empty claim left a visible wait or sent a reminder")
+	}
+	c.advance(bus.Coalesce + time.Second)
+	c.poll()
+	c.poll()
+	if frames := c.frames(); len(frames) != 1 || frames[0] != c.h.notice()+latePeer {
+		t.Fatalf("want one reminder after original timeout, got %q", frames)
+	}
+	text, failed := c.call(c.s, readInbox)
+	if failed || !strings.Contains(text, first.ID) || !strings.Contains(text, second.ID) {
+		t.Fatal("missing mail after settling")
+	}
+	c.want(first, bus.StatusDelivered)
+	c.want(second, bus.StatusDelivered)
+	c.poll()
+	if len(c.frames()) != 1 {
+		t.Fatal("another reminder after reading")
+	}
+}
+
+func TestOnlyTheSameUnreadBatchResumesAcrossAShortGap(t *testing.T) {
+	now := time.Now()
+	for _, mode := range []string{"same", "new", "read", "other", "conversation", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			p := codexPair{dir: t.TempDir(), wait: pairWait{session: "s", conv: 5, turn: "turn", anchor: "a", since: now.Add(-time.Hour)}}
+			p.suspend("s", now)
+			if p.wait.session != "" {
+				t.Fatal("empty poll kept a due hint")
+			}
+			id, session, conv, at := "a", "s", uint64(5), now.Add(time.Second)
+			switch mode {
+			case "new":
+				id = "b"
+			case "read":
+				p.clear("s")
+			case "other":
+				session = "z"
+			case "conversation":
+				conv++
+			case "expired":
+				at = now.Add(time.Minute)
+			}
+			p.resume(session, conv, id, at)
+			if (p.wait.session != "") != (mode == "same") {
+				t.Fatal("wrong carryover")
+			}
+			if mode == "same" && (p.wait.next.After(at) || p.wait.since != at || p.busy(codexTurn{ID: "turn", Status: "inProgress", StartedAt: now.Unix()}, at)) {
+				t.Fatal("lost elapsed time or reused coverage")
+			}
+		})
+	}
+}
