@@ -535,6 +535,14 @@ func (h *codexHost) current() string {
 	return os.Getenv("CODEX_THREAD_ID")
 }
 
+// named reports whether a call, not the environment, said that this bridge
+// serves conversation id.
+func (h *codexHost) named(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.thread != "" && h.thread == id
+}
+
 func (h *codexHost) Session() SessionInfo {
 	if h.neutral {
 		// Keep the real working directory local for the queue subprocess.

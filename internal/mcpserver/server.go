@@ -428,8 +428,9 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	if info.ID == "" {
 		codex, _ := h.(*codexHost)
 		if id := s.owned.Load(); id != nil && codex != nil && codex.unbound() {
-			// Any other id came from the environment, and can be another chat's.
-			if *id == procID() {
+			// An id from the environment can be another chat's. One that a
+			// call named is the subagent's own.
+			if *id == procID() || codex.named(*id) {
 				if err := s.giveToRoot(ctx, *id, codex.rootChat()); err != nil {
 					s.log.Printf("report session: %v", err)
 					return
