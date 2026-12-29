@@ -451,8 +451,8 @@ def frame(message, pushed=False, *, own=False):
         parts.append(badge)
     content = message.get("content", "")
     if re.match(r"Board job \d+: ", content):  # birdie's own hints below a post name the tools as other clients know them
-        post, hints = content.rpartition("\n\n")[::2]
-        content = post + "\n\n" + re.sub(r"\btool (board|board_post) \(job ", r"tool birdie_\1 (job ", hints)
+        post, gap, hints = content.rpartition("\n\n")
+        content = post + gap + re.sub(r"\btool (board|board_post) \(job ", r"tool birdie_\1 (job ", hints)
     parts.append(clean_frame_text(content))
     if meta.get("context"):
         parts += ["", "Context:", clean_frame_text(meta["context"])]
