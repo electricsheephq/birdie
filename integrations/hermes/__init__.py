@@ -1339,8 +1339,10 @@ class Network:
                     if finished is not None:
                         conversation.owner_at = int(time.time() * 1000)
                         # A push may have run between the gap and the user's turn.
-                        # Only a successful user turn confirms the queue advanced.
-                        if turn_id and finished[0] == turn_id and owner_input and not failed and not interrupted:
+                        # Only a successful user turn confirms the queue advanced. Hermes also calls a turn
+                        # completed that another plugin stopped before its first model request.
+                        if (turn_id and finished[0] == turn_id and owner_input and not failed and not interrupted
+                                and turn_exit_reason != BLOCKED_EXIT):
                             conversation.overtaken_before = conversation.idle_before
                 for ident, claim in list(conversation.unsettled.items()):
                     if claim.matches(session_id, turn_id):

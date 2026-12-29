@@ -1238,6 +1238,22 @@ class PushRetryTest(PluginCase):
         self.beat()
         self.assertEqual(status(ident), "queued")
 
+    def test_a_turn_another_plugin_blocked_proves_no_gap(self):
+        ident = self.push("p1")
+        self.end_turn("owner", completed=True)
+        self.clock += 100
+        self.turn(self.ctx, turn_id="blocked", user_message="hello")
+        self.end_turn("blocked", completed=True, turn_exit_reason=plugin.BLOCKED_EXIT)
+        self.clock += 30
+        self.beat()
+        self.assertEqual(status(ident), "claimed")
+        self.clock += 100
+        self.turn(self.ctx, turn_id="next", user_message="hello again")
+        self.end_turn("next", completed=True)
+        self.clock += 30
+        self.beat()
+        self.assertEqual(status(ident), "queued")
+
     def test_a_turn_cannot_overtake_mail_accepted_while_it_was_running(self):
         ident = self.push("p1")
         self.clock += 100
@@ -1247,6 +1263,8 @@ class PushRetryTest(PluginCase):
         self.assertEqual(status(ident), "claimed")
 
     def test_a_turn_before_injection_returns_and_a_nearby_turn_prove_nothing(self):
+        self.end_turn("owner", completed=True)  # so that only the injection's own time could look like a gap
+
         def inject(*args, **kwargs):
             self.clock += 100
             self.turn(self.ctx, turn_id="during", user_message="still here")
