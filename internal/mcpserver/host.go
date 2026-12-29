@@ -544,6 +544,9 @@ func (h *codexHost) named(id string) bool {
 }
 
 func (h *codexHost) Session() SessionInfo {
+	if h.unbound() {
+		return SessionInfo{} // the chat has a bridge of its own
+	}
 	if h.neutral {
 		// Keep the real working directory local for the queue subprocess.
 		id := h.current()
@@ -555,9 +558,6 @@ func (h *codexHost) Session() SessionInfo {
 	info := h.fallback
 	if t := h.current(); t != "" {
 		info.ID = t
-	}
-	if h.unbound() {
-		return SessionInfo{} // the chat has a bridge of its own
 	}
 	return info
 }
