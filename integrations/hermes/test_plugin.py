@@ -1307,13 +1307,14 @@ class PushRetryTest(PluginCase):
         for answers in ("the question", "nothing", None):
             with self.subTest(answers=answers):
                 peer_inbox()
-                asked = peer("POST", f"/v1/board/{job}/posts", {"text": "@maintainer is it ready?", "ask": True})
+                asked = peer("POST", f"/v1/board/{job}/posts", {"text": "@maintainer is it ready? See tool board (job 1).", "ask": True})
                 ident = asked["rings"][0]["message_id"]
                 claim, = self.network.bus.inbox(self.conversation.id)
                 self.network.deliver(self.conversation, claim)
                 self.show()
                 self.assertIn(f"tool birdie_board_post (job {job}, answers", self.ctx.injected[-1][1])
                 self.assertIn(f"tool birdie_board (job {job})", self.ctx.injected[-1][1])
+                self.assertIn("See tool board (job 1).", self.ctx.injected[-1][1])  # the author's words stay
                 if answers == "the question":
                     shown = self.call(self.ctx, "birdie_board_post", {"job": job, "text": "@peer-lead yes, it is.", "answers": ident})
                     self.assertIn("answered peer (msg_", shown)
