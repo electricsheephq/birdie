@@ -606,6 +606,9 @@ func inbox(ctx context.Context, args []string) error {
 		if line := m.ProceedLine(); line != "" {
 			fmt.Println(line)
 		}
+		if note := m.LeadNote(); note != "" {
+			fmt.Println(printable(note, false))
+		}
 	}
 	if len(msgs) == 0 {
 		fmt.Println("(no new messages)")
@@ -674,7 +677,8 @@ func agentCmd(ctx context.Context, args []string) error {
 		if len(pos) != 1 {
 			return errors.New("usage: birdie agent rm NAME")
 		}
-		if err := st.DeleteAgent(ctx, pos[0]); err != nil {
+		cleared, err := st.DeleteAgentAndClearLead(ctx, pos[0])
+		if err != nil {
 			return fmt.Errorf("remove %q: %w", pos[0], err)
 		}
 		os.Remove(filepath.Join(tokenDir(), pos[0]))
@@ -682,6 +686,9 @@ func agentCmd(ctx context.Context, args []string) error {
 			os.Remove(botPromptPath()) // it holds the token just deleted
 		}
 		fmt.Printf("removed %s\n", pos[0])
+		if cleared {
+			fmt.Println("Lead cleared.")
+		}
 		return nil
 	case "prompt":
 		if len(pos) != 1 || pos[0] != botAgent {

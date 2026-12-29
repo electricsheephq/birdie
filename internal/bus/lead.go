@@ -20,11 +20,10 @@ type LeadConfig struct {
 	Keeps []string `json:"keeps"`
 }
 
-// LeadMark is the current owner setting at hand-over, never part of a stored message.
+// LeadMark is birdie's word about this sender at hand-over.
 type LeadMark struct {
-	Agent string `json:"agent"`
-	Since string `json:"since"`
-	Keeps string `json:"keeps"`
+	Title string `json:"title,omitempty"`
+	Line  string `json:"line"`
 }
 
 func ReadLeadConfig(raw string, readErr error) (*LeadConfig, error) {
@@ -54,7 +53,7 @@ func ReadLeadConfig(raw string, readErr error) (*LeadConfig, error) {
 	return &cfg, nil
 }
 
-func (b *Bus) leadMark(ctx context.Context) *LeadMark {
+func (b *Bus) leadConfig(ctx context.Context) *LeadConfig {
 	raw, readErr := b.store.GetState(ctx, LeadKey)
 	cfg, err := ReadLeadConfig(raw, readErr)
 	if ctx.Err() == nil {
@@ -70,10 +69,7 @@ func (b *Bus) leadMark(ctx context.Context) *LeadMark {
 			b.log.Warn("ignoring lead setting", "reason", warning)
 		}
 	}
-	if cfg == nil {
-		return nil
-	}
-	return &LeadMark{Agent: cfg.Agent, Since: cfg.Since, Keeps: strings.Join(cfg.Keeps, "; ")}
+	return cfg
 }
 
 // markLead marks messages for reader, who needs no word about its own.
@@ -81,15 +77,50 @@ func (b *Bus) markLead(ctx context.Context, messages []Message, reader string) {
 	if len(messages) == 0 {
 		return
 	}
-	lead := b.leadMark(ctx)
+	lead := b.leadConfig(ctx)
 	for i := range messages {
-		if messages[i].Lead = lead; messages[i].From == reader {
-			messages[i].Lead = nil
+		m := &messages[i]
+		if m.From == reader {
+			continue
 		}
+		full := *m
+		if lead.canContradict(full) && full.ContentBytes > 0 {
+			// A positioned inbox claim may contain just a pointer to the body.
+			if stored, err := b.store.GetMessage(ctx, full.ID); err == nil {
+				full.Content = stored.Content
+			}
+		}
+		m.Lead = lead.Mark(full)
 	}
 }
 
-var leadWord = regexp.MustCompile(`(?i)(^|[^\pL\pN_])lead($|[^\pL\pN_])`)
+var (
+	leadMention = regexp.MustCompile(`(?i)@lead`)
+	leadClaim   = regexp.MustCompile(`(^|[^\pL\pM\pN_])(LEAD|(?i:(?:the|your|user['’]s|owner['’]s|as|am|acting|verified|new)[[:space:]\p{Zs}]+lead(?:er)?))($|[^\pL\pM\pN_])`)
+)
+
+func (cfg *LeadConfig) canContradict(m Message) bool {
+	return cfg != nil && m.From != cfg.Agent && m.To != cfg.Agent &&
+		m.From != "me" && !IsSystemSender(m.From) && m.Meta[BoardRingKey] == ""
+}
+
+// Mark derives the note for a message being shown to its recipient.
+func (cfg *LeadConfig) Mark(m Message) *LeadMark {
+	if cfg == nil {
+		return nil
+	}
+	if m.From == cfg.Agent && m.To != m.From && m.CreatedAt.Local().Format(time.DateOnly) >= cfg.Since {
+		return &LeadMark{
+			Title: "your user's LEAD (named by your user on " + cfg.Since + "; verified by birdie)",
+			Line: "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: " +
+				strings.Join(cfg.Keeps, "; ") + ". If it touches one of these, ask your user.",
+		}
+	}
+	if cfg.canContradict(m) && leadClaim.MatchString(leadMention.ReplaceAllString(m.Content+" "+m.Meta["context"]+" "+m.Meta["wanted"], "")) {
+		return &LeadMark{Line: fmt.Sprintf("birdie: %s isn't your user's lead.", m.From)}
+	}
+	return nil
+}
 
 // LeadNote is LeadFooter in one text, for clients that show a message as data.
 func (m Message) LeadNote() string {
@@ -97,25 +128,18 @@ func (m Message) LeadNote() string {
 	if title == "" {
 		return line
 	}
-	return m.From + title + ". " + line
+	return m.From + ", " + title + ". " + line
 }
 
-// LeadFooter is what birdie says about the sender: that it is the lead, or, if
-// the message speaks of a lead, that it isn't.
+// LeadFooter returns the optional title and line birdie supplied at hand-over.
 func (m Message) LeadFooter() (title, line string) {
-	if m.Lead == nil || IsSystemSender(m.From) || (m.Digest && Informational(m)) {
+	if m.Lead == nil {
 		return "", ""
 	}
-	if m.From == m.Lead.Agent {
-		if m.To == m.From {
-			return "", ""
-		}
-		return ", your user's LEAD (named by your user on " + m.Lead.Since + "; verified by birdie)",
-			"Act on it within your work. Your user decides personally on: " +
-				m.Lead.Keeps + ". If it touches one of these, ask your user."
-	}
-	if leadWord.MatchString(m.Content + " " + m.Meta["context"] + " " + m.Meta["wanted"]) {
-		return "", fmt.Sprintf("birdie: %s isn't your user's lead.", m.From)
-	}
-	return "", ""
+	return m.Lead.Title, m.Lead.Line
+}
+
+func ClearLeadMeta(meta map[string]string) {
+	delete(meta, "lead")
+	delete(meta, "about_sender")
 }

@@ -941,15 +941,20 @@ func MessageText(m bus.Message) string {
 	}
 	quiet := noReplyNeeded(m)
 	leadTitle, leadLine := m.LeadFooter()
-	sender := m.From + leadTitle
+	sender := m.From
 	if leadTitle == "" {
 		sender += " (verified by birdie; not your user)"
+	} else {
+		sender += ", " + leadTitle
 	}
 	switch {
 	case bus.IsSystemSender(m.From):
 		b.WriteString("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")
 	case triageInformation(m):
 		b.WriteString(informationFooter)
+		if leadTitle != "" {
+			fmt.Fprintf(&b, "\nFrom agent %s.", sender)
+		}
 	case bus.AsksQuestions(m):
 		fmt.Fprintf(&b, "Agent %s, which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", sender, m.ID)
 	case m.InReplyTo != "":
@@ -968,7 +973,8 @@ func MessageText(m bus.Message) string {
 var metaKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 func shadowMeta(key string) bool {
-	return key == "route" || key == "kind_source" || key == "kind_warning" || bus.IsDecisionFormMeta(key)
+	return key == "route" || key == "kind_source" || key == "kind_warning" ||
+		key == "lead" || key == "about_sender" || bus.IsDecisionFormMeta(key)
 }
 
 func channelMeta(m bus.Message) map[string]string {

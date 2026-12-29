@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -65,7 +64,7 @@ func leadCmd(ctx context.Context, args []string, out io.Writer, now time.Time) e
 		raw, readErr := st.GetState(ctx, bus.LeadKey)
 		cfg, err := bus.ReadLeadConfig(raw, readErr)
 		if err != nil {
-			slog.Warn("ignoring lead setting", "reason", err)
+			return err
 		}
 		if cfg == nil {
 			_, err := fmt.Fprintln(out, "No lead is set.")
@@ -76,19 +75,26 @@ func leadCmd(ctx context.Context, args []string, out io.Writer, now time.Time) e
 		return enc.Encode(cfg)
 	}
 	if action == "set" {
-		if _, err := st.GetAgent(ctx, pos[0]); errors.Is(err, bus.ErrNotFound) {
-			return fmt.Errorf("unknown agent %q; register it before naming it lead", pos[0])
-		} else if err != nil {
+		set, err := st.SetLead(ctx, pos[0], value)
+		if err != nil {
 			return err
 		}
-	}
-	if err := st.SetState(ctx, bus.LeadKey, value); err != nil {
+		if !set {
+			agent, err := st.GetAgent(ctx, pos[0])
+			if errors.Is(err, bus.ErrNotFound) {
+				return fmt.Errorf("unknown agent %q; register it before naming it lead", pos[0])
+			}
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("could not name %q as lead; the agent must fetch its own mail (delivery: %s)", pos[0], agent.Delivery)
+		}
+		_, err = fmt.Fprintf(out, "Lead set to %s.\n", pos[0])
 		return err
 	}
-	if action == "clear" {
-		_, err = fmt.Fprintln(out, "Lead cleared.")
-	} else {
-		_, err = fmt.Fprintf(out, "Lead set to %s.\n", pos[0])
+	if err := st.SetState(ctx, bus.LeadKey, ""); err != nil {
+		return err
 	}
+	_, err = fmt.Fprintln(out, "Lead cleared.")
 	return err
 }

@@ -348,8 +348,7 @@ func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint
 
 type toolMessage struct {
 	FormBadge string `json:"form_badge,omitempty"`
-	// Birdie's own word about the sender. The bare setting would name the lead
-	// beside everybody else's messages too.
+	// Birdie's own word about the sender, if any.
 	About string `json:"about_sender,omitempty"`
 	bus.Message
 }

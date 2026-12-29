@@ -115,6 +115,13 @@ An answer you asked for and are waiting on is passed on, and so are questions
 back about something you asked for. A message the model reads with
 `birdie_check_inbox`, in a turn you started, still tells it to check with you.
 
+If you've named a lead with `birdie lead`, its verified messages tell Hermes to
+act within its work, never share secrets, do nothing destructive without your
+approval, and leave the decisions you kept to you. In a pushed turn, Hermes
+is told to tell the lead when something needs your approval and bring it up
+the next time you write. The quiet-turn rules still apply. An answer you were
+waiting for may still be passed on.
+
 This is wording the model follows, not a filter. Hermes can still post its own
 "Working" notice on a long turn. To stop that for Telegram, set
 `display.platforms.telegram.long_running_notifications: false` in Hermes's

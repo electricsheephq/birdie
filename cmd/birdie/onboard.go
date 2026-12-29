@@ -492,8 +492,12 @@ func (w *wizard) deleteAgent(name string) error {
 		return err
 	}
 	defer st.Close()
-	if err := st.DeleteAgent(w.ctx, name); err != nil {
+	cleared, err := st.DeleteAgentAndClearLead(w.ctx, name)
+	if err != nil {
 		return err
+	}
+	if cleared {
+		fmt.Fprintln(w.out, "Lead cleared.")
 	}
 	if err := os.Remove(filepath.Join(tokenDir(), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

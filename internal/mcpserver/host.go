@@ -460,7 +460,7 @@ func PushText(m bus.Message) string {
 		}
 		title, line := m.LeadFooter()
 		if title != "" {
-			pointer += "\nFrom agent " + m.From + title + "."
+			pointer += "\nFrom agent " + m.From + ", " + title + "."
 		}
 		if line != "" {
 			pointer += "\n" + defangMessage.Replace(line)

@@ -52,6 +52,11 @@ func threadCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	raw, readErr := st.GetState(ctx, bus.LeadKey)
+	lead, _ := bus.ReadLeadConfig(raw, readErr)
+	for i := range msgs {
+		msgs[i].Lead = lead.Mark(msgs[i].Message)
+	}
 	printThread(os.Stdout, agents, msgs, *full, time.Now())
 	return nil
 }
@@ -94,6 +99,9 @@ func printThread(w io.Writer, agents []bus.Agent, msgs []store.Tracked, full boo
 		}
 		for line := range strings.Lines(text) {
 			fmt.Fprintf(w, "   %s", line)
+		}
+		if note := m.LeadNote(); note != "" {
+			fmt.Fprintf(w, "\n   %s", printable(note, false))
 		}
 		fmt.Fprintln(w)
 	}

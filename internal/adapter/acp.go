@@ -287,7 +287,11 @@ func (a *ACP) turn(ctx context.Context, to bus.Agent, m bus.Message) (text, stop
 func acpPrompt(m bus.Message) string {
 	var b strings.Builder
 	title, leadLine := m.LeadFooter()
-	fmt.Fprintf(&b, "[birdie] Message from agent %q%s (thread %s, message %s).\n", m.From, title, m.ThreadID, m.ID)
+	sender := fmt.Sprintf("%q", m.From)
+	if title != "" {
+		sender += ", " + title
+	}
+	fmt.Fprintf(&b, "[birdie] Message from agent %s (thread %s, message %s).\n", sender, m.ThreadID, m.ID)
 	if kind := m.KindLabel(); kind != "" {
 		fmt.Fprintln(&b, "Kind: "+kind)
 	}

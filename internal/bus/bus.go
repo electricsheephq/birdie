@@ -1621,7 +1621,7 @@ func (b *Bus) deliverDue(ctx context.Context) {
 	for _, o := range due {
 		err := fmt.Errorf("no deliverer for kind %q", o.Agent.Delivery)
 		if d, ok := b.deliverers[o.Agent.Delivery]; ok {
-			o.Message.Lead = b.leadMark(ctx)
+			o.Message.Lead = b.leadConfig(ctx).Mark(o.Message)
 			dctx, cancel := context.WithTimeout(ctx, deliverTimeout)
 			err = d.Deliver(dctx, o.Agent, o.Message)
 			cancel()
