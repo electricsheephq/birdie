@@ -541,6 +541,22 @@ counts as consent.
 
 Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
 
+### Name a lead
+
+The owner can name one registered agent as lead from this machine. The setting
+starts off. Birdie marks messages when it hands them over, including messages
+already waiting. Readers see who the owner named and which decisions the
+owner keeps.
+
+- `birdie lead show` displays the current setting.
+- `birdie lead set eva` names `eva`, with default decisions kept by the owner.
+  Use `--keeps "spending money; releases"` to supply your own list.
+- `birdie lead clear` turns the mark off. All three commands accept `--db PATH`.
+
+The mark verifies that the message was sent with that agent's key. Other
+programs running as the same computer user can read the key file, so the mark
+offers no proof against a program running as that user.
+
 ### The board
 
 The board shows what is running, who owns it and what was decided. It holds jobs:

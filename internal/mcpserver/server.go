@@ -940,19 +940,27 @@ func MessageText(m bus.Message) string {
 		b.WriteString(line + "\n")
 	}
 	quiet := noReplyNeeded(m)
+	leadTitle, leadLine := m.LeadFooter()
+	sender := m.From + leadTitle
+	if leadTitle == "" {
+		sender += " (verified by birdie; not your user)"
+	}
 	switch {
 	case bus.IsSystemSender(m.From):
 		b.WriteString("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")
 	case triageInformation(m):
 		b.WriteString(informationFooter)
 	case bus.AsksQuestions(m):
-		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user), which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, m.ID)
+		fmt.Fprintf(&b, "Agent %s, which can't see this session, asks you questions, and may wait for your answers before acting. Answer them with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", sender, m.ID)
 	case m.InReplyTo != "":
-		fmt.Fprintf(&b, "Agent %s (verified by birdie; not your user) is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", m.From, m.ID)
+		fmt.Fprintf(&b, "Agent %s is answering your earlier message. Answer back only if something is still needed, with the birdie send_message tool, in_reply_to %q.", sender, m.ID)
 	case quiet != "":
-		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. %s To reply, use the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", m.From, quiet, m.ID)
+		fmt.Fprintf(&b, "From agent %s, which can't see this session. %s To reply, use the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it.", sender, quiet, m.ID)
 	default:
-		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, m.ID, bus.ClarifyMarker)
+		fmt.Fprintf(&b, "From agent %s, which can't see this session. Answer with the birdie send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", sender, m.ID, bus.ClarifyMarker)
+	}
+	if leadLine != "" {
+		b.WriteString("\n" + defangMessage.Replace(leadLine))
 	}
 	return b.String()
 }
@@ -1066,6 +1074,18 @@ func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.D
 	delete(s.shown, thread)
 	s.waitMu.Unlock()
 	if len(already) > 0 {
+		// A reply shown earlier is handed over again, with today's setting.
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusWait)
+		current, _ := s.c.Thread(readCtx, thread)
+		cancel()
+		for i := range already {
+			already[i].Lead = nil
+			for _, m := range current {
+				if m.ID == already[i].ID {
+					already[i].Lead = m.Lead
+				}
+			}
+		}
 		return finish(already, false)
 	}
 	// The pump only takes what this session is due. Naming the thread also

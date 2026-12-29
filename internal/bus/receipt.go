@@ -216,5 +216,6 @@ func (b *Bus) Sent(ctx context.Context, agent, session string, since time.Time, 
 			}
 		}
 	}
+	b.markLead(ctx, msgs, agent)
 	return msgs, nil
 }

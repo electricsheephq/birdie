@@ -41,6 +41,7 @@ Usage:
   birdie decisions mode [off|warn|enforce] [--db PATH]
   birdie decisions config [show|set KEY VALUE] [--db PATH]
   birdie decisions report [--days N] [--db PATH]
+  birdie lead show | set AGENT [--keeps "a; b; c"] | clear (each accepts --db PATH)
   birdie why "<query>" [--limit N] [--json] [--db PATH] [--adr-root GLOB]
   birdie ui [--no-open] [--db PATH] [--url URL]
   birdie doctor [--db PATH] [--url URL]
@@ -108,6 +109,8 @@ func main() {
 		err = kindsCmd(ctx, args, os.Stdout)
 	case "decisions":
 		err = decisionsCmd(ctx, args, os.Stdout, time.Now())
+	case "lead":
+		err = leadCmd(ctx, args, os.Stdout, time.Now())
 	case "why":
 		err = whyCmd(ctx, args, os.Stdout)
 	case "ui":

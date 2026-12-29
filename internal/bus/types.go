@@ -288,6 +288,7 @@ type Message struct {
 	CreatedAt    time.Time         `json:"created_at"`
 	Trace        *Trace            `json:"-"`
 	Receipt      *Receipt          `json:"receipt,omitempty"`
+	Lead         *LeadMark         `json:"lead,omitempty"`
 	// Triage annotations describe this claim only, not the stored thread.
 	Trail  string `json:"trail,omitempty"`
 	Folded int    `json:"folded,omitempty"`

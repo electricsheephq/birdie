@@ -108,6 +108,7 @@ type Bus struct {
 	replyMu      sync.Mutex
 	boardMu      sync.Mutex
 	mu           sync.Mutex
+	leadWarning  string
 	positions    map[[2]string]claimPosition
 	waiters      map[string]map[chan struct{}]struct{}
 	kick         chan struct{}
@@ -947,6 +948,7 @@ func (b *Bus) ReceiveFor(ctx context.Context, in ReceiveInput) ([]Message, error
 				for _, m := range msgs {
 					b.emitMessage(m.Status, m, in.Session, "")
 				}
+				b.markLead(ctx, msgs, in.Agent)
 			}
 			return msgs, err
 		}
@@ -1525,6 +1527,7 @@ func (b *Bus) Thread(ctx context.Context, threadID, agent string) ([]Message, er
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("%w: thread %q", ErrNotFound, threadID)
 	}
+	b.markLead(ctx, msgs, agent)
 	return msgs, nil
 }
 
@@ -1618,6 +1621,7 @@ func (b *Bus) deliverDue(ctx context.Context) {
 	for _, o := range due {
 		err := fmt.Errorf("no deliverer for kind %q", o.Agent.Delivery)
 		if d, ok := b.deliverers[o.Agent.Delivery]; ok {
+			o.Message.Lead = b.leadMark(ctx)
 			dctx, cancel := context.WithTimeout(ctx, deliverTimeout)
 			err = d.Deliver(dctx, o.Agent, o.Message)
 			cancel()

@@ -68,6 +68,9 @@ func (w *Webhook) Deliver(ctx context.Context, to bus.Agent, m bus.Message) erro
 	if via := m.SentVia(); via != "" {
 		payload["via"] = via
 	}
+	if m.Lead != nil {
+		payload["lead"] = m.Lead
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
