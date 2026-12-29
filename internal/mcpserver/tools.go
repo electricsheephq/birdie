@@ -267,6 +267,14 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		seen := s.newBatch(ctx)
 		for {
 			msgs, err = s.pollInbox(ctx, "", max(time.Until(until), 0))
+			if notify != nil && s.check(sessionID, *shownIn) != nil {
+				// The conversation changed around the read: this mail can be
+				// either one's, and showing or confirming it here would lose it.
+				for _, m := range msgs {
+					seen.nack(m)
+				}
+				return toolText("The Codex conversation changed. Check the inbox again.", true), nil
+			}
 			// What was shown before is confirmed, and the wait goes on.
 			msgs = s.confirmSeen(seen, msgs, *shownIn)
 			if err != nil || len(msgs) > 0 || time.Until(until) <= 0 {

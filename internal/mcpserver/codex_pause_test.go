@@ -746,3 +746,23 @@ func TestCheckInboxEndsWhenTheBusIsSilentOrTheInboxBusy(t *testing.T) {
 		c.want(m, bus.StatusQueued)
 	})
 }
+
+// The switch can come between the check at the start of a read and its answer.
+func TestAReadIsGivenBackWhenTheConversationChangesDuringIt(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	m := c.send("p1", "for the first conversation")
+	switched := false
+	c.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/v1/inbox" && !switched {
+			switched = true
+			c.h.Observe(json.RawMessage(`{"threadId":"desk2"}`))
+			c.s.syncSession(context.Background(), c.h)
+		}
+		return false
+	}
+	text, isErr := c.call(c.s, `{"name":"check_inbox","arguments":{}}`)
+	if !switched || !isErr || !strings.Contains(text, "conversation changed") || strings.Contains(text, m.ID) {
+		t.Fatalf("switched %v, error %v: %s", switched, isErr, text)
+	}
+	c.want(m, bus.StatusQueued)
+}

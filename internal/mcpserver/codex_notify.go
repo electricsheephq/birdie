@@ -95,7 +95,7 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 		}
 	}
 	h.looked(msgs, given, urgent)
-	if h.pair != nil && at == bus.Turn && !b.stalled && (!remind || s.pullOnly.Load()) {
+	if h.pair != nil && at == bus.Turn && !b.stalled && (!remind || s.pullOnly.Load()) && !(len(msgs) == 0 && s.settling(poll, h, session)) {
 		h.pair.clear(session)
 	}
 	// Queue urgent bodies before a reminder if they arrived together.
