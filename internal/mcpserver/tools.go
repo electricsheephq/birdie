@@ -289,6 +289,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if notify != nil && notify.pair != nil {
 			notify.pair.clear(sessionID)
+			if err == nil {
+				if other := notify.pair.duePeer(sessionID); other != "" {
+					reply["also_check_inbox"] = other
+				}
+			}
 		}
 		if notify != nil && notify.pending == sessionID {
 			notify.pending = ""

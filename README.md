@@ -353,6 +353,13 @@ checks its own inbox. If both have mail due together, a single reminder
 asks you to check both. Keep replies on the server that received the mail.
 
 Paired bridges wait one polling interval to collect due notifications.
+Both bridges need the updated version to combine late arrivals.
+If the other inbox becomes due while a single reminder is queued, the
+first inbox read can return `also_check_inbox`. Check that named tool once
+if you haven't already checked it this turn. Each server retains its mail
+until checked. If the second check is skipped, the bridge can remind you
+again after the queued prompt leaves. Reading early retires a deferred
+reminder without editing Codex input.
 If a turn is running, they wait for that turn to end and check again.
 Reading an inbox during this wait clears its reminder. After Escape,
 the bridges wait for a natural resume. During long turns the check
