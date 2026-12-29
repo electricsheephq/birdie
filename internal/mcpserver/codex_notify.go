@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -65,6 +66,7 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	b := s.newBatch(ctx)
 	var direct, given []bus.Message
 	var anchor string // first ordinary message still due
+	var all []string  // and every one of them
 	// The check for a p0 that failed can take a while, so a new one goes out
 	// before any check, and each poll makes only one.
 	later := slices.ContainsFunc(msgs, func(m bus.Message) bool {
@@ -89,8 +91,9 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 		default:
 			b.nack(m)
 			given = append(given, m)
-			if anchor == "" && !failed && !s.focusHeld(session, m) {
-				anchor = m.ID
+			if !failed && !s.focusHeld(session, m) {
+				anchor = cmp.Or(anchor, m.ID)
+				all = append(all, m.ID)
 			}
 		}
 	}
@@ -106,7 +109,11 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	// The ordinary messages will still be waiting on the next poll.
 	if anchor != "" && len(direct) == 0 && !b.stalled && at == bus.Turn && !s.pullOnly.Load() && s.check(session, conv) == nil {
 		if h.pair != nil {
-			h.pair.resume(session, conv, anchor, time.Now())
+			same := anchor
+			if slices.Contains(all, h.pair.gap.anchor) {
+				same = h.pair.gap.anchor // a more urgent one can have come in front of it
+			}
+			h.pair.resume(session, conv, same, time.Now())
 			handled := s.pairReminder(ctx, h, session, conv)
 			if h.pair.wait.session == session {
 				h.pair.wait.anchor = anchor

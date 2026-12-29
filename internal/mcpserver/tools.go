@@ -266,13 +266,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			}
 			defer notify.inboxMu.Unlock()
 		}
-		if codex != nil && s.check(sessionID, *shownIn) != nil {
-			return toolText(otherCodexChat, true), nil
-		}
 		var msgs []bus.Message
 		until := time.Now().Add(seconds(a.WaitSeconds, 0, bus.MaxWait))
 		seen := s.newBatch(ctx)
 		for {
+			if codex != nil && s.check(sessionID, *shownIn) != nil {
+				return toolText(otherCodexChat, true), nil
+			}
 			msgs, err = s.pollInbox(ctx, "", max(time.Until(until), 0))
 			if codex != nil && s.check(sessionID, *shownIn) != nil {
 				// The conversation changed around the read: this mail can be

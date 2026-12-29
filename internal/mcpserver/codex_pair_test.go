@@ -454,3 +454,28 @@ func TestOnlyMailStillDueKeepsItsTurn(t *testing.T) {
 		})
 	}
 }
+
+// The message that waited longest isn't always the first of the next batch.
+func TestAWaitResumesWhenItsMessageIsStillThereButNotFirst(t *testing.T) {
+	t.Setenv("BIRDIE_CODEX_PAIR", "second")
+	c := newCodexChat(t, HostOptions{})
+	c.listing()
+	c.send("p1", "one")
+	old := c.send("p1", "two")
+	c.poll()
+	w := &c.h.pair.wait
+	since := time.Now().Add(-50 * time.Minute)
+	w.since, w.anchor = since, old.ID
+	if _, err := c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/desk", Content: "three", Priority: "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	c.poll()
+	if w.session != "" {
+		t.Fatal("new mail didn't hold up the rest")
+	}
+	c.advance(bus.Coalesce + time.Second)
+	c.poll()
+	if !w.start().Equal(since) {
+		t.Fatalf("started again at %v, want %v", w.start(), since)
+	}
+}
