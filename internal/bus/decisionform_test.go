@@ -228,6 +228,8 @@ func TestAOneWayDecisionNamesItsPlanOrSaysWhyThereIsNone(t *testing.T) {
 		withPlan("PLAN: see above and/or ask me"):               false,
 		withPlan("PLAN: <full path>"):                           false,
 		withPlan("PLAN: none, because <why>"):                   false,
+		withPlan("PLAN: none, because <5 minutes are left"):     true,
+		withPlan("PLAN: ไฟล์/backup.md"):                        false, // relative, and ends in a mark
 		withPlan("PLAN: 計画/backup.md"):                          false, // relative
 		withPlan("PLAN: file:///srv/My plans/backup.md"):        true,
 		withPlan("PLAN: [the plan](HTTPS://example.com/7)"):     true,

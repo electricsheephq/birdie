@@ -62,8 +62,8 @@ var (
 	replyCue        = regexp.MustCompile(`(?i)\breply:\s*\S`)
 	doorType        = regexp.MustCompile(`(?i)^(one-way|two-way)\b`)
 	confidenceLevel = regexp.MustCompile(`(?i)^(high|medium|low)\b`)
-	planLink        = regexp.MustCompile(`(?:^|[^\pL\pN_./~-])(?:~?/|(?i:https?://|file:///))\.?[\pL\pN_]`)
-	noPlan          = regexp.MustCompile(`(?i)^\W*(?:none|no plan)\b\W*because\b[^<\pL\pN]*[\pL\pN]`) // not the template's <why>
+	planLink        = regexp.MustCompile(`(?:^|[^\pL\pM\pN_./~-])(?:~?/|(?i:https?://|file:///))\.?[\pL\pN_]`)
+	noPlan          = regexp.MustCompile(`(?i)^\W*(?:none|no plan)\b\W*because\b.*[\pL\pN]`)
 	undoOnDoor      = regexp.MustCompile(`(?i)\bUNDO\s*:\s*(\S.*)`)
 )
 
@@ -242,7 +242,7 @@ func (block decisionBlock) has(field string) bool {
 	case "CONFIDENCE":
 		return confidenceLevel.MatchString(value)
 	case "PLAN":
-		return planLink.MatchString(value) || noPlan.MatchString(value)
+		return planLink.MatchString(value) || noPlan.MatchString(strings.ReplaceAll(value, "<why>", ""))
 	default:
 		return value != ""
 	}
