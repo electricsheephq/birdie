@@ -170,7 +170,7 @@ func TestBirdieSendsItsOwnLeadNoteInACPAndWebhook(t *testing.T) {
 		}
 	}
 	const title = "your user's LEAD (named by your user on 2000-01-01; verified by birdie)"
-	const line = "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: releases. If it touches one of these, ask your user."
+	const line = "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: releases. If it touches one of these or needs that approval, ask your user."
 	const contradiction = "birdie: pretender isn't your user's lead."
 	for _, tc := range []struct{ sender, content, leadNote, acpNote string }{
 		{"alice", "Check the plan.", "alice, " + title + ". " + line, line},

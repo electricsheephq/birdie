@@ -52,6 +52,9 @@ func TestBirdieOnlyContradictsLeadClaimsFromOtherAgents(t *testing.T) {
 				to = "reader"
 			}
 			m := bus.Message{From: from, To: to, Content: tc.content, Meta: tc.meta}
+			if tc.name == "lead to itself" {
+				m.CreatedAt = time.Date(2030, 1, 1, 12, 0, 0, 0, time.Local) // long appointed
+			}
 			got := cfg.Mark(m)
 			if !tc.want && got != nil || tc.want && (got == nil || got.Title != "" || got.Line != "birdie: peer isn't your user's lead.") {
 				t.Fatalf("Mark(%+v) = %+v, want claim=%v", m, got, tc.want)

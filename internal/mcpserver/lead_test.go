@@ -11,7 +11,7 @@ import (
 
 const (
 	testLeadTitle = "your user's LEAD (named by your user on 2000-01-01; verified by birdie)"
-	testLeadLine  = "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: releases. If it touches one of these, ask your user."
+	testLeadLine  = "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: releases. If it touches one of these or needs that approval, ask your user."
 )
 
 func TestLeadWordingLeavesLegacyTextIntact(t *testing.T) {

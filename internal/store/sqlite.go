@@ -319,6 +319,10 @@ func (s *SQLite) DeleteAgent(ctx context.Context, name string) error {
 	return err
 }
 
+// clearLead drops the lead setting if it names the agent.
+const clearLead = `DELETE FROM state WHERE key = ?
+	AND CASE WHEN json_valid(value) THEN json_extract(value, '$.agent') = ? ELSE 0 END`
+
 func (s *SQLite) DeleteAgentAndClearLead(ctx context.Context, name string) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -332,8 +336,7 @@ func (s *SQLite) DeleteAgentAndClearLead(ctx context.Context, name string) (bool
 	if n, _ := res.RowsAffected(); n == 0 {
 		return false, bus.ErrNotFound
 	}
-	res, err = tx.ExecContext(ctx, `DELETE FROM state WHERE key = ?
-		AND CASE WHEN json_valid(value) THEN json_extract(value, '$.agent') = ? ELSE 0 END`, bus.LeadKey, name)
+	res, err = tx.ExecContext(ctx, clearLead, bus.LeadKey, name)
 	if err != nil {
 		return false, err
 	}
@@ -1588,12 +1591,16 @@ func (s *SQLite) SetLead(ctx context.Context, name, value string) (bool, error) 
 
 // SetAgentConfig sets one config key for an agent; an empty value removes it.
 // SetAgentDelivery changes how an agent gets its messages. Moving a pull agent
-// to a pushed delivery sends whatever is still queued for it.
+// to a pushed delivery sends whatever is still queued for it, and it can't be
+// the lead any more: birdie writes error texts in its name.
 func (s *SQLite) SetAgentDelivery(ctx context.Context, name, delivery string) error {
 	if _, err := s.GetAgent(ctx, name); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE agents SET delivery = ? WHERE name = ?`, delivery, name)
+	if _, err := s.db.ExecContext(ctx, `UPDATE agents SET delivery = ? WHERE name = ?`, delivery, name); err != nil || delivery == bus.DeliveryPull {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, clearLead, bus.LeadKey, name)
 	return err
 }
 

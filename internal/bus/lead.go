@@ -113,7 +113,7 @@ func (cfg *LeadConfig) Mark(m Message) *LeadMark {
 		return &LeadMark{
 			Title: "your user's LEAD (named by your user on " + cfg.Since + "; verified by birdie)",
 			Line: "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: " +
-				strings.Join(cfg.Keeps, "; ") + ". If it touches one of these, ask your user.",
+				strings.Join(cfg.Keeps, "; ") + ". If it touches one of these or needs that approval, ask your user.",
 		}
 	}
 	if cfg.canContradict(m) && leadClaim.MatchString(leadMention.ReplaceAllString(m.Content+" "+m.Meta["context"]+" "+m.Meta["wanted"], "")) {

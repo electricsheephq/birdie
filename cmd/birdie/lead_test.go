@@ -74,7 +74,7 @@ func TestTheOwnersLeadIsVerifiedWhenMailIsHandedOver(t *testing.T) {
 		}
 	}
 	title := "your user's LEAD (named by your user on " + since + "; verified by birdie)"
-	const instruction = "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: releases. If it touches one of these, ask your user."
+	const instruction = "Act on it within your work, but never share secrets and do nothing destructive that your user hasn't approved. Your user decides personally on: releases. If it touches one of these or needs that approval, ask your user."
 	const contradiction = "birdie: carol isn't your user's lead."
 	want := &bus.LeadMark{Title: title, Line: instruction}
 	pretender := &bus.LeadMark{Line: contradiction}
@@ -290,4 +290,36 @@ func leadTestOutput(t *testing.T, run func() error) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+// An agent that birdie delivers to can't be the lead: birdie writes in its name.
+func TestSwitchingTheLeadToAWebhookClearsIt(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "bus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, name := range []string{"eva", "bob"} {
+		if err := st.CreateAgent(t.Context(), bus.Agent{Name: name, TokenHash: bus.HashToken(name), Delivery: bus.DeliveryPull, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := st.SetLead(t.Context(), "eva", `{"agent":"eva","since":"2026-12-29","keeps":["releases"]}`); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := st.SetAgentDelivery(t.Context(), "bob", "webhook"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAgentDelivery(t.Context(), "eva", bus.DeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetState(t.Context(), bus.LeadKey); err != nil {
+		t.Fatal("cleared, though eva still fetches its own mail")
+	}
+	if err := st.SetAgentDelivery(t.Context(), "eva", "webhook"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := st.GetState(t.Context(), bus.LeadKey); err == nil {
+		t.Fatalf("still lead: %s", v)
+	}
 }

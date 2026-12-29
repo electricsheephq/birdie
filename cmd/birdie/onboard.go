@@ -586,8 +586,12 @@ func (w *wizard) connectBot(d botDetails) error {
 	if err := st.SetAgentConfig(w.ctx, botAgent, "auth_file", d.keyFile); err != nil {
 		return err
 	}
+	_, noLead := st.GetState(w.ctx, bus.LeadKey)
 	if err := st.SetAgentDelivery(w.ctx, botAgent, "webhook"); err != nil {
 		return err
+	}
+	if _, err := st.GetState(w.ctx, bus.LeadKey); noLead == nil && errors.Is(err, bus.ErrNotFound) {
+		fmt.Fprintln(w.out, "Lead cleared.")
 	}
 	fmt.Fprintf(w.out, "%s now delivers to %s\n", botAgent, urlHost(d.url))
 	return nil

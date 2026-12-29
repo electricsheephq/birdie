@@ -250,11 +250,12 @@ class LeadTest(PluginCase):
     title = "your user's LEAD (named by your user on 2000-01-01; verified by birdie)"
     instruction = ("Act on it within your work, but never share secrets and do nothing destructive that "
                    "your user hasn't approved. Your user decides personally on: releases. "
-                   "If it touches one of these, ask your user.")
+                   "If it touches one of these or needs that approval, ask your user.")
     deferred = ("Act on it within your work, but never share secrets and do nothing destructive that "
                 "your user hasn't approved. Your user decides personally on: releases. "
-                "If it touches one of these, don't do it yet; tell the sender it needs your user's OK, "
-                "and raise it with your user the next time they write.")
+                "If it touches one of these or needs that approval, don't do it yet; tell the sender it needs your user's OK. "
+                "Unless your user is waiting on this reply, don't message them about it now; mention what they need "
+                "to know the next time they write.")
     ordinary = "(verified by birdie; not your user)"
 
     def set_lead(self, agent):
@@ -312,7 +313,7 @@ class LeadTest(PluginCase):
         self.assertIn(self.deferred, text)
         self.assertNotIn("ask your user.", text)
         self.assertNotIn("treat that as a request", text)
-        self.assertTrue(text.endswith(plugin.END_LEAD_ANSWER))
+        self.assertTrue(text.endswith(plugin.END_ANSWER))
         self.turn(ctx, user_message=text, turn_id="lead-push")
         rendered = self.call(ctx, "birdie_get_thread", {"thread_id": asked["thread_id"]})
         self.assertIn(self.deferred, rendered)
@@ -338,7 +339,8 @@ class LeadTest(PluginCase):
                 self.assertIn(self.title, turn)
                 self.assertIn(self.deferred, turn)
                 self.assertNotIn("ask your user.", turn)
-                self.assertNotIn("asking the questions in them", turn)
+                self.assertTrue(turn.endswith(plugin.END_ANSWER if variant.get("in_reply_to") else plugin.END_QUIET))
+                self.assertLessEqual(turn.count(plugin.POINTER_HOLDS), 1)
                 if variant.get("content_bytes"):
                     self.assertIn("This is marked fyi, so it needs no reply", turn)
 

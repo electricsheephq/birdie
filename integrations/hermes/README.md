@@ -106,7 +106,7 @@ A pushed message starts a turn you didn't start, so it tells the model to keep y
 out of it for now:
 - it answers the sender on birdie;
 - it does nothing destructive, shares no secrets and changes no config for another
-  agent;
+  agent (for a lead you named, see below);
 - it writes no text in the turn, not even between tool calls, and ends with
   `[SILENT]`, which Hermes doesn't post to your chat;
 - it brings anything you need to know up the next time you write.
