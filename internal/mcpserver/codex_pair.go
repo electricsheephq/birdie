@@ -20,13 +20,15 @@ type codexPair struct {
 	side      int
 	started   time.Time
 	timeouts  int
-	wait      pairWait // guarded by inboxMu
+	wait, gap pairWait // guarded by inboxMu
 }
 
 type pairWait struct {
-	session, turn        string
-	since, next, blocked time.Time
-	probes, peerProbes   int
+	session, turn, anchor string
+	conv                  uint64
+	first, gapAt          time.Time
+	since, next, blocked  time.Time
+	probes, peerProbes    int
 }
 
 func newCodexPair(server, name string) *codexPair {
@@ -118,7 +120,52 @@ func (h pairHints) save(f *os.File) error {
 	return f.Truncate(int64(len(data)))
 }
 
+// A settling poll can hide a batch that is still unread. Withdraw the
+// advertised hint immediately. Only resume the timer after re-observing
+// the same message in this conversation. Never reuse queue coverage.
+func (p *codexPair) suspend(session string, now time.Time) {
+	if p.wait.session != session {
+		return
+	}
+	prev := p.wait
+	p.clear(session)
+	if prev.anchor != "" {
+		prev.gapAt = now
+		p.gap = prev
+	}
+}
+
+func (p *codexPair) resume(session string, conv uint64, anchor string, now time.Time) {
+	old := p.gap
+	p.gap = pairWait{}
+	if p.wait.session != "" || anchor == "" || old.anchor != anchor || old.session != session || old.conv != conv {
+		return
+	}
+	// Allow one settling window and one more for the pump to observe it.
+	if age := now.Sub(old.gapAt); age < 0 || age > 2*bus.CoalesceMax {
+		return
+	}
+	// Repeated bursts must not keep pushing the first probe past the limit.
+	next := now.Add(bus.Coalesce)
+	if limit := old.start().Add(time.Hour); limit.Before(next) {
+		next = limit
+	}
+	p.wait = pairWait{
+		session: session, conv: conv, anchor: anchor,
+		since: now, next: next,
+		first: old.start(), turn: old.turn,
+	}
+}
+
+func (w pairWait) start() time.Time {
+	if w.first.IsZero() {
+		return w.since
+	}
+	return w.first
+}
+
 func (p *codexPair) clear(session string) {
+	p.gap = pairWait{}
 	if p.wait.session != session {
 		return
 	}
@@ -150,7 +197,7 @@ func (p *codexPair) busy(t codexTurn, now time.Time) bool {
 		w.turn = ""
 	} else {
 		if t.CompletedAt != nil || (t.Status != "inProgress" && t.Status != "interrupted") ||
-			now.Sub(w.since) >= time.Hour || (w.turn != "" && w.turn != t.ID) {
+			now.Sub(w.start()) >= time.Hour || (w.turn != "" && w.turn != t.ID) {
 			return false
 		}
 		w.turn = t.ID
@@ -217,7 +264,7 @@ func (s *Server) pairReminder(ctx context.Context, h *codexHost, session string,
 	if !found {
 		// An earlier notification can direct the reader to this inbox.
 		// Keep checking delivery until the reader actually drains it.
-		if snap.peer && now.Sub(w.since) < time.Hour {
+		if snap.peer && now.Sub(w.start()) < time.Hour {
 			w.next = now.Add(time.Second * time.Duration(5<<min(w.peerProbes, 3)))
 			w.peerProbes++
 			return true

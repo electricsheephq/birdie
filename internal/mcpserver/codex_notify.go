@@ -64,7 +64,7 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	}
 	b := s.newBatch(ctx)
 	var direct, given []bus.Message
-	var remind bool
+	var anchor string // first ordinary message still due
 	// The check for a p0 that failed can take a while, so a new one goes out
 	// before any check, and each poll makes only one.
 	later := slices.ContainsFunc(msgs, func(m bus.Message) bool {
@@ -89,20 +89,32 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 		default:
 			b.nack(m)
 			given = append(given, m)
-			if !failed && !s.focusHeld(session, m) {
-				remind = true
+			if anchor == "" && !failed && !s.focusHeld(session, m) {
+				anchor = m.ID
 			}
 		}
 	}
 	h.looked(msgs, given, urgent)
-	if h.pair != nil && at == bus.Turn && !b.stalled && (!remind || s.pullOnly.Load()) {
-		h.pair.clear(session)
+	if h.pair != nil && at == bus.Turn && !b.stalled && (anchor == "" || s.pullOnly.Load()) {
+		if len(msgs) == 0 && !s.pullOnly.Load() {
+			h.pair.suspend(session, time.Now())
+		} else {
+			h.pair.clear(session)
+		}
 	}
 	// Queue urgent bodies before a reminder if they arrived together.
 	// The ordinary messages will still be waiting on the next poll.
-	if remind && len(direct) == 0 && !b.stalled && at == bus.Turn && !s.pullOnly.Load() && s.check(session, conv) == nil {
-		if h.pair != nil && s.pairReminder(ctx, h, session, conv) {
-			return nil, nil
+	if anchor != "" && len(direct) == 0 && !b.stalled && at == bus.Turn && !s.pullOnly.Load() && s.check(session, conv) == nil {
+		if h.pair != nil {
+			h.pair.resume(session, conv, anchor, time.Now())
+			handled := s.pairReminder(ctx, h, session, conv)
+			if h.pair.wait.session == session {
+				h.pair.wait.anchor = anchor
+				h.pair.wait.conv = conv
+			}
+			if handled {
+				return nil, nil
+			}
 		}
 		found := s.inspectQueue(ctx, h, session, nil, false, "").own
 		if err := s.check(session, conv); err != nil {
