@@ -95,7 +95,7 @@ func (h *codexHost) cutMessage(reply map[string]any, m bus.Message, from int, in
 			m.Content += "\n\n" + k + ":\n" + v
 		}
 	}
-	text := m.Content
+	text, whole := m.Content, m.ContentBytes
 	from = min(max(from, 0), len(text))
 	pointer := ""
 	if inbox {
@@ -111,6 +111,10 @@ func (h *codexHost) cutMessage(reply map[string]any, m bus.Message, from int, in
 		if end < len(text) {
 			part[0].ContentBytes = len(text)
 			part[0].Pointer = pointer + fmt.Sprintf("Bytes %d to %d of %d. To read on, call %s with thread_id %q, message_id %q, offset %d.", from, end, len(text), h.tool("get_thread"), m.ThreadID, m.ID, end)
+			if whole > 0 { // text only stands for a longer body, so its bytes aren't that body's
+				part[0].ContentBytes = whole
+				part[0].Pointer = pointer + fmt.Sprintf("Cut here too. To read it from the start, call %s with thread_id %q, message_id %q, offset 0.", h.tool("get_thread"), m.ThreadID, m.ID)
+			}
 		}
 		reply["messages"] = part
 		return fits(reply)

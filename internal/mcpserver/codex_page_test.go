@@ -189,6 +189,28 @@ func TestAMessageLongerThanAPageCanBeReadToItsEnd(t *testing.T) {
 	}
 }
 
+// A long p3 can arrive as a note that stands for its body. Offsets into the
+// note, with a long context behind it, mean nothing in the body.
+func TestACutNoteForALongBodyIsReadFromTheStart(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	reply := map[string]any{}
+	c.h.cutMessage(reply, bus.Message{ID: "msg_long", ThreadID: "thr_long", From: "peer", Content: "(70000 bytes; read it in the thread)", ContentBytes: 70000,
+		Meta: map[string]string{"context": dense("context", 12000)}}, 0, true)
+	raw, _ := json.Marshal(reply)
+	var a struct {
+		Messages []struct {
+			Bytes   int    `json:"content_bytes"`
+			Pointer string `json:"pointer"`
+		}
+	}
+	if err := json.Unmarshal(raw, &a); err != nil || len(a.Messages) != 1 {
+		t.Fatal(err, string(raw))
+	}
+	if m := a.Messages[0]; m.Bytes != 70000 || !strings.HasSuffix(m.Pointer, "offset 0.") || strings.Contains(m.Pointer, "Bytes 0 to") {
+		t.Fatalf("%d bytes, pointer %q", m.Bytes, m.Pointer)
+	}
+}
+
 func TestWaitForReplyFillsAPageAndConfirmsOnlyThat(t *testing.T) {
 	c := newCodexChat(t, HostOptions{})
 	first := c.send("p1", dense("one", 8000))

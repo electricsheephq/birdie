@@ -665,9 +665,10 @@ func (h *codexHost) Observe(meta json.RawMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// A subagent can use its root chat's bridge. On a bridge of its own it must
-	// not bind: two bridges would remind one chat, and the first to exit end it.
+	// not bind, also when a call named only its own thread before: two bridges
+	// would remind one chat, and the first to exit end it.
 	h.root = ""
-	if sub && h.thread == "" && cur != id {
+	if sub && cur != id {
 		h.root = id
 	} else {
 		h.thread = id

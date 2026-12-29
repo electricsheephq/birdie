@@ -148,6 +148,29 @@ func TestASubagentsBridgeDoesntReviveAStoppedRootChat(t *testing.T) {
 	}
 }
 
+// Some calls name only the thread. A bridge that took the subagent for a chat
+// of its own must still not become the root chat's second one.
+func TestASubagentsBridgeStaysItsOwnAfterACallWithoutTheRoot(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	t.Setenv("CODEX_THREAD_ID", "")
+	own, h := c.bridge(HostOptions{})
+	if text, isErr := c.call(own, toolCall("register_session", "", `"_meta":{"threadId":"sub"}`)); isErr || h.current() != "sub" {
+		t.Fatalf("%q, bound to %q", text, h.current())
+	}
+	m := c.send("p1", "for the root chat")
+	if text, _ := c.call(own, toolCall("check_inbox", "", fromSubagent)); strings.Contains(text, m.ID) {
+		t.Fatal("the subagent's bridge took the root chat's mail")
+	}
+	if h.current() == "desk" {
+		t.Fatal("bound to the root chat")
+	}
+	c.want(m, bus.StatusQueued)
+	own.endSession()
+	if !c.live("desk") {
+		t.Fatal("ended the root chat")
+	}
+}
+
 func TestASubagentCanUseItsRootChatsBridge(t *testing.T) {
 	c := newCodexChat(t, HostOptions{})
 	t.Setenv("CODEX_THREAD_ID", "")
