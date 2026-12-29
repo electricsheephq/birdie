@@ -913,7 +913,7 @@ func TestMailBetweenOtherSessionsOfTheAgentIsNoAnswer(t *testing.T) {
 		{"the recipient to another session", "sender", "desk", "", "desk", "third", "wait", false},
 		{"the recipient's HOLD to another session", "sender", "desk", "", "desk", "third", "\n **Hold** it", true},
 		{"a HOLD between two others, as after /clear", "sender", "desk", "", "third", "fourth", "Re your notice: HOLD", true},
-		{"a HOLD far down between two others", "sender", "desk", "", "third", "fourth", strings.Repeat("x", 200) + "HOLD", false},
+		{"a HOLD far down between two others", "sender", "desk", "", "third", "fourth", strings.Repeat("x", 200) + " HOLD", false},
 		{"a longer word that starts with hold between two others", "sender", "desk", "", "third", "fourth", "Holding until the build is green", false},
 		{"hold alone between two others", "sender", "desk", "", "third", "fourth", "hold", true},
 		{"HOLD as part of a word between two others", "sender", "desk", "", "third", "fourth", "raise THRESHOLD to 5", false},
@@ -987,6 +987,27 @@ func TestAnObjectionThatMissesTheSendersSessionCounts(t *testing.T) {
 	}
 	holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk#desk2", ThreadID: first.ThreadID, FromSession: "desk2", Content: "please wait"})
 	deadline("message from recipient at " + p.now.Local().Format("15:04") + " in " + first.ThreadID + ": read it")
+}
+
+// The sender's session read it, though it was meant for a session that closed.
+func TestAnObjectionTheSendersSessionTookFromAClosedOneCounts(t *testing.T) {
+	p := newDeadlineInbox(t)
+	report(t, p.Bus, "bob", "sender", "sender", bus.TierPush, *p.now)
+	report(t, p.Bus, "bob", "third", "third", bus.TierPush, *p.now)
+	at := p.now.Add(time.Hour)
+	m := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/desk", FromSession: "sender", Content: "update", ProceedAt: at.Format(time.RFC3339)})
+	later := holdSend(t, p.Bus, "bob", bus.SendInput{To: "bob/third", FromSession: "desk", Content: "Stop the merge"})
+	if got, want := threadReceipt(t, p.Bus, m).Deadline, "open until "+at.Local().Format("15:04"); got != want {
+		t.Fatalf("before the sender has it: deadline = %q, want %q", got, want)
+	}
+	if err := p.EndSession(t.Context(), "bob", "third"); err != nil {
+		t.Fatal(err)
+	}
+	holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "bob", Session: "sender", Thread: later.ThreadID, Lease: time.Minute}, later.ID)
+	want := "message from recipient at " + later.CreatedAt.Local().Format("15:04") + " in " + later.ThreadID + ": read it"
+	if got := threadReceipt(t, p.Bus, m).Deadline; got != want {
+		t.Fatalf("deadline = %q, want %q", got, want)
+	}
 }
 
 // An objection without HOLD can land beside the session that sent the notice.

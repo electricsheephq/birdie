@@ -403,11 +403,12 @@ func (s *SQLite) FirstMessageFromRecipient(ctx context.Context, m bus.Message) (
 	var first int64
 	// Clock steps and equal timestamps cannot change send order. Between two sessions of one agent,
 	// the recipient's objection can land beside the sender's session: on another one with its name,
-	// on the default session, or on whoever took a message in a thread they share. In doubt it counts.
+	// on the default session, or on whoever took a message in a thread they share. It also counts when
+	// the sender's session took a message meant for another one. In doubt it counts.
 	// HOLD counts from anyone, but not as part of a word, or inside somebody's own notice.
 	err = s.db.QueryRowContext(ctx, `SELECT created_at, thread_id FROM messages l INDEXED BY messages_sent
 		WHERE sender = ?1 AND recipient = ?2 AND seq > (SELECT seq FROM messages WHERE id = ?3)
-		AND (sender != recipient OR ?4 = '' OR (from_session != ?4 AND (to_session IN ('', ?4)
+		AND (sender != recipient OR ?4 = '' OR (from_session != ?4 AND (to_session IN ('', ?4) OR taken_by = ?4
 			OR (from_session IN ('', ?5, ?6) AND (to_session IN (?5, ?6)
 				OR EXISTS (SELECT 1 FROM sessions t WHERE t.agent = ?1 AND t.id = l.to_session AND t.name != '' AND t.name IN (
 					(SELECT name FROM sessions WHERE agent = ?1 AND id = ?4),
