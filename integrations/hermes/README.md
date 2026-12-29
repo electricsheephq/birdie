@@ -42,8 +42,25 @@ turn may have acted already, and a message that asks for a restart would loop.
 An incoming message can interrupt a turn without an end event, so the interrupted push is shown again at most twice.
 
 When a turn shows a push made at least a minute after one still waiting, Hermes dropped
-the earlier one, and the plugin puts it back in the inbox at once. Otherwise,
-the plugin gives an unshown push back after 10 minutes without a running turn or
+the earlier one, and the plugin puts it back in the inbox at once.
+
+A user message can also cut off a waiting push before it reaches the model.
+Birdie looks for a minute without a running turn after Hermes accepts the
+push. It measures the gap when the next turn starts, even if that turn shows
+another push. After a user turn finishes successfully, birdie allows at least
+15 seconds for queued turns to start. If the chat is idle and wake is still
+enabled, it returns unseen messages from before the gap to the inbox once.
+It skips messages restored after a restart. After a plugin reload, birdie
+must observe a turn end before it can measure a gap.
+
+This is a timing estimate. Hermes doesn't say which waiting turn it dropped.
+A background review can hold a plugin turn for up to 120 seconds. While
+Hermes holds the first push, an automation turn can queue between two pushes
+and look like user input. On Desktop, an interrupt can also jump ahead of
+multiple queued pushes. If a push is still waiting when birdie retries it,
+both copies can reach the chat.
+
+Otherwise the plugin gives an unshown push back after 10 minutes without a running turn or
 two hours after the push, whichever comes first. The conversation then reports as pull. With waking allowed,
 the next turn or a heartbeat after 10 minutes restarts delivery. If a heartbeat
 sees claimable p0 or p1 mail, it restarts delivery right away. A pull-only session
