@@ -400,3 +400,57 @@ func TestOnlyTheSameUnreadBatchResumesAcrossAShortGap(t *testing.T) {
 		})
 	}
 }
+
+// During settling, an urgent count alone cannot tell us which message
+// survived. It also leaves out a digest whose wait is already over.
+func TestOnlyMailStillDueKeepsItsTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name, priority string
+		keep           bool
+	}{
+		{"ordinary", "p1", true},
+		{"due digest", "p3", true},
+		{"read elsewhere", "p1", false},
+		{"pull only", "p1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BIRDIE_CODEX_PAIR", "second")
+			c := newCodexChat(t, HostOptions{})
+			first := c.send(tc.priority, "one")
+			if tc.priority == "p3" {
+				c.advance(bus.DigestEvery)
+			}
+			c.poll()
+			w := &c.h.pair.wait
+			if w.session != "desk" {
+				t.Fatal("no initial wait")
+			}
+			w.turn = "old"
+			if tc.name == "read elsewhere" {
+				got, err := c.s.c.Inbox(t.Context(), "", 0)
+				if err != nil || len(got) != 1 || got[0].ID != first.ID {
+					t.Fatal("expected first message", err)
+				}
+				if err := c.s.c.Ack(t.Context(), first.ID, got[0].LeaseUntil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/desk", Content: "two", Priority: tc.priority}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "pull only" {
+				c.s.pullOnly.Store(true)
+				if _, err := c.s.notifyCodex(t.Context(), c.h, "desk", c.s.convNow()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				c.poll()
+				c.advance(bus.Coalesce + time.Second)
+				c.poll()
+			}
+			if (w.turn == "old") != tc.keep || len(c.frames()) != 0 {
+				t.Fatalf("turn %q, frames %q", w.turn, c.frames())
+			}
+		})
+	}
+}
