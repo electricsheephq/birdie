@@ -1,0 +1,209 @@
+//go:build darwin || linux
+
+package mcpserver
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"birdie/internal/bus"
+)
+
+func TestCodexWaitsForOneTurnAndRespectsEsc(t *testing.T) {
+	now := time.Now()
+	p := codexPair{started: now, wait: pairWait{since: now}}
+	turn := codexTurn{ID: "first", Status: "interrupted", StartedAt: now.Unix() - 5}
+	if p.busy(turn, now) {
+		t.Fatal("crashed previous process")
+	}
+	turn.StartedAt = now.Unix() - 1
+	for _, delay := range []time.Duration{5, 15, 30, 60, 60} {
+		if !p.busy(turn, now) || p.wait.next.Sub(now) != delay*time.Second {
+			t.Fatal("did not back off")
+		}
+	}
+	turn.ID = "second"
+	if p.busy(turn, now) {
+		t.Fatal("user's next prompt starved mail")
+	}
+	end := now.Unix()
+	turn.CompletedAt = &end
+	if !p.busy(turn, now) {
+		t.Fatal("queued after escape")
+	}
+	beforeRestart := turn
+	beforeRestart.StartedAt = p.started.Unix() - 10
+	if p.busy(beforeRestart, now) {
+		t.Error("shutdown from an earlier bridge held mail")
+	}
+	// Escape can end the very turn that busy() was already tracking.
+	p.wait.turn = turn.ID
+	if !p.busy(turn, now) {
+		t.Fatal("ignored escape during a tracked turn")
+	}
+	turn.ID, turn.CompletedAt = "resumed", nil
+	if !p.busy(turn, now) || p.wait.turn != turn.ID {
+		t.Error("queued during the first turn after escape")
+	}
+	turn.Status = "completed"
+	if p.busy(turn, now) || p.busy(codexTurn{}, now) {
+		t.Fatal("lost wake on completion or unknown status")
+	}
+}
+
+func TestCodexPairIsOptInAndScoped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("BIRDIE_CODEX_DELIVERY", "")
+	t.Setenv("BIRDIE_CODEX_PAIR", "")
+	if DetectHost("codex", HostOptions{}).(*codexHost).pair != nil {
+		t.Fatal("default changed")
+	}
+	t.Setenv("BIRDIE_CODEX_PAIR", "second")
+	for _, o := range []HostOptions{{NoPush: true}, {ServerName: "third"}} {
+		if DetectHost("codex", o).(*codexHost).pair != nil {
+			t.Fatal("unexpected group")
+		}
+	}
+	a := newCodexPair("", "second")
+	b := newCodexPair("second", "second")
+	if a.notice() != b.notice() || a.side == b.side || a.dir != b.dir {
+		t.Fatal("unstable pair")
+	}
+	f, _, err := a.open("same")
+	if err != nil || f == nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if g, _, err := b.open("same"); err != nil || g != nil {
+		t.Fatal("contending writer")
+	}
+	g, _, err := b.open("different")
+	if g == nil || err != nil {
+		t.Fatal("unrelated session blocked")
+	}
+	g.Close()
+	f.Close()
+	g, _, err = b.open("same")
+	if g == nil || err != nil {
+		t.Fatal("lock not released")
+	}
+	g.Close()
+	if (pairHint{Since: 1, Seen: time.Now().Add(-11 * time.Second).UnixNano()}).fresh(time.Now()) {
+		t.Fatal("stale")
+	}
+}
+
+func TestCodexEarlyReadCancelsOnlyItsOwnPendingWake(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("PATH", dir)
+	t.Setenv("CODEX_THREAD_ID", "s1")
+	t.Setenv("BIRDIE_CODEX_PAIR", "second")
+	t.Setenv("BIRDIE_CODEX_DELIVERY", "")
+	const cli = `#!/bin/sh
+if [ "$1" = queue ]; then
+  printf '%s\n' "$5" >> frames
+  exit 0
+fi
+[ "$1" = app-server ] || exit 1
+IFS= read -r line
+echo '{"id":1,"result":{}}'
+IFS= read -r ready
+IFS= read -r list
+case "$list" in *'"itemsView":"notLoaded"'*'"limit":1'*'"threadId":"s1"'*) ;; *) exit 1;; esac
+status=completed
+[ -f busy ] && status=inProgress
+printf '{"id":20,"result":{"data":[{"id":"a","status":"%s","startedAt":%s}]}}\n' "$status" 2500000000
+IFS= read -r list
+echo '{"id":2,"result":{"data":[]}}'
+`
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(cli), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, early := range []bool{true, false} {
+		var servers [2]*Server
+		var hosts [2]*codexHost
+		var checks []func()
+		ctx := t.Context()
+		for i, name := range []string{"birdie", "second"} {
+			s, st, m, _ := bridge(t)
+			h := DetectHost("codex", HostOptions{ServerName: name}).(*codexHost)
+			h.fallback.Cwd = dir
+			s.host = h
+			s.syncSession(ctx, h)
+			servers[i], hosts[i] = s, h
+			checks = append(checks, func() {
+				if status(t, st, m.ID) != bus.StatusDelivered {
+					t.Fatal("mail was not delivered")
+				}
+			})
+		}
+		poll := func(i int) {
+			s, h := servers[i], hosts[i]
+			h.pair.wait.next = time.Time{}
+			if !s.pairReminder(ctx, h, "s1", s.convNow()) {
+				t.Fatal("unexpected fallback")
+			}
+		}
+		busy := filepath.Join(dir, "busy")
+		frames := filepath.Join(dir, "frames")
+		// Neither side has advertised yet. If the lock outlives the
+		// coalescing interval, the first writer must still let its peer
+		// publish before deciding which inboxes to include.
+		lock, _, err := hosts[0].pair.open("s1")
+		if err != nil || lock == nil {
+			t.Fatal("missing test lock", err)
+		}
+		poll(0)
+		poll(1)
+		lock.Close()
+		poll(0)
+		poll(1)
+		if _, err := os.Stat(frames); !os.IsNotExist(err) {
+			t.Fatal("queued separate reminders on lock recovery")
+		}
+		if err := os.WriteFile(busy, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		poll(0)
+		poll(1)
+		poll(0)
+		poll(1)
+		if _, err := os.Stat(frames); !os.IsNotExist(err) {
+			t.Fatal("reminded during busy turn")
+		}
+		if early {
+			servers[0].handle(ctx, checkInbox)
+		}
+		if err := os.Remove(busy); err != nil {
+			t.Fatal(err)
+		}
+		poll(1)
+		if !early {
+			// Simulate immediate dispatch. There is nothing left in the CLI
+			// queue when the other pump checks, yet there must be no second turn.
+			poll(0)
+			servers[0].handle(ctx, checkInbox)
+		}
+		servers[1].handle(ctx, checkInbox)
+		for _, check := range checks {
+			check()
+		}
+		want := hosts[1].pair.notice()
+		if early {
+			want = hosts[1].notice()
+		}
+		got, err := os.ReadFile(frames)
+		if err != nil || strings.TrimSpace(string(got)) != want {
+			t.Fatalf("wanted %q once, got %q (%v)", want, got, err)
+		}
+		if err := os.Remove(frames); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

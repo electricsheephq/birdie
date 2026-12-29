@@ -122,6 +122,8 @@ type toolArgs struct {
 	SinceHours     float64 `json:"since_hours"`
 	OpenOnly       bool    `json:"open_only"`
 	Limit          int     `json:"limit"`
+	Before         string  `json:"before"`
+	Offset         int     `json:"offset"`
 
 	Minutes *float64 `json:"minutes"`
 	Until   *string  `json:"until"`
@@ -135,7 +137,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{-32602, "invalid params"}
 	}
+	if p.Name == "register_session" {
+		return s.registerCodex(ctx, p), nil
+	}
 	var sessionID string
+	codex, _ := s.currentHost().(*codexHost)
 	syncSession := s.syncSession
 	if p.Name == "hold_inbox" {
 		s.syncMu.Lock()
@@ -149,6 +155,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		// The call may be the first to name the conversation, or the first
 		// since it changed (/clear); act for the conversation making it.
 		sessionID = h.Session().ID
+		if sessionID == "" && (codex == nil || !codex.unbound()) {
+			if p.Name == "hold_inbox" {
+				s.syncMu.Unlock()
+			}
+			return toolText("Waiting for Codex to identify this conversation.", true), nil
+		}
 		if h.Tier() != tier || sessionID != s.c.Session() {
 			// Not cut short if the call is cancelled: the old conversation
 			// must still be ended, or nothing will end it.
@@ -168,6 +180,16 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 	}
 
+	if codex != nil && (codex.unbound() || codex.current() == "") && (p.Name == "check_inbox" || p.Name == "wait_for_reply") {
+		return toolText("This Birdie connection doesn't belong to the main chat, so nothing was taken. The main chat reads the mail. Sending works here.", true), nil
+	}
+
+	c := s.c
+	if codex != nil {
+		if root := codex.rootChat(); root != "" {
+			c = c.As(root) // a subagent acts for the main chat
+		}
+	}
 	var out any
 	var err error
 	switch p.Name {
@@ -182,7 +204,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			meta["wanted"] = a.Wanted
 		}
 		var m bus.Message
-		m, err = s.c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
+		m, err = c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
 			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
 			// A later wait_for_reply is for the answer to this, not what came before.
@@ -206,7 +228,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if a.MessageID == "" {
 			return toolText("message_id is required", true), nil
 		}
-		if err = s.c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
+		if err = c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
 			text := "Acknowledged. Nothing was sent."
 			if strings.TrimSpace(a.Note) != "" {
 				text += " If you had acknowledged this message before, that first acknowledgement and its note stand, and this one changed nothing. Don't resend."
@@ -219,7 +241,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			// It may have been made pull-only since it last reported.
 			s.syncSession(context.WithoutCancel(ctx), h)
 		}
-		if _, claude := h.(*claudeHost); !claude && s.pushing() {
+		notify := notifyHost(h)
+		if _, claude := h.(*claudeHost); !claude && notify == nil && s.pushing() {
 			return toolText("New messages come to you on their own in this session, so there is nothing to fetch.", false), nil
 		}
 		if h != nil {
@@ -229,21 +252,48 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 				return toolText("Birdie can't tell which conversation this is right now (it can't read Claude Code's session registry), so messages wait until it can. Try again shortly.", true), nil
 			}
 		}
+		if notify != nil {
+			if !notify.lockInbox(ctx) {
+				notify.spent.Store(true)
+				return toolText("Birdie is still busy with this inbox. Nothing was taken or confirmed. Call "+notify.tool("check_inbox")+" again in a few seconds.", true), nil
+			}
+			defer notify.inboxMu.Unlock()
+			if s.check(sessionID, *shownIn) != nil {
+				return toolText("The Codex conversation changed. Check the inbox again.", true), nil
+			}
+		}
 		var msgs []bus.Message
 		until := time.Now().Add(seconds(a.WaitSeconds, 0, bus.MaxWait))
 		seen := s.newBatch(ctx)
 		for {
-			msgs, err = s.c.Inbox(ctx, "", max(time.Until(until), 0))
+			msgs, err = s.pollInbox(ctx, "", max(time.Until(until), 0))
 			// What was shown before is confirmed, and the wait goes on.
 			msgs = s.confirmSeen(seen, msgs, *shownIn)
 			if err != nil || len(msgs) > 0 || time.Until(until) <= 0 {
 				break
 			}
 		}
-		if err == nil {
+		reply := map[string]any{"messages": toolMessages(msgs)}
+		switch {
+		case err != nil && codex != nil:
+			// It spent the reminder too. After a pause, a poll can queue another.
+			// The user ending the call says nothing about the next one.
+			if ctx.Err() == nil {
+				codex.failed()
+			}
+		case codex != nil:
+			*taken = s.codexMail(ctx, codex, reply, msgs, msgs, "check_inbox")
+			codex.recovered()
+		case err == nil:
 			*taken = msgs
 		}
-		out = map[string]any{"messages": toolMessages(msgs)}
+		if notify != nil && notify.pair != nil {
+			notify.pair.clear(sessionID)
+		}
+		if notify != nil && notify.pending == sessionID {
+			notify.pending = ""
+		}
+		out = reply
 	case "wait_for_reply":
 		if a.ThreadID == "" {
 			return toolText("thread_id is required", true), nil
@@ -266,6 +316,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 				reply["thread_status"] = status
 			}
 		}
+		if codex != nil && err == nil {
+			*taken = s.codexMail(ctx, codex, reply, msgs, *taken, "wait_for_reply")
+		}
 		out = reply
 	case "get_thread":
 		var msgs []bus.Message
@@ -274,10 +327,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if status := bus.ThreadStatus(msgs); status != "" {
 			thread["status"] = status
 		}
+		if codex != nil && err == nil {
+			err = codex.codexThread(thread, msgs, a)
+		}
 		out = thread
 	case "list_sent":
 		var msgs []bus.Message
-		msgs, err = s.c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
+		msgs, err = c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
 		out = map[string]any{"messages": toolMessages(msgs)}
 	case "list_agents":
 		var agents []bus.Agent
@@ -349,6 +405,7 @@ func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint
 type toolMessage struct {
 	FormBadge string `json:"form_badge,omitempty"`
 	bus.Message
+	Pointer string `json:"pointer,omitempty"` // Codex: how to read on in a cut message
 }
 
 func toolMessages(msgs []bus.Message) []toolMessage {
@@ -373,6 +430,9 @@ func toolMessages(msgs []bus.Message) []toolMessage {
 func (s *Server) unreadNotice(ctx context.Context) string {
 	if s.currentHost() == nil || s.pushing() {
 		return ""
+	}
+	if h, ok := s.currentHost().(*codexHost); ok && h.unbound() {
+		return "" // check_inbox is refused here
 	}
 	n, err := s.c.Unread(ctx)
 	if err != nil || n == 0 {
