@@ -161,6 +161,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			}
 			return toolText("Waiting for Codex to identify this conversation.", true), nil
 		}
+		if id, _ := codexConversation(p.Meta); codex != nil && id != "" && sessionID != "" && id != sessionID {
+			// Another conversation's call came in between.
+			if p.Name == "hold_inbox" {
+				s.syncMu.Unlock()
+			}
+			return toolText(otherCodexChat, true), nil
+		}
 		if h.Tier() != tier || sessionID != s.c.Session() {
 			// Not cut short if the call is cancelled: the old conversation
 			// must still be ended, or nothing will end it.
@@ -258,22 +265,22 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 				return toolText("Birdie is still busy with this inbox. Nothing was taken or confirmed. Call "+notify.tool("check_inbox")+" again in a few seconds.", true), nil
 			}
 			defer notify.inboxMu.Unlock()
-			if s.check(sessionID, *shownIn) != nil {
-				return toolText("The Codex conversation changed. Check the inbox again.", true), nil
-			}
+		}
+		if codex != nil && s.check(sessionID, *shownIn) != nil {
+			return toolText(otherCodexChat, true), nil
 		}
 		var msgs []bus.Message
 		until := time.Now().Add(seconds(a.WaitSeconds, 0, bus.MaxWait))
 		seen := s.newBatch(ctx)
 		for {
 			msgs, err = s.pollInbox(ctx, "", max(time.Until(until), 0))
-			if notify != nil && s.check(sessionID, *shownIn) != nil {
+			if codex != nil && s.check(sessionID, *shownIn) != nil {
 				// The conversation changed around the read: this mail can be
 				// either one's, and showing or confirming it here would lose it.
 				for _, m := range msgs {
 					seen.nack(m)
 				}
-				return toolText("The Codex conversation changed. Check the inbox again.", true), nil
+				return toolText(otherCodexChat, true), nil
 			}
 			// What was shown before is confirmed, and the wait goes on.
 			msgs = s.confirmSeen(seen, msgs, *shownIn)
@@ -414,6 +421,8 @@ func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint
 	}
 	return toolText(fmt.Sprintf("Inbox held until %s (local). p0, the owner's messages and birdie notices still come through, and so does a reply you wait for with wait_for_reply. Everything else waits for the end, or for hold_inbox clear.", session.HoldUntil.Local().Format("15:04")), false)
 }
+
+const otherCodexChat = "The Codex conversation changed. Check the inbox again."
 
 type toolMessage struct {
 	FormBadge string `json:"form_badge,omitempty"`

@@ -749,20 +749,24 @@ func TestCheckInboxEndsWhenTheBusIsSilentOrTheInboxBusy(t *testing.T) {
 
 // The switch can come between the check at the start of a read and its answer.
 func TestAReadIsGivenBackWhenTheConversationChangesDuringIt(t *testing.T) {
-	c := newCodexChat(t, HostOptions{})
-	m := c.send("p1", "for the first conversation")
-	switched := false
-	c.intercept = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path == "/v1/inbox" && !switched {
-			switched = true
-			c.h.Observe(json.RawMessage(`{"threadId":"desk2"}`))
-			c.s.syncSession(context.Background(), c.h)
-		}
-		return false
+	for _, noPush := range []bool{false, true} {
+		t.Run(fmt.Sprint("no push ", noPush), func(t *testing.T) {
+			c := newCodexChat(t, HostOptions{NoPush: noPush})
+			m := c.send("p1", "for the first conversation")
+			switched := false
+			c.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/v1/inbox" && !switched {
+					switched = true
+					c.h.Observe(json.RawMessage(`{"threadId":"desk2"}`))
+					c.s.syncSession(context.Background(), c.h)
+				}
+				return false
+			}
+			text, isErr := c.call(c.s, `{"name":"check_inbox","arguments":{}}`)
+			if !switched || !isErr || !strings.Contains(text, "conversation changed") || strings.Contains(text, m.ID) {
+				t.Fatalf("switched %v, error %v: %s", switched, isErr, text)
+			}
+			c.want(m, bus.StatusQueued)
+		})
 	}
-	text, isErr := c.call(c.s, `{"name":"check_inbox","arguments":{}}`)
-	if !switched || !isErr || !strings.Contains(text, "conversation changed") || strings.Contains(text, m.ID) {
-		t.Fatalf("switched %v, error %v: %s", switched, isErr, text)
-	}
-	c.want(m, bus.StatusQueued)
 }
