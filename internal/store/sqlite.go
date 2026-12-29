@@ -458,8 +458,9 @@ func (s *SQLite) HasNotice(ctx context.Context, threadID, agent, kind string) (b
 }
 
 // receiver is the session that has message m: the one that took it, unless its
-// sender took it back, else the one it's for.
-const receiver = `CASE WHEN m.taken_by != '' AND NOT (m.sender = m.recipient AND m.taken_by = m.from_session) AND m.status != 'queued' THEN m.taken_by ELSE m.to_session END`
+// sender took it back or it was given back (an expiry keeps taken_by), else the
+// one it's for.
+const receiver = `CASE WHEN m.taken_by != '' AND NOT (m.sender = m.recipient AND m.taken_by = m.from_session) AND m.status IN ('claimed', 'delivered', 'replied') THEN m.taken_by ELSE m.to_session END`
 
 func (s *SQLite) Receiver(ctx context.Context, id string) (string, error) {
 	var session string
@@ -504,7 +505,7 @@ func (s *SQLite) ThreadSession(ctx context.Context, threadID, from, fromSession,
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT CASE WHEN `+pairSession+` THEN
-		          CASE WHEN m.sender = ?2 THEN m.from_session ELSE `+receiver+` END
+		          CASE WHEN m.sender = ?2 THEN m.from_session WHEN m.taken_by != '' AND m.status != 'queued' THEN m.taken_by ELSE m.to_session END
 		        WHEN `+pair+` THEN ''
 		        WHEN m.sender = ?2 AND m.from_session != '' THEN m.from_session
 		        WHEN m.recipient = ?2 AND `+took+` THEN m.taken_by

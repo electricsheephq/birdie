@@ -111,3 +111,36 @@ func TestThreadSessionIsUnchangedForAPairThatExchangedMessages(t *testing.T) {
 	}
 	t.Logf("compared %d threads with an exchange; %d without one took the fallback", compared, fellBack)
 }
+
+// A session that took a message and gave it back isn't who has it, also once
+// it expired.
+func TestAFollowUpSkipsASessionThatGaveTheMessageBack(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bus.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for status, want := range map[string]string{bus.StatusQueued: "s2", bus.StatusExpired: "s2", bus.StatusFailed: "s2",
+		bus.StatusClaimed: "s3", bus.StatusDelivered: "s3", bus.StatusReplied: "s3"} {
+		m := bus.Message{ID: "msg_" + status, ThreadID: "thr_" + status, From: "a", FromSession: "s1", To: "a", ToSession: "s2", Content: "x", Status: status, CreatedAt: time.Now()}
+		if err := st.InsertMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.ExecContext(ctx, `UPDATE messages SET taken_by = 's3' WHERE id = ?`, m.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := st.ThreadSession(ctx, m.ThreadID, "a", "s1", "a"); err != nil || got != want {
+			t.Errorf("%s: a follow-up in the thread goes to %q, %v, want %q", status, got, err, want)
+		}
+		if got, err := st.Receiver(ctx, m.ID); err != nil || got != want {
+			t.Errorf("%s: a follow-up to the message goes to %q, %v, want %q", status, got, err, want)
+		}
+	}
+}
