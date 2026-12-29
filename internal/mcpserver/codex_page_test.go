@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"birdie/internal/bus"
@@ -354,34 +353,6 @@ func TestAPageWithARestIsFollowedByTheNextReminder(t *testing.T) {
 }
 
 // One side's failure must not split the joint reminder in two.
-// For a moment, a new message holds up everything that waits. That isn't an
-// empty inbox: the reminder that was put off keeps its age and its turn.
-func TestNewMailDoesNotRestartAWaitingReminder(t *testing.T) {
-	t.Setenv("BIRDIE_CODEX_PAIR", "second")
-	c := newCodexChat(t, HostOptions{})
-	c.listing()
-	c.send("p1", "one")
-	c.poll()
-	w := &c.h.pair.wait
-	w.since, w.turn = w.since.Add(-61*time.Minute), "turn-a"
-	since := w.since
-	for i := range 3 {
-		c.send("p1", fmt.Sprint("more ", i))
-		c.advance(-bus.Coalesce - time.Second)
-		w.next = time.Now().Add(time.Hour)
-		c.poll()
-		if w.since != since || w.turn != "turn-a" {
-			t.Fatalf("message %d started the wait again: %+v", i, *w)
-		}
-		c.advance(bus.Coalesce + time.Second)
-	}
-	c.page(readInbox)
-	c.poll()
-	if w.session != "" {
-		t.Fatalf("still waiting after the read: %+v", *w)
-	}
-}
-
 func TestAPausedSideStaysInTheJointReminder(t *testing.T) {
 	t.Setenv("BIRDIE_CODEX_PAIR", "second")
 	c := newCodexChat(t, HostOptions{})

@@ -134,17 +134,6 @@ func (p *codexPair) clear(session string) {
 	}
 }
 
-// settling reports whether an empty claim only means that new mail holds up all
-// of it for a moment. A steady stream would otherwise start the wait, and its
-// limit of an hour, again with every message.
-func (s *Server) settling(ctx context.Context, h *codexHost, session string) bool {
-	if h.pair.wait.session != session {
-		return false
-	}
-	n, err := s.c.Urgent(ctx)
-	return err != nil || n > 0
-}
-
 // A separate Codex process reports an unfinished turn as interrupted.
 // Don't wait on a prior crash, a series of subsequent user prompts, or
 // an unbounded turn whose end we might never observe.
