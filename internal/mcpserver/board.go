@@ -226,6 +226,10 @@ func boardArguments(raw json.RawMessage, a any) (blanks []string, err error) {
 		}
 	}
 	for key, value := range given {
+		// Decoding below takes any case, but the checks here know one.
+		if key != strings.ToLower(key) {
+			return nil, fmt.Errorf("unknown argument %q: names are written in lower case", key)
+		}
 		if list, ok := value.([]any); ok {
 			list = slices.DeleteFunc(list, blank)
 			given[key], value = list, list

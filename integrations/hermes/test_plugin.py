@@ -1312,7 +1312,8 @@ class PushRetryTest(PluginCase):
                 claim, = self.network.bus.inbox(self.conversation.id)
                 self.network.deliver(self.conversation, claim)
                 self.show()
-                self.assertIn("tool board_post", self.ctx.injected[-1][1])
+                self.assertIn(f"tool birdie_board_post (job {job}, answers", self.ctx.injected[-1][1])
+                self.assertIn(f"tool birdie_board (job {job})", self.ctx.injected[-1][1])
                 if answers == "the question":
                     shown = self.call(self.ctx, "birdie_board_post", {"job": job, "text": "@peer-lead yes, it is.", "answers": ident})
                     self.assertIn("answered peer (msg_", shown)

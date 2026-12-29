@@ -449,7 +449,10 @@ def frame(message, pushed=False, *, own=False):
     parts = [frame_header(message)]
     if badge := decision_form_badge(meta):
         parts.append(badge)
-    parts.append(clean_frame_text(message.get("content", "")))
+    content = message.get("content", "")
+    if re.match(r"Board job \d+: ", content):  # birdie's own hints below a post name the tools as other clients know them
+        content = re.sub(r"\btool (board|board_post) \(job ", r"tool birdie_\1 (job ", content)
+    parts.append(clean_frame_text(content))
     if meta.get("context"):
         parts += ["", "Context:", clean_frame_text(meta["context"])]
     if meta.get("wanted"):

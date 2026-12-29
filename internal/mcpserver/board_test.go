@@ -380,6 +380,22 @@ func TestADaemonWithoutABoardIsNamedByTheTools(t *testing.T) {
 }
 
 // Models give blanks for optional arguments that they mean to leave out.
+// "Links" would pass by the check of "links", and a link without an address
+// takes every link of its kind off the card.
+func TestAnArgumentInCapitalsChangesNothing(t *testing.T) {
+	r := newBoardRoom(t, nil)
+	alice := r.bridge("alice", inConversation("a1"))
+	alice.text("board", false, nil)
+	r.role("lead", "alice/a1")
+	job := r.job("Guide", "lead", func(in *bus.CardInput) {
+		in.Links = []bus.JobLink{{Kind: bus.LinkResult, Address: "https://example.com/a"}}
+	})
+	wants(t, alice.text("board_post", true, map[string]any{"job": job, "text": "A note.", "Links": []any{map[string]any{"kind": bus.LinkResult}}}), `unknown argument "Links"`)
+	if c := r.card(job); len(c.Job.Links) != 1 || len(c.Posts) != 1 {
+		t.Errorf("the card changed: %+v", c)
+	}
+}
+
 func TestBlankArgumentsCountAsLeftOut(t *testing.T) {
 	r := newBoardRoom(t, nil)
 	alice := r.bridge("alice", inConversation("a1"))
