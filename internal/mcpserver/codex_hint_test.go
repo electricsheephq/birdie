@@ -574,3 +574,30 @@ func TestLongTurnOnlyNamesStopsQueuedForThisChat(t *testing.T) {
 		t.Fatal("different session", got)
 	}
 }
+
+func TestLongTurnRetiresOnlyStopsOlderThanPreviousCheckpoint(t *testing.T) {
+	n := hintNow(t)
+	s, h := hintSetup(t, "", false)
+	hook := func(turn string) string { return s.longTurnHint(hintCall("Bash", turn, n.String())) }
+	stop := func(id string) { h.long.queuedP0("s1", []bus.Message{{Priority: "p0", ThreadID: id}}) }
+	old := "thr_000000000000000000000001"
+	renewed := "thr_000000000000000000000002"
+	hook("short")
+	stop(old)
+	stop(renewed)
+	*n = n.Add(time.Second)
+	hook("short")
+	*n = n.Add(time.Second)
+	hook("short2")
+	*n = n.Add(time.Second)
+	stop(renewed)
+	hook("short2")
+	*n = n.Add(time.Second)
+	stop(renewed)
+	hook("long")
+	*n = n.Add(longTurnMinimum)
+	got := hook("long")
+	if strings.Contains(got, old) || !strings.Contains(got, renewed) {
+		t.Fatal(got)
+	}
+}

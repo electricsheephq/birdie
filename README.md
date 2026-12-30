@@ -413,8 +413,9 @@ tool arguments, tool results or letter contents.
   retry pause it reuses the count already fetched by the pump. P3 alone
   stays quiet. Old daemons without a priority count give no count hint.
 - A P0 can enter the queue before the first tool finishes. The bridge
-  keeps standard thread IDs in memory for that chat across turn changes
-  and repeated registration. A pointer may name a P0 you already saw.
+  keeps standard thread IDs in memory across repeated registration. On a
+  turn change it retires pointers queued before that chat’s previous
+  checkpoint and preserves newer arrivals. A pointer may name a P0 you already saw.
   For an unread one, use the named `get_thread` tool with its thread ID.
   Up to four pointers can appear per checkpoint.
 - Paired hooks can combine fresh counts for the same turn. Each inbox

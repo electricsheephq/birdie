@@ -41,17 +41,22 @@ type longTurn struct {
 	first, active, sampled, published time.Time
 	due                               int
 	queuedFor                         string
-	queued                            []string
+	queued                            []queuedStop
 	reads                             atomic.Uint64
 	lowering                          bool
+}
+
+type queuedStop struct {
+	thread string
+	at     time.Time
 }
 
 var hintThread = regexp.MustCompile(`^thr_[a-f0-9]{24}$`)
 
 // Direct P0s have already gone into Codex's queue. The inbox won't
 // return them. Keep generated pointers by chat, even before its first tool.
-// Registration can repeat mid-turn. Dropping pointers there or at a turn
-// change could lose a stop that arrived during a long first command.
+// Registration can repeat mid-turn. Keep arrivals since the last checkpoint
+// across a turn change: the new turn may still be running its first command.
 func (l *longTurn) queuedP0(session string, msgs []bus.Message) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -65,8 +70,11 @@ func (l *longTurn) queuedP0(session string, msgs []bus.Message) {
 		if l.queuedFor != session {
 			l.queuedFor, l.queued = session, nil
 		}
-		if !slices.Contains(l.queued, m.ThreadID) {
-			l.queued = append(l.queued, m.ThreadID)
+		stop := queuedStop{m.ThreadID, codexNow()}
+		if i := slices.IndexFunc(l.queued, func(p queuedStop) bool { return p.thread == m.ThreadID }); i >= 0 {
+			l.queued[i] = stop
+		} else {
+			l.queued = append(l.queued, stop)
 		}
 	}
 }
@@ -143,7 +151,7 @@ func (h *codexHost) hintRead(session, thread string) {
 	defer l.mu.Unlock()
 	l.reads.Add(1)
 	if thread != "" && l.queuedFor == session {
-		l.queued = slices.DeleteFunc(l.queued, func(t string) bool { return t == thread })
+		l.queued = slices.DeleteFunc(l.queued, func(p queuedStop) bool { return p.thread == thread })
 	}
 	if l.session == session {
 		l.sampled = time.Time{}
@@ -184,6 +192,10 @@ func (s *Server) longTurnHint(p callParams) string {
 	conv := s.convNow()
 	if s.check(id, conv) != nil {
 		return quiet
+	}
+	if l.session == id && l.queuedFor == id && l.turn != e.Turn {
+		// A pointer queued after the previous checkpoint can belong to the new turn.
+		l.queued = slices.DeleteFunc(l.queued, func(p queuedStop) bool { return p.at.Before(l.active) })
 	}
 	l.active = now
 	if l.turn != e.Turn || l.session != id || l.conv != conv || now.Before(l.first) {
@@ -281,7 +293,7 @@ func (h *codexHost) hintCache(id string, edit func(*hintLatch, int) string) stri
 
 func (h *codexHost) joinHint(id string, e hintEvent, now time.Time) string {
 	l := h.long
-	var stops []string
+	var stops []queuedStop
 	if l.queuedFor == id {
 		stops = l.queued[:min(4, len(l.queued))]
 	}
@@ -319,8 +331,8 @@ func (h *codexHost) joinHint(id string, e hintEvent, now time.Time) string {
 			names = [2]string{"birdie.check_inbox", h.pair.name + ".check_inbox"}
 		}
 		var parts []string
-		for _, thread := range stops {
-			parts = append(parts, fmt.Sprintf("A P0 was queued for this chat. If still unread, use %s with thread_id %s.", h.tool("get_thread"), thread))
+		for _, stop := range stops {
+			parts = append(parts, fmt.Sprintf("A P0 was queued for this chat. If still unread, use %s with thread_id %s.", h.tool("get_thread"), stop.thread))
 		}
 		announce := func(i, count int) {
 			if count > 0 {
