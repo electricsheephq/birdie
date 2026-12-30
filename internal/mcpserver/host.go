@@ -521,6 +521,7 @@ type codexHost struct {
 	thread string
 
 	root   string             // unbound: the chat whose subagent made the last call
+	mains  map[string]string  // the main chat of each subagent that made a call
 	retry  backoff            // after a failed queue or read, until a read works
 	urgent map[string]backoff // p0s whose push failed, by message id
 	seen   int                // urgent mail that isn't news (see news)
@@ -676,6 +677,14 @@ func (h *codexHost) Observe(meta json.RawMessage) {
 	// not bind, also when a call named only its own thread before: two bridges
 	// would remind one chat, and the first to exit end it.
 	h.root = ""
+	switch session, thread := codexIDs(meta); {
+	case sub && h.mains == nil:
+		h.mains = map[string]string{thread: id}
+	case sub:
+		h.mains[thread] = id
+	case session != "":
+		delete(h.mains, id) // it says that it is a main chat
+	}
 	if sub && cur != id {
 		h.root = id
 	} else {
@@ -683,9 +692,27 @@ func (h *codexHost) Observe(meta json.RawMessage) {
 	}
 }
 
+// mainChat is the main chat of the subagent that made a call, or "" if it isn't
+// known to be one. Some calls name only the subagent's own thread, or nothing,
+// which leaves the bridge's session.
+func (h *codexHost) mainChat(meta json.RawMessage, session string) string {
+	id, sub := codexConversation(meta)
+	if sub {
+		return id
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mains[cmp.Or(id, session)]
+}
+
 // codexConversation is the root conversation that made a call, and whether the
 // call came from one of its subagents, whose thread id differs.
 func codexConversation(meta json.RawMessage) (id string, sub bool) {
+	session, thread := codexIDs(meta)
+	return cmp.Or(session, thread), session != "" && thread != "" && session != thread
+}
+
+func codexIDs(meta json.RawMessage) (session, thread string) {
 	var m struct {
 		Turn struct {
 			SessionID string `json:"session_id"`
@@ -695,10 +722,9 @@ func codexConversation(meta json.RawMessage) (id string, sub bool) {
 		ThreadID  string `json:"threadId"`
 	}
 	if json.Unmarshal(meta, &m) != nil {
-		return "", false
+		return "", ""
 	}
-	session, thread := cmp.Or(m.Turn.SessionID, m.SessionID), cmp.Or(m.Turn.ThreadID, m.ThreadID)
-	return cmp.Or(session, thread), session != "" && thread != "" && session != thread
+	return cmp.Or(m.Turn.SessionID, m.SessionID), cmp.Or(m.Turn.ThreadID, m.ThreadID)
 }
 
 // GrokHooksPath is where `birdie setup grok` puts its hooks.
