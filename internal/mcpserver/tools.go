@@ -366,10 +366,17 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	case "board_post":
 		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
 		defer cancel()
-		if err := s.boardSession(ctx, sessionID, *shownIn); err != nil {
+		writer := sessionID
+		if codex != nil && codex.unbound() {
+			// A subagent writes for the main chat, the one this call names: a
+			// post keeps its writer.
+			if writer, _ = codexConversation(p.Meta); writer == "" || writer != codex.rootChat() {
+				return toolText("Waiting for Codex to identify this conversation.", true), nil
+			}
+		} else if err := s.boardSession(ctx, sessionID, *shownIn); err != nil {
 			return toolText(err.Error(), true), nil
 		}
-		text, err := s.postToBoard(ctx, p.Arguments, sessionID)
+		text, err := s.postToBoard(ctx, p.Arguments, writer)
 		return s.boardAnswer(ctx, text, err), nil
 	default:
 		return nil, &rpcError{-32602, "unknown tool: " + p.Name}
