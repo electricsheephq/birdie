@@ -390,6 +390,7 @@ installation leaves this off.
       "server": "birdie",
       "tool": "long_turn_hint",
       "input": {
+        "session": "${session_id}",
         "turn": "${turn_id}",
         "tool": "${tool_name}",
         "call": "${tool_use_id}"
@@ -400,21 +401,31 @@ installation leaves this off.
 }
 ```
 
-Ten minutes after the first observed tool in a turn, a later tool can
-show the chat which inbox to check and the P0/P1 counts from the most
-recent ordinary delivery check. The hook sends no tool arguments or
-results to Birdie. It makes no service request, takes no mail and leaves
-the queued reminder alone. Only the inbox reader sees the letters.
-P3 alone stays quiet. The chat can read at a safe checkpoint.
+After ten minutes from the first observed tool in a turn, a later tool
+can show a short note at a safe checkpoint. The hook checks the session
+against the conversation reported by Codex. It makes no service request,
+takes no mail and leaves queued input and receipts alone. It sends no
+tool arguments, tool results or letter contents.
 
-Paired hooks combine counts for the same tool call. If only one inbox
-has news, it waits for the next tool call to give its peer a chance.
-A separate per-chat cache stores counts, times and fingerprints to limit
-hints to one per 30 minutes across restarts. A restart also restarts the
-ten-minute observation period. This is a hint, not a delivery deadline.
-If tools stop running or a bridge is busy, it can be missed. While a
-reminder is already queued, later P1 mail can wait for the next ordinary
-check. Reading the inbox picks up eligible mail even without a hint.
+- The normal pump counts waiting priority and unranked mail even when
+  a digest reminder is already queued. It samples while tools are active
+  and stops sampling after a minute without an eligible tool. P3 alone
+  stays quiet. Old daemons without a priority count give no count hint.
+- A P0 already sent to the Codex queue appears there after the turn.
+  To see it sooner, use the named `get_thread` tool with the thread ID
+  in the note. The bridge remembers standard P0 thread IDs in memory
+  for this turn only. Up to four pointers can appear per checkpoint.
+- Paired hooks can combine fresh counts for the same turn. Each inbox
+  gets a 30-minute quiet period after its count appears. A late peer
+  and newly queued P0 pointers need not wait for that inbox's timer.
+  A private cache stores times, counts and fingerprints across restarts.
+  A restart begins the ten-minute observation period again.
+
+Counts are snapshots. Reads invalidate them. A short lease does not
+immediately lower the last announced count. A replacement at the same
+count can be missed, as can a checkpoint during a busy bridge or a long
+gap between tools. The chat decides whether to act. A hint does not
+guarantee a read or remove a previously queued reminder.
 
 If a reminder goes missing, the bridge retries after an hour while mail
 is still due. After a failed read or a failed `codex queue`, it waits 3

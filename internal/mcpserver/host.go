@@ -506,7 +506,7 @@ func pushTextLimit(m bus.Message, limit int, text, server string) string {
 // names it, so a session becomes reachable by push after its first tool call.
 // `codex queue` then adds to the thread and starts a turn if it is idle.
 type codexHost struct {
-	long       *longTurn // opt-in PostToolUse hint, guarded by inboxMu
+	long       *longTurn // opt-in PostToolUse hint, with its own lock
 	neutral    bool
 	serverName string
 	inline     bool
@@ -615,6 +615,9 @@ func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus
 		return nil, nil, err
 	}
 	h.recovered()
+	if h.long != nil {
+		h.long.queuedP0(session, msgs[:len(text)])
+	}
 	return msgs[:len(text)], msgs[len(text):], nil
 }
 

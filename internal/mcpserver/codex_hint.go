@@ -1,16 +1,21 @@
 package mcpserver
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/client"
 )
 
 const (
@@ -21,55 +26,112 @@ const (
 var longTurnTool = schema{
 	"name":        "long_turn_hint",
 	"description": "Optional Codex PostToolUse hook only. Does not read or deliver mail.",
-	"inputSchema": schema{"type": "object", "required": []string{"turn", "tool", "call"}, "properties": schema{
-		"turn": schema{"type": "string"}, "tool": schema{"type": "string"}, "call": schema{"type": "string"},
+	"inputSchema": schema{"type": "object", "required": []string{"session", "turn", "tool", "call"}, "properties": schema{
+		"session": schema{"type": "string"}, "turn": schema{"type": "string"}, "tool": schema{"type": "string"}, "call": schema{"type": "string"},
 	}, "additionalProperties": false},
 }
 
 type longTurn struct {
-	session, turn string
-	conv          uint64
-	first         time.Time
-	due           hintCount
-	quietUntil    time.Time
-	spoken        string
+	// A queue completion must never wait behind a long check_inbox.
+	mu                                sync.Mutex
+	session, turn                     string
+	conv                              uint64
+	first, active, sampled, published time.Time
+	due                               int
+	queued                            []string
+	lowering                          bool
 }
 
-// Use only mail already returned by the normal notification pump. Never
-// claim messages from a hook or include their contents in developer context.
-type hintCount struct {
-	P0, P1 int
-	Latest string
-}
+var hintThread = regexp.MustCompile(`^thr_[a-f0-9]{24}$`)
 
-func (l *longTurn) observe(s *Server, session string, conv uint64, given []bus.Message) {
-	if l.session != "" && (l.session != session || l.conv != conv) {
-		*l = longTurn{}
+// Direct P0s have already gone into Codex's queue. The inbox won't
+// return them. Keep only generated thread pointers, in memory for this
+// turn, and don't change the normal queue/receipt policy.
+func (l *longTurn) queuedP0(session string, msgs []bus.Message) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.session != session || l.turn == "" {
+		return
 	}
-	l.session, l.conv = session, conv
-	l.due = hintCount{}
-	var newest time.Time
-	for _, m := range given {
-		if s.focusHeld(session, m) {
-			continue
-		}
-		switch m.Priority {
-		case "p0":
-			l.due.P0++
-		case "p1":
-			l.due.P1++
-		default:
-			continue
-		}
-		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(m.ID)))
-		if m.CreatedAt.After(newest) || (m.CreatedAt.Equal(newest) && digest > l.due.Latest) {
-			newest = m.CreatedAt
-			l.due.Latest = digest
+	for _, m := range msgs {
+		if m.Priority == "p0" && hintThread.MatchString(m.ThreadID) && !slices.Contains(l.queued, m.ThreadID) {
+			l.queued = append(l.queued, m.ThreadID)
 		}
 	}
 }
 
-type hintEvent struct{ Turn, Tool, Call string }
+// Called by the ordinary pump, even on Midturn ticks. Never claim a
+// letter to count it. No additional request for young turns.
+func (s *Server) sampleHint(ctx context.Context, h *codexHost, id string, conv uint64) {
+	l := h.long
+	now := codexNow()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.session != id || l.conv != conv || now.Sub(l.first) < longTurnMinimum || now.Sub(l.active) > time.Minute || s.pullOnly.Load() {
+		return
+	}
+	poll, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	n, err := s.c.Urgent(poll)
+	if err != nil || n < 0 {
+		if !l.sampled.IsZero() && h.pair != nil {
+			h.hintCache(id, func(state *hintLatch, side int) string { state.Offers[side] = hintOffer{}; return "" })
+		}
+		l.sampled = time.Time{}
+		return
+	}
+	h.recordSample(id, n, now)
+}
+
+// Publish fresh counts by turn so either hook can speak for both sides,
+// even when the other hook misses this tool. Never share P0 pointers.
+func (h *codexHost) recordSample(id string, n int, now time.Time) {
+	l := h.long
+	unchanged := l.due == n && !l.sampled.IsZero()
+	l.due, l.sampled = n, now
+	if unchanged && !l.lowering && (n == 0 || h.pair == nil || now.Sub(l.published) < 2*bus.Coalesce) {
+		return
+	}
+	h.hintCache(id, func(st *hintLatch, side int) string {
+		st.observe(side, n, now)
+		l.lowering = st.Lower[side] != 0
+		if h.pair != nil {
+			st.Offers[side] = hintOffer{turnKey(l.turn), now.UnixNano(), n}
+			l.published = now
+		}
+		return ""
+	})
+}
+
+func turnKey(turn string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(turn))) }
+
+// Reads and replies can consume mail between polls. Suppress stale
+// snapshots immediately, then let the pump recount any remainder.
+func (h *codexHost) hintRead(session, thread string, all bool) {
+	if h == nil || h.long == nil {
+		return
+	}
+	l := h.long
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.session != session {
+		return
+	}
+	if thread != "" {
+		l.queued = slices.DeleteFunc(l.queued, func(t string) bool { return t == thread })
+	}
+	l.sampled = time.Time{}
+	h.hintCache(session, func(state *hintLatch, side int) string {
+		state.Offers[side] = hintOffer{}
+		if all {
+			state.Last[side] = 0
+			state.Lower[side] = 0
+		}
+		return ""
+	})
+}
+
+type hintEvent struct{ Session, Turn, Tool, Call string }
 
 // A missed hook costs a hint opportunity, never a queued reminder. Start
 // the clock conservatively at the first observed tool in this turn.
@@ -79,21 +141,30 @@ func (s *Server) longTurnHint(p callParams) string {
 	id, sub := codexConversation(p.Meta)
 	var e hintEvent
 	if h == nil || h.long == nil || id == "" || sub || h.unbound() || !h.named(id) ||
-		json.Unmarshal(p.Arguments, &e) != nil || e.Turn == "" || e.Tool == "" || e.Call == "" ||
+		json.Unmarshal(p.Arguments, &e) != nil || e.Session != id || e.Turn == "" || e.Tool == "" || e.Call == "" ||
 		strings.HasSuffix(e.Tool, "__check_inbox") || strings.HasSuffix(e.Tool, "__wait_for_reply") ||
+		strings.HasSuffix(e.Tool, "__send_message") || strings.HasSuffix(e.Tool, "__get_thread") ||
 		strings.HasSuffix(e.Tool, "__hold_inbox") || strings.HasSuffix(e.Tool, "__long_turn_hint") ||
 		!h.inboxMu.TryLock() {
 		return quiet
 	}
 	defer h.inboxMu.Unlock()
 	l, now := h.long, codexNow()
-	if l.turn != e.Turn || now.Before(l.first) {
-		l.turn, l.first = e.Turn, now
+	if !l.mu.TryLock() {
 		return quiet
 	}
-	if now.Sub(l.first) < longTurnMinimum || now.Before(l.quietUntil) ||
-		l.due.Latest == "" || l.spoken == l.due.Latest || l.session != id || s.pullOnly.Load() ||
-		s.check(id, l.conv) != nil || h.spent.Load() {
+	defer l.mu.Unlock()
+	conv := s.convNow()
+	if s.check(id, conv) != nil {
+		return quiet
+	}
+	l.active = now
+	if l.turn != e.Turn || l.session != id || l.conv != conv || now.Before(l.first) {
+		l.turn, l.first, l.session, l.conv = e.Turn, now, id, conv
+		l.sampled, l.queued = time.Time{}, nil
+		return quiet
+	}
+	if now.Sub(l.first) < longTurnMinimum || s.pullOnly.Load() || h.spent.Load() {
 		return quiet
 	}
 	if hold := s.focusHold.Load(); hold != nil && hold.ID == id && hold.HoldUntil.After(now) {
@@ -110,17 +181,32 @@ func (s *Server) longTurnHint(p callParams) string {
 // A separate latch keeps this path independent of queue coverage. Store
 // only opaque fingerprints, counts and timing, never tool inputs or mail.
 type hintLatch struct {
-	Sent   int64
-	Last   [2]string
-	Offers [2]hintOffer
+	Sent, Lower [2]int64
+	Last        [2]int
+	Offers      [2]hintOffer
+	Event       string
 }
 type hintOffer struct {
-	Event string
+	Turn  string
 	At    int64
-	Count hintCount
+	Count int
 }
 
-func (h *codexHost) joinHint(id string, e hintEvent, now time.Time) string {
+func (st *hintLatch) observe(i, n int, now time.Time) {
+	if n >= st.Last[i] {
+		st.Lower[i] = 0
+		return
+	}
+	since := time.Unix(0, st.Lower[i])
+	if st.Lower[i] == 0 || now.Before(since) {
+		st.Lower[i] = now.UnixNano()
+	} else if now.Sub(since) > client.Lease+bus.Coalesce {
+		st.Last[i] = n
+		st.Lower[i] = 0
+	}
+}
+
+func (h *codexHost) hintCache(id string, edit func(*hintLatch, int) string) string {
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		return ""
@@ -151,50 +237,76 @@ func (h *codexHost) joinHint(id string, e hintEvent, now time.Time) string {
 	}
 	defer f.Close()
 	var state hintLatch
-	if err := json.NewDecoder(io.LimitReader(f, 2048)).Decode(&state); err != nil && err != io.EOF {
-		return ""
+	if err := json.NewDecoder(io.LimitReader(f, 2048)).Decode(&state); err != nil {
+		state = hintLatch{}
 	}
-	due := h.long.due
-	if state.Last[side] == due.Latest {
-		h.long.spoken = due.Latest
-		return ""
-	}
-	if state.Sent != 0 && now.Sub(time.Unix(0, state.Sent)) < longTurnCooldown {
-		h.long.quietUntil = time.Unix(0, state.Sent).Add(longTurnCooldown)
-		return ""
-	}
-	event := fmt.Sprintf("%x", sha256.Sum256([]byte(e.Turn+"\x00"+e.Call)))
-	prev := state.Offers[side]
-	state.Offers[side] = hintOffer{event, now.UnixNano(), due}
-	peer := state.Offers[1-side]
-	together := h.pair != nil && peer.Event == event && now.Sub(time.Unix(0, peer.At)) < 2*time.Second
-	// Paired hooks may run in either order. With one active inbox, allow
-	// the other hook one chance to join, then report on the next tool.
-	var text string
-	if h.pair == nil || together || (prev.Count.Latest == due.Latest && prev.Event != event) {
-		names := [2]string{h.tool("check_inbox"), ""}
-		if h.pair != nil {
-			names = [2]string{"birdie.check_inbox", h.pair.name + ".check_inbox"}
-		}
-		var parts []string
-		for i, o := range state.Offers {
-			if i != side && !together {
-				continue
-			}
-			parts = append(parts, fmt.Sprintf("%s (%d P0, %d P1)", names[i], o.Count.P0, o.Count.P1))
-			state.Last[i] = o.Count.Latest
-		}
-		text = "Birdie priority mail waiting. At a safe checkpoint, use " + strings.Join(parts, " and ") + "."
-		state.Sent = now.UnixNano()
-		state.Offers = [2]hintOffer{}
+	before := state
+	msg := edit(&state, side)
+	if before == state {
+		return msg
 	}
 	data, _ := json.Marshal(state)
 	if _, err = f.WriteAt(data, 0); err != nil || f.Truncate(int64(len(data))) != nil {
 		return ""
 	}
+	return msg
+}
+
+func (h *codexHost) joinHint(id string, e hintEvent, now time.Time) string {
+	l := h.long
+	n := l.due
+	if age := now.Sub(l.sampled); age < 0 || age > 4*bus.Coalesce {
+		n = 0
+	}
+	if n == 0 && len(l.queued) == 0 {
+		return ""
+	}
+	event := fmt.Sprintf("%x", sha256.Sum256([]byte(e.Turn+"\x00"+e.Call)))
+	text := h.hintCache(id, func(state *hintLatch, side int) string {
+		if state.Event == event {
+			return ""
+		}
+		take := func(i, n int) int {
+			age := now.Sub(time.Unix(0, state.Sent[i]))
+			if age < 0 {
+				state.Sent[i], state.Last[i] = 0, 0
+			}
+			if n <= state.Last[i] || (age >= 0 && age < longTurnCooldown && state.Sent[i] != 0) {
+				return 0
+			}
+			return n
+		}
+		n = take(side, n)
+		if n == 0 && len(l.queued) == 0 {
+			return ""
+		}
+		peer := state.Offers[1-side]
+		elapsed := now.Sub(time.Unix(0, peer.At))
+		together := h.pair != nil && peer.Turn == turnKey(e.Turn) && elapsed >= 0 && elapsed <= 4*bus.Coalesce
+		names := [2]string{h.tool("check_inbox"), ""}
+		if h.pair != nil {
+			names = [2]string{"birdie.check_inbox", h.pair.name + ".check_inbox"}
+		}
+		var parts []string
+		for _, thread := range l.queued[:min(4, len(l.queued))] {
+			parts = append(parts, fmt.Sprintf("A P0 in your queue will appear after this turn. To read it now, use %s with thread_id %s.", h.tool("get_thread"), thread))
+		}
+		announce := func(i, count int) {
+			if count > 0 {
+				parts = append(parts, fmt.Sprintf("Use %s (%d priority or unranked).", names[i], count))
+				state.Last[i], state.Lower[i] = count, 0
+				state.Sent[i] = now.UnixNano()
+			}
+		}
+		announce(side, n)
+		if together {
+			announce(1-side, take(1-side, peer.Count))
+		}
+		state.Event = event
+		return "Birdie priority mail waiting. At the next safe checkpoint, follow these steps once and resume your task. " + strings.Join(parts, " ")
+	})
 	if text != "" {
-		h.long.spoken = due.Latest
-		h.long.quietUntil = now.Add(longTurnCooldown)
+		l.queued = l.queued[min(4, len(l.queued)):]
 	}
 	return text
 }

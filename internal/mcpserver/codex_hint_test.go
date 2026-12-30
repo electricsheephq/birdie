@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"birdie/internal/bus"
+	"birdie/internal/client"
 )
 
 func TestLongTurnHookIsOptInAndOnlyForCodex(t *testing.T) {
@@ -57,12 +59,12 @@ func hintNow(t *testing.T) *time.Time {
 }
 
 func hintCall(tool, turn, call string) callParams {
-	args, _ := json.Marshal(hintEvent{Tool: tool, Turn: turn, Call: call})
+	args, _ := json.Marshal(hintEvent{Session: "s1", Tool: tool, Turn: turn, Call: call})
 	return callParams{Meta: json.RawMessage(`{"threadId":"s1"}`), Arguments: args, Name: "long_turn_hint"}
 }
 
-func dueLetter(s *Server, h *codexHost, id, priority string) {
-	h.long.observe(s, "s1", s.convNow(), []bus.Message{{ID: id, Priority: priority, From: "hidden-sender", Content: "hidden-body"}})
+func sampled(h *codexHost, n int) {
+	h.recordSample("s1", n, codexNow())
 }
 
 func TestLongTurnRemainsQuietUntilPriorityMailAndTenMinutes(t *testing.T) {
@@ -76,15 +78,13 @@ func TestLongTurnRemainsQuietUntilPriorityMailAndTenMinutes(t *testing.T) {
 		}
 	}
 	quiet()
-	dueLetter(s, h, "private-id", "p1")
+	sampled(h, 1)
 	*n = n.Add(10*time.Minute - time.Second)
 	quiet()
 	*n = n.Add(time.Second)
-	for _, prio := range []string{"p3", ""} {
-		dueLetter(s, h, "x", prio)
-		quiet()
-	}
-	dueLetter(s, h, "private-id", "p1")
+	sampled(h, 0)
+	quiet()
+	sampled(h, 1)
 	for _, tool := range []string{"mcp__birdie__check_inbox", "mcp__birdie_main__hold_inbox", "mcp__birdie__wait_for_reply", "mcp__birdie__long_turn_hint"} {
 		p = hintCall(tool, "turn", "2")
 		quiet()
@@ -109,17 +109,17 @@ func TestLongTurnRemainsQuietUntilPriorityMailAndTenMinutes(t *testing.T) {
 	h.inboxMu.Unlock()
 	h.pending = "s1"
 	got := s.longTurnHint(p)
-	if !strings.Contains(got, "1 P1") || !strings.Contains(got, "check_inbox") || strings.Contains(got, "private") || strings.Contains(got, "hidden") || h.pending != "s1" {
+	if !strings.Contains(got, "1 priority") || !strings.Contains(got, "check_inbox") || strings.Contains(got, "private") || strings.Contains(got, "hidden") || h.pending != "s1" {
 		t.Fatal(got, h.pending)
 	}
 	quiet()
 	*n = n.Add(time.Hour)
 	quiet()
-	dueLetter(s, h, "second", "p0")
+	sampled(h, 2)
 	p = hintCall("Bash", "fresh", "a")
 	quiet()
 	*n = n.Add(10 * time.Minute)
-	if got = s.longTurnHint(p); !strings.Contains(got, "1 P0") {
+	if got = s.longTurnHint(p); got != "{}" {
 		t.Fatal(got)
 	}
 }
@@ -133,18 +133,21 @@ func TestLongTurnPairJoinsInEitherOrderAndRemembersAfterRestart(t *testing.T) {
 			setup := func() {
 				for i, server := range []string{"birdie", "birdie_main"} {
 					s[i], h[i] = hintSetup(t, server, true)
-					dueLetter(s[i], h[i], "ID"+server, "p1")
 					s[i].longTurnHint(hintCall("Bash", "turn", "start"))
 				}
 				*n = n.Add(11 * time.Minute)
+				for _, host := range h {
+					sampled(host, 1)
+				}
 			}
 			setup()
 			pair := func(call string) string {
 				p := hintCall("Bash", "turn", call)
-				if got := s[order].longTurnHint(p); got != "{}" {
-					t.Fatal(got)
+				got := s[order].longTurnHint(p)
+				if next := s[1-order].longTurnHint(p); next != "{}" {
+					t.Fatal(next)
 				}
-				return s[1-order].longTurnHint(p)
+				return got
 			}
 			got := pair("a")
 			if strings.Count(got, "check_inbox") != 2 || !strings.Contains(got, "birdie_main.check_inbox") || !strings.Contains(got, "birdie.check_inbox") {
@@ -154,15 +157,13 @@ func TestLongTurnPairJoinsInEitherOrderAndRemembersAfterRestart(t *testing.T) {
 			if got = pair("b"); got != "{}" {
 				t.Fatal("restart repeated", got)
 			}
-			dueLetter(s[order], h[order], "second", "p1")
+			sampled(h[order], 2)
 			if got = pair("c"); got != "{}" {
 				t.Fatal("cooldown", got)
 			}
 			*n = n.Add(20 * time.Minute)
-			if got = pair("d"); got != "{}" {
-				t.Fatal("same mail", got)
-			}
-			if got = s[order].longTurnHint(hintCall("Bash", "turn", "e")); strings.Count(got, "check_inbox") != 1 {
+			sampled(h[order], 2)
+			if got = pair("d"); strings.Count(got, "check_inbox") != 1 {
 				t.Fatal("one new letter", got)
 			}
 			*n = n.Add(time.Hour)
@@ -191,14 +192,14 @@ func TestLongTurnHookDoesNotDeliverOrConsumeTheQueuedReminder(t *testing.T) {
 	s.longTurnHint(p)
 	*n = n.Add(time.Hour)
 	h.pending = "s1"
-	dueLetter(s, h, m.ID, "p1")
-	s.handle(t.Context(), request{ID: json.RawMessage("2"), Method: "tools/call", Params: json.RawMessage(`{"name":"long_turn_hint","_meta":{"threadId":"s1"},"arguments":{"turn":"turn","call":"call","tool":"Bash"}}`)})
-	if !strings.Contains(out.String(), "1 P1") || strings.Contains(out.String(), m.ID) || status(t, st, m.ID) != bus.StatusQueued || h.pending != "s1" {
+	sampled(h, 1)
+	s.handle(t.Context(), request{ID: json.RawMessage("2"), Method: "tools/call", Params: json.RawMessage(`{"name":"long_turn_hint","_meta":{"threadId":"s1"},"arguments":{"session":"s1","turn":"turn","call":"call","tool":"Bash"}}`)})
+	if !strings.Contains(out.String(), "1 priority") || strings.Contains(out.String(), m.ID) || status(t, st, m.ID) != bus.StatusQueued || h.pending != "s1" {
 		t.Fatal("hint changed delivery", out.String())
 	}
 	out.Reset()
 	s.handle(t.Context(), checkInbox)
-	if !strings.Contains(out.String(), m.ID) || status(t, st, m.ID) != bus.StatusDelivered || h.long.due.Latest != "" {
+	if !strings.Contains(out.String(), m.ID) || status(t, st, m.ID) != bus.StatusDelivered || !h.long.sampled.IsZero() {
 		t.Fatal("check inbox", out.String())
 	}
 	*n = n.Add(time.Hour)
@@ -216,9 +217,8 @@ func TestLongTurnConcurrentHooksGiveOneHint(t *testing.T) {
 	}
 	for i := range 20 {
 		*n = n.Add(time.Hour)
-		id := fmt.Sprint(i)
-		dueLetter(a, ha, "a"+id, "p1")
-		dueLetter(b, hb, "b"+id, "p1")
+		sampled(ha, i+1)
+		sampled(hb, i+1)
 		var got string
 		for j := range 3 {
 			p := hintCall("Bash", "turn", fmt.Sprintf("%d-%d", i, j))
@@ -235,25 +235,225 @@ func TestLongTurnConcurrentHooksGiveOneHint(t *testing.T) {
 	}
 }
 
-func TestLongTurnTiedTimestampsAndAConversationChange(t *testing.T) {
+func TestLongTurnStableCountAndAConversationChange(t *testing.T) {
 	n := hintNow(t)
 	s, h := hintSetup(t, "", false)
 	p := hintCall("Bash", "first", "one")
 	s.longTurnHint(p)
 	*n = n.Add(10 * time.Minute)
-	a, b := bus.Message{ID: "1", Priority: "p1"}, bus.Message{ID: "2", Priority: "p1"}
-	h.long.observe(s, "s1", s.convNow(), []bus.Message{a, b})
-	if got := s.longTurnHint(p); !strings.Contains(got, "2 P1") {
+	sampled(h, 2)
+	if got := s.longTurnHint(p); !strings.Contains(got, "2 priority") {
 		t.Fatal(got)
 	}
 	*n = n.Add(time.Hour)
-	h.long.observe(s, "s1", s.convNow(), []bus.Message{b, a})
+	sampled(h, 2)
 	if got := s.longTurnHint(p); got != "{}" {
 		t.Fatal("order changed", got)
 	}
-	dueLetter(s, h, "3", "p1")
+	sampled(h, 3)
 	s.c.SetSession("other")
 	if got := s.longTurnHint(p); got != "{}" {
 		t.Fatal("chat switched", got)
+	}
+}
+
+func TestLongTurnRealPump(t *testing.T) {
+	for _, scenario := range []string{"queue", "behind", "wait", "reply", "failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			n := hintNow(t)
+			s, st, seed, out := bridge(t)
+			ctx := t.Context()
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			t.Setenv("BIRDIE_CODEX_LONG_TURN", "1")
+			t.Setenv("BIRDIE_CODEX_PAIR", "")
+			t.Setenv("CODEX_THREAD_ID", "s1")
+			if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\n[ \"$1\" = queue ]\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			h := DetectHost("codex", HostOptions{}).(*codexHost)
+			h.thread = "s1"
+			s.host = h
+			s.handle(ctx, checkInbox)
+			if status(t, st, seed.ID) != bus.StatusDelivered {
+				t.Fatal(out.String())
+			}
+			call := func(name string, args schema) {
+				t.Helper()
+				out.Reset()
+				data, _ := json.Marshal(schema{"name": name, "arguments": args})
+				s.handle(ctx, request{ID: json.RawMessage("8"), Method: "tools/call", Params: data})
+				if strings.Contains(out.String(), `"isError":true`) {
+					t.Fatal(out.String())
+				}
+			}
+			send := func(priority string) bus.Message {
+				t.Helper()
+				m := bus.Message{ID: "msg_" + priority, ThreadID: "thr_0123456789abcdef012345" + priority[1:] + "0", Priority: priority, Content: "private", From: "peer", To: "claude", ToSession: "s1", Status: bus.StatusQueued, CreatedAt: time.Now().Add(-2 * bus.DigestEvery)}
+				if err := st.InsertMessage(ctx, m); err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			poll := func() []bus.Message {
+				t.Helper()
+				direct, err := s.notifyCodex(ctx, h, "s1", s.convNow())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return direct
+			}
+			hook := hintCall("Bash", "turn", "start")
+			s.longTurnHint(hook)
+			*n = n.Add(longTurnMinimum)
+			s.longTurnHint(hintCall("Bash", "turn", "resume"))
+			hook = hintCall("Bash", "turn", "second")
+			if scenario == "queue" {
+				m := send("p0")
+				direct := poll()
+				if len(direct) != 1 {
+					t.Fatal("missing direct P0")
+				}
+				shown, _, err := h.pushClaim(ctx, "s1", bus.Turn, direct)
+				if err != nil || len(shown) != 1 {
+					t.Fatal(err)
+				}
+				s.newBatch(ctx).ack(shown[0])
+				got := s.longTurnHint(hook)
+				if !strings.Contains(got, m.ThreadID) || !strings.Contains(got, "get_thread") || strings.Contains(got, "check_inbox") || strings.Contains(got, "private") || status(t, st, m.ID) != bus.StatusDelivered {
+					t.Fatal("queued P0", got)
+				}
+				call("get_thread", schema{"thread_id": m.ThreadID})
+				return
+			}
+			if scenario == "behind" {
+				send("p3")
+				poll()
+				if h.pending != "s1" || s.longTurnHint(hook) != "{}" {
+					t.Fatal("expected just P3 reminder", h.pending)
+				}
+			}
+			m := send("p1")
+			poll()
+			switch scenario {
+			case "behind":
+				if got := s.longTurnHint(hook); !strings.Contains(got, "check_inbox") || h.pending != "s1" || status(t, st, m.ID) != bus.StatusQueued {
+					t.Fatal("behind reminder", got)
+				}
+				return
+			case "failed":
+				stopped, cancel := context.WithCancel(ctx)
+				cancel()
+				s.handle(stopped, checkInbox)
+				if h.long.sampled.IsZero() || status(t, st, m.ID) != bus.StatusQueued {
+					t.Fatal("failed read cleared snapshot or took mail")
+				}
+				return
+			case "wait":
+				call("wait_for_reply", schema{"thread_id": m.ThreadID, "timeout_seconds": 1})
+			case "reply":
+				call("get_thread", schema{"thread_id": m.ThreadID})
+				call("send_message", schema{"to": "peer", "in_reply_to": m.ID, "content": "reply"})
+			}
+			if got := status(t, st, m.ID); got != bus.StatusDelivered && got != bus.StatusReplied {
+				t.Fatal("message was not taken", got, out.String())
+			}
+			if got := s.longTurnHint(hook); got != "{}" {
+				t.Fatal("stale hint", got)
+			}
+		})
+	}
+}
+
+func TestLongTurnDoesNotCountALeaseAsARead(t *testing.T) {
+	now := time.Now()
+	st := hintLatch{Last: [2]int{2, 0}}
+	st.observe(0, 0, now)
+	st.observe(0, 0, now.Add(client.Lease))
+	st.observe(0, 2, now.Add(client.Lease+bus.Coalesce))
+	if st.Last[0] != 2 || st.Lower[0] != 0 {
+		t.Fatal(st)
+	}
+	for _, n := range []int{1, 0} {
+		now = now.Add(time.Hour)
+		st.observe(0, n, now)
+		st.observe(0, n, now.Add(client.Lease+2*bus.Coalesce))
+		if st.Last[0] != n {
+			t.Fatal(st)
+		}
+	}
+}
+
+func TestLongTurnDoesNotSilenceALatePeerOrExposeItsOldCount(t *testing.T) {
+	n := hintNow(t)
+	a, ha := hintSetup(t, "birdie", true)
+	b, hb := hintSetup(t, "birdie_main", true)
+	for _, s := range []*Server{a, b} {
+		s.longTurnHint(hintCall("Bash", "turn", "start"))
+	}
+	*n = n.Add(longTurnMinimum)
+	sampled(ha, 1)
+	if got := a.longTurnHint(hintCall("Bash", "turn", "1")); strings.Count(got, "check_inbox") != 1 {
+		t.Fatal(got)
+	}
+	sampled(hb, 1)
+	if got := b.longTurnHint(hintCall("Bash", "turn", "1")); got != "{}" {
+		t.Fatal(got)
+	}
+	sampled(hb, 2)
+	if got := b.longTurnHint(hintCall("Bash", "turn", "2")); !strings.Contains(got, "birdie_main.check_inbox (2") || strings.Count(got, "check_inbox") != 1 {
+		t.Fatal(got)
+	}
+	*n = n.Add(time.Hour)
+	sampled(ha, 2)
+	sampled(hb, 3)
+	hb.hintRead("s1", "", true)
+	if got := a.longTurnHint(hintCall("Bash", "turn", "3")); strings.Count(got, "check_inbox") != 1 || strings.Contains(got, "birdie_main") {
+		t.Fatal(got)
+	}
+}
+
+func TestLongTurnCacheRecoversFromPartialWritesAndFutureTimes(t *testing.T) {
+	for _, bad := range []string{"partial", "future"} {
+		t.Run(bad, func(t *testing.T) {
+			n := hintNow(t)
+			s, h := hintSetup(t, "", false)
+			s.longTurnHint(hintCall("Bash", "first", "start"))
+			*n = n.Add(longTurnMinimum)
+			sampled(h, 1)
+			if bad == "partial" {
+				root, _ := os.UserCacheDir()
+				files, err := filepath.Glob(filepath.Join(root, "birdie", "long-turn", "*"))
+				if err != nil || len(files) != 1 {
+					t.Fatal(files, err)
+				}
+				if err = os.WriteFile(files[0], []byte(`{"Last":[1,`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.hintCache("s1", func(st *hintLatch, i int) string { st.Sent[i] = n.Add(time.Hour).UnixNano(); st.Last[i] = 1; return "" })
+			}
+			if got := s.longTurnHint(hintCall("Bash", "first", "tool")); !strings.Contains(got, "check_inbox") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestLongTurnRejectsChildBeforeChangingTheParentClock(t *testing.T) {
+	n := hintNow(t)
+	s, h := hintSetup(t, "", false)
+	s.longTurnHint(hintCall("Bash", "parent", "start"))
+	*n = n.Add(longTurnMinimum)
+	sampled(h, 1)
+	for _, meta := range []string{`{"threadId":"child"}`, `{"threadId":"child","sessionId":"s1"}`, `{"x-codex-turn-metadata":{"session_id":"s1","thread_id":"child"}}`} {
+		c := hintCall("Bash", "other", "1")
+		c.Meta = json.RawMessage(meta)
+		if got := s.longTurnHint(c); got != "{}" || h.long.turn != "parent" {
+			t.Fatal(meta, got)
+		}
+	}
+	if got := s.longTurnHint(hintCall("Bash", "parent", "2")); !strings.Contains(got, "check_inbox") {
+		t.Fatal(got)
 	}
 }
