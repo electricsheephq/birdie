@@ -48,8 +48,15 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 		if h.pair != nil && h.pair.wait.session == session {
 			s.pairReminder(ctx, h, session, conv) // only keeps its hint fresh
 		}
+		var reads uint64
+		if h.long != nil {
+			reads = h.long.reads.Load()
+		}
 		n, ok, err := s.news(poll, h)
 		if err != nil || !ok {
+			if err == nil && h.long != nil && s.check(session, conv) == nil {
+				s.sampleHint(poll, h, session, conv, &pausedCount{n, reads})
+			}
 			return nil, err
 		}
 		urgent = n
@@ -99,7 +106,7 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 	}
 	h.looked(msgs, given, urgent)
 	if h.long != nil && len(direct) == 0 && !b.stalled && s.check(session, conv) == nil {
-		s.sampleHint(poll, h, session, conv)
+		s.sampleHint(poll, h, session, conv, nil)
 	}
 	if h.pair != nil && at == bus.Turn && !b.stalled && (anchor == "" || s.pullOnly.Load()) {
 		if len(msgs) == 0 && !s.pullOnly.Load() {

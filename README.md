@@ -408,24 +408,27 @@ takes no mail and leaves queued input and receipts alone. It sends no
 tool arguments, tool results or letter contents.
 
 - The normal pump counts waiting priority and unranked mail even when
-  a digest reminder is already queued. It samples while tools are active
-  and stops sampling after a minute without an eligible tool. P3 alone
+  a digest reminder is already queued. It samples for 30 minutes after
+  the last eligible tool, including during long builds. During a queue
+  retry pause it reuses the count already fetched by the pump. P3 alone
   stays quiet. Old daemons without a priority count give no count hint.
-- A P0 already sent to the Codex queue appears there after the turn.
-  To see it sooner, use the named `get_thread` tool with the thread ID
-  in the note. The bridge remembers standard P0 thread IDs in memory
-  for this turn only. Up to four pointers can appear per checkpoint.
+- A P0 can enter the queue before the first tool finishes. The bridge
+  keeps standard thread IDs in memory for that chat across turn changes
+  and repeated registration. A pointer may name a P0 you already saw.
+  For an unread one, use the named `get_thread` tool with its thread ID.
+  Up to four pointers can appear per checkpoint.
 - Paired hooks can combine fresh counts for the same turn. Each inbox
   gets a 30-minute quiet period after its count appears. A late peer
   and newly queued P0 pointers need not wait for that inbox's timer.
   A private cache stores times, counts and fingerprints across restarts.
   A restart begins the ten-minute observation period again.
 
-Counts are snapshots. Reads invalidate them. A short lease does not
-immediately lower the last announced count. A replacement at the same
-count can be missed, as can a checkpoint during a busy bridge or a long
-gap between tools. The chat decides whether to act. A hint does not
-guarantee a read or remove a previously queued reminder.
+Successful reads and direct replies reset the count, keeping the quiet
+period even after a restart. A short lease does not immediately lower
+the last announced count. Replacements without an observed read can
+still go unnoticed at the same count. A busy bridge or a gap over 30
+minutes between tools can miss a checkpoint. The chat decides whether
+to act. A hint does not guarantee a read or remove a queued reminder.
 
 If a reminder goes missing, the bridge retries after an hour while mail
 is still due. After a failed read or a failed `codex queue`, it waits 3

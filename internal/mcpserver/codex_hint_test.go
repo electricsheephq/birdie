@@ -258,7 +258,7 @@ func TestLongTurnStableCountAndAConversationChange(t *testing.T) {
 }
 
 func TestLongTurnRealPump(t *testing.T) {
-	for _, scenario := range []string{"queue", "behind", "wait", "reply", "failed"} {
+	for _, scenario := range []string{"queue", "behind", "wait", "reply", "failed", "slow", "paused", "first", "new-turn", "read-again"} {
 		t.Run(scenario, func(t *testing.T) {
 			n := hintNow(t)
 			s, st, seed, out := bridge(t)
@@ -287,9 +287,11 @@ func TestLongTurnRealPump(t *testing.T) {
 					t.Fatal(out.String())
 				}
 			}
+			seq := 0
 			send := func(priority string) bus.Message {
 				t.Helper()
-				m := bus.Message{ID: "msg_" + priority, ThreadID: "thr_0123456789abcdef012345" + priority[1:] + "0", Priority: priority, Content: "private", From: "peer", To: "claude", ToSession: "s1", Status: bus.StatusQueued, CreatedAt: time.Now().Add(-2 * bus.DigestEvery)}
+				seq++
+				m := bus.Message{ID: fmt.Sprintf("msg_%d", seq), ThreadID: fmt.Sprintf("thr_%024x", seq), Priority: priority, Content: "private", From: "peer", To: "claude", ToSession: "s1", Status: bus.StatusQueued, CreatedAt: time.Now().Add(-2 * bus.DigestEvery)}
 				if err := st.InsertMessage(ctx, m); err != nil {
 					t.Fatal(err)
 				}
@@ -304,11 +306,13 @@ func TestLongTurnRealPump(t *testing.T) {
 				return direct
 			}
 			hook := hintCall("Bash", "turn", "start")
-			s.longTurnHint(hook)
-			*n = n.Add(longTurnMinimum)
-			s.longTurnHint(hintCall("Bash", "turn", "resume"))
+			if scenario != "first" {
+				s.longTurnHint(hook)
+				*n = n.Add(longTurnMinimum)
+				s.longTurnHint(hintCall("Bash", "turn", "resume"))
+			}
 			hook = hintCall("Bash", "turn", "second")
-			if scenario == "queue" {
+			if scenario == "queue" || scenario == "first" || scenario == "new-turn" {
 				m := send("p0")
 				direct := poll()
 				if len(direct) != 1 {
@@ -319,9 +323,22 @@ func TestLongTurnRealPump(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.newBatch(ctx).ack(shown[0])
+				if scenario != "queue" {
+					for range 2 {
+						s.registerCodex(ctx, callParams{Meta: hook.Meta})
+					}
+					if got := s.longTurnHint(hintCall("Bash", "next", "open")); got != "{}" {
+						t.Fatal("early pointer", got)
+					}
+					*n = n.Add(longTurnMinimum)
+					hook = hintCall("Bash", "next", "due")
+				}
 				got := s.longTurnHint(hook)
 				if !strings.Contains(got, m.ThreadID) || !strings.Contains(got, "get_thread") || strings.Contains(got, "check_inbox") || strings.Contains(got, "private") || status(t, st, m.ID) != bus.StatusDelivered {
 					t.Fatal("queued P0", got)
+				}
+				if got := s.longTurnHint(hintCall("Bash", "next", "repeat")); got != "{}" {
+					t.Fatal("repeated pointer", got)
 				}
 				call("get_thread", schema{"thread_id": m.ThreadID})
 				return
@@ -333,9 +350,62 @@ func TestLongTurnRealPump(t *testing.T) {
 					t.Fatal("expected just P3 reminder", h.pending)
 				}
 			}
+			if scenario == "paused" {
+				if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			m := send("p1")
 			poll()
 			switch scenario {
+			case "slow":
+				// Each tool lasts three minutes. Tick near the end, then
+				// finish it while the last observation should still be fresh.
+				*n = n.Add(177 * time.Second)
+				poll()
+				*n = n.Add(3 * time.Second)
+				if got := s.longTurnHint(hook); !strings.Contains(got, "check_inbox") {
+					t.Fatal("missed slow tool", got)
+				}
+				sampled(h, 0)
+				*n = n.Add(30*time.Minute + time.Second)
+				poll()
+				if h.long.due != 0 {
+					t.Fatal("still sampling after idle cutoff")
+				}
+				return
+			case "paused":
+				// Same count, no claim. The previous sample has expired.
+				for range 4 {
+					h.failed()
+				}
+				*n = n.Add(20 * time.Second)
+				if !h.paused() || h.seen != 1 {
+					t.Fatal("pause not established")
+				}
+				poll()
+				if got := s.longTurnHint(hook); !strings.Contains(got, "check_inbox") || !h.paused() {
+					t.Fatal("count lost during pause", got)
+				}
+				return
+			case "read-again":
+				if got := s.longTurnHint(hook); !strings.Contains(got, "check_inbox") {
+					t.Fatal("initial hint", got)
+				}
+				call("wait_for_reply", schema{"thread_id": m.ThreadID, "timeout_seconds": 1})
+				*n = n.Add(time.Minute)
+				send("p1")
+				poll()
+				if got := s.longTurnHint(hintCall("Bash", "turn", "quiet")); got != "{}" {
+					t.Fatal("cooldown lost", got)
+				}
+				*n = n.Add(29 * time.Minute)
+				s.longTurnHint(hintCall("Bash", "turn", "resume-again"))
+				poll()
+				if got := s.longTurnHint(hintCall("Bash", "turn", "later")); !strings.Contains(got, "check_inbox") {
+					t.Fatal("same-size replacement suppressed", got)
+				}
+				return
 			case "behind":
 				if got := s.longTurnHint(hook); !strings.Contains(got, "check_inbox") || h.pending != "s1" || status(t, st, m.ID) != bus.StatusQueued {
 					t.Fatal("behind reminder", got)
@@ -407,7 +477,7 @@ func TestLongTurnDoesNotSilenceALatePeerOrExposeItsOldCount(t *testing.T) {
 	*n = n.Add(time.Hour)
 	sampled(ha, 2)
 	sampled(hb, 3)
-	hb.hintRead("s1", "", true)
+	hb.hintRead("s1", "")
 	if got := a.longTurnHint(hintCall("Bash", "turn", "3")); strings.Count(got, "check_inbox") != 1 || strings.Contains(got, "birdie_main") {
 		t.Fatal(got)
 	}
@@ -455,5 +525,52 @@ func TestLongTurnRejectsChildBeforeChangingTheParentClock(t *testing.T) {
 	}
 	if got := s.longTurnHint(hintCall("Bash", "parent", "2")); !strings.Contains(got, "check_inbox") {
 		t.Fatal(got)
+	}
+}
+
+func TestLongTurnReadBeatsDelayedNewsAndResetsTheCache(t *testing.T) {
+	n := hintNow(t)
+	s, h := hintSetup(t, "", false)
+	s.longTurnHint(hintCall("Bash", "turn", "start"))
+	*n = n.Add(longTurnMinimum)
+	sampled(h, 1)
+	if got := s.longTurnHint(hintCall("Bash", "turn", "due")); !strings.Contains(got, "check_inbox") {
+		t.Fatal(got)
+	}
+	counted := pausedCount{1, h.long.reads.Load()}
+	h.hintRead("s1", "thr_000000000000000000000001")
+	s.sampleHint(t.Context(), h, "s1", s.convNow(), &counted)
+	if !h.long.sampled.IsZero() {
+		t.Fatal("late count undid a read")
+	}
+	// Restart while a replacement letter is waiting. The cooldown remains.
+	s, h = hintSetup(t, "", false)
+	s.longTurnHint(hintCall("Bash", "new", "start"))
+	*n = n.Add(longTurnMinimum)
+	sampled(h, 1)
+	if got := s.longTurnHint(hintCall("Bash", "new", "early")); got != "{}" {
+		t.Fatal(got)
+	}
+	*n = n.Add(longTurnCooldown - longTurnMinimum)
+	sampled(h, 1)
+	if got := s.longTurnHint(hintCall("Bash", "new", "due")); !strings.Contains(got, "check_inbox") {
+		t.Fatal("lost replacement", got)
+	}
+}
+
+func TestLongTurnOnlyNamesStopsQueuedForThisChat(t *testing.T) {
+	n := hintNow(t)
+	s, h := hintSetup(t, "", false)
+	p := bus.Message{Priority: "p0", ThreadID: "thr_000000000000000000000001"}
+	h.long.queuedP0("s1", []bus.Message{p})
+	h.hintRead("s1", p.ThreadID)
+	s.longTurnHint(hintCall("Bash", "turn", "start"))
+	*n = n.Add(longTurnMinimum)
+	if got := s.longTurnHint(hintCall("Bash", "turn", "read")); got != "{}" {
+		t.Fatal("already read", got)
+	}
+	h.long.queuedP0("other", []bus.Message{p})
+	if got := s.longTurnHint(hintCall("Bash", "turn", "different")); got != "{}" {
+		t.Fatal("different session", got)
 	}
 }

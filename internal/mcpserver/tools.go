@@ -224,7 +224,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			delete(s.shown, m.ThreadID)
 			s.waitMu.Unlock()
 			if a.InReplyTo != "" {
-				codex.hintRead(sessionID, m.ThreadID, false)
+				codex.hintRead(sessionID, m.ThreadID)
 			}
 		}
 		result := map[string]any{"message_id": m.ID, "thread_id": m.ThreadID, "status": m.Status, "note": m.Note, "priority": m.Priority}
@@ -319,7 +319,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			}
 		}
 		if err == nil {
-			notify.hintRead(sessionID, "", true)
+			notify.hintRead(sessionID, "")
 		}
 		if notify != nil && notify.pending == sessionID {
 			notify.pending = ""
@@ -349,7 +349,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if codex != nil && err == nil {
 			*taken = s.codexMail(ctx, codex, reply, msgs, *taken, "wait_for_reply")
-			codex.hintRead(sessionID, a.ThreadID, false)
+			codex.hintRead(sessionID, a.ThreadID)
 		}
 		out = reply
 	case "get_thread":
@@ -362,7 +362,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if codex != nil && err == nil {
 			err = codex.codexThread(thread, msgs, a)
 			if err == nil {
-				codex.hintRead(sessionID, a.ThreadID, false)
+				codex.hintRead(sessionID, a.ThreadID)
 			}
 		}
 		out = thread
