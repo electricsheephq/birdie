@@ -692,17 +692,17 @@ func (h *codexHost) Observe(meta json.RawMessage) {
 	}
 }
 
-// mainChat is the main chat of the subagent that made a call, or "" if it isn't
-// known to be one. Some calls name only the subagent's own thread, or nothing,
-// which leaves the bridge's session.
+// mainChat is the main chat a call belongs to: the one it names, else that of
+// the subagent it names, else of the subagent this bridge serves as session.
+// It is "" if none is known.
 func (h *codexHost) mainChat(meta json.RawMessage, session string) string {
-	id, sub := codexConversation(meta)
-	if sub {
-		return id
+	main, thread := codexIDs(meta)
+	if main != "" {
+		return main
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.mains[cmp.Or(id, session)]
+	return h.mains[cmp.Or(thread, session)]
 }
 
 // codexConversation is the root conversation that made a call, and whether the

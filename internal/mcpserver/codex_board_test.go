@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -81,5 +82,21 @@ func TestAFormerSubagentPostsAsItself(t *testing.T) {
 	}
 	if by := card.Posts[0].By.Session; by != "sub" {
 		t.Fatalf("signed by %s", by)
+	}
+}
+
+// What a call says about its chat counts, not what a late call left behind.
+func TestACallsOwnChatBeatsTheRememberedOne(t *testing.T) {
+	h := &codexHost{mains: map[string]string{"sub": "desk"}}
+	for meta, want := range map[string]string{
+		`{"x-codex-turn-metadata":{"session_id":"sub","thread_id":"sub"}}`:   "sub",
+		`{"x-codex-turn-metadata":{"session_id":"other","thread_id":"sub"}}`: "other",
+		`{"threadId":"sub"}`: "desk",
+		`{"threadId":"new"}`: "",
+		`{}`:                 "desk", // the bridge serves sub
+	} {
+		if got := h.mainChat(json.RawMessage(meta), "sub"); got != want {
+			t.Errorf("%s: %q, want %q", meta, got, want)
+		}
 	}
 }
