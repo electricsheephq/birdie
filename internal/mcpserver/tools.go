@@ -137,6 +137,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{-32602, "invalid params"}
 	}
+	if p.Name == "long_turn_hint" {
+		if h := notifyHost(s.currentHost()); h != nil && h.long != nil {
+			return toolText(s.longTurnHint(p), false), nil
+		}
+	}
 	if p.Name == "register_session" {
 		return s.registerCodex(ctx, p), nil
 	}
@@ -309,6 +314,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 					reply["also_check_inbox"] = other
 				}
 			}
+		}
+		if notify != nil && notify.long != nil && notify.long.session == sessionID {
+			notify.long.due = hintCount{}
 		}
 		if notify != nil && notify.pending == sessionID {
 			notify.pending = ""

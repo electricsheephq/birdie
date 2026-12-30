@@ -98,6 +98,9 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 		}
 	}
 	h.looked(msgs, given, urgent)
+	if h.long != nil && at == bus.Turn && !b.stalled && s.check(session, conv) == nil {
+		h.long.observe(s, session, conv, given)
+	}
 	if h.pair != nil && at == bus.Turn && !b.stalled && (anchor == "" || s.pullOnly.Load()) {
 		if len(msgs) == 0 && !s.pullOnly.Load() {
 			h.pair.suspend(session, time.Now())

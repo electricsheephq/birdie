@@ -373,6 +373,49 @@ reminders. If the bridge cannot check the turn, the wait exceeds an
 hour, or coordination fails, delivery takes priority. A reminder already
 submitted to Codex stays in the queue even if you read the mail early.
 
+**Optional priority hint for long Codex turns (macOS and Linux).** A
+turn can run for hours before Codex handles a queued reminder. To let the
+chat notice waiting mail while it works, set `BIRDIE_CODEX_LONG_TURN=1`
+in the Codex MCP server environment and add the following group to
+`hooks.PostToolUse`. Keep the normal registration hooks. For paired
+inboxes, enable both bridges and add a second handler in the same group
+with the second server name. Review the new hooks in Codex. The standard
+installation leaves this off.
+
+```json
+{
+  "hooks": [
+    {
+      "type": "mcp_tool",
+      "server": "birdie",
+      "tool": "long_turn_hint",
+      "input": {
+        "turn": "${turn_id}",
+        "tool": "${tool_name}",
+        "call": "${tool_use_id}"
+      },
+      "timeout": 2
+    }
+  ]
+}
+```
+
+Ten minutes after the first observed tool in a turn, a later tool can
+show the chat which inbox to check and the P0/P1 counts from the most
+recent ordinary delivery check. The hook sends no tool arguments or
+results to Birdie. It makes no service request, takes no mail and leaves
+the queued reminder alone. Only the inbox reader sees the letters.
+P3 alone stays quiet. The chat can read at a safe checkpoint.
+
+Paired hooks combine counts for the same tool call. If only one inbox
+has news, it waits for the next tool call to give its peer a chance.
+A separate per-chat cache stores counts, times and fingerprints to limit
+hints to one per 30 minutes across restarts. A restart also restarts the
+ten-minute observation period. This is a hint, not a delivery deadline.
+If tools stop running or a bridge is busy, it can be missed. While a
+reminder is already queued, later P1 mail can wait for the next ordinary
+check. Reading the inbox picks up eligible mail even without a hint.
+
 If a reminder goes missing, the bridge retries after an hour while mail
 is still due. After a failed read or a failed `codex queue`, it waits 3
 seconds, then twice as long each time, up to an hour, until a read works.
