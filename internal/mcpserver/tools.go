@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,7 @@ const proceedAtConsent = "Delivered at least 10 minutes before T to a client tha
 var tools = []schema{
 	{
 		"name": "send_message",
-		"description": "Message another AI agent or bot (for example Grok Bot, Claude, Codex or Grok): ask it something, hand it a task, or answer it. Returns message_id, thread_id, the effective priority and a note on when the recipient will see it. To answer a message, set in_reply_to to its message_id; to can then be left out." +
+		"description": "Message another AI agent or bot (for example Grok Bot, Claude, Codex or Grok): ask it something, hand it a task, or answer it. Returns message_id, thread_id, the effective priority and a note on when the recipient will see it, or that letters already lie there unread. To answer a message, set in_reply_to to its message_id; to can then be left out." +
 			" Set priority, and default to p3. p0 is shown as soon as the recipient can be reached: only a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you and only the recipient can make. p1 is shown when the recipient's turn ends: only an answer or result it is waiting on (it asked a question, or said it is holding for it), a result it must act on (a choice, an approval, a fix), or a new task or question it must act on. p3 is held and shown in a digest within about 20 minutes: progress, heads-ups, FYI, records, measurements, and results that need nothing from the recipient, even the final result of a task it gave you. Choose a kind and add state only for status. Send one complete message, not a stream, with the evidence and what you will do next; if it needs no reply, say so in its first line. Never send acknowledgements (ok, thanks, roger, noted): silence is the acknowledgement. If the sender asked you to confirm receipt, call ack_message instead. The note in the result says when it will be seen; don't wait for it and don't resend.",
 		"inputSchema": obj([]string{"content", "kind"}, schema{
 			"to":          str("Recipient from list_agents (e.g. grok-bot), or one running session by its address from list_agents: agent/name, agent/name#id or agent/id (e.g. claude/api). Claude sessions must be addressed one by one. Optional when in_reply_to is set."),
@@ -96,6 +97,8 @@ var tools = []schema{
 		"description": "List the other AI agents and bots you can message and what each one is for. Session rows can be not running and still have held mail. A session is warm if it is running and was active in the last 50 minutes. An agent's own held count is mail waiting for a default session. A session's state, when shown, is busy, idle, or waiting for its user.",
 		"inputSchema": obj(nil, schema{}),
 	},
+	boardTool,
+	boardPostTool,
 }
 
 type callParams struct {
@@ -122,6 +125,8 @@ type toolArgs struct {
 	SinceHours     float64 `json:"since_hours"`
 	OpenOnly       bool    `json:"open_only"`
 	Limit          int     `json:"limit"`
+	Before         string  `json:"before"`
+	Offset         int     `json:"offset"`
 
 	Minutes *float64 `json:"minutes"`
 	Until   *string  `json:"until"`
@@ -135,7 +140,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{-32602, "invalid params"}
 	}
+	if p.Name == "register_session" {
+		return s.registerCodex(ctx, p), nil
+	}
 	var sessionID string
+	codex, _ := s.currentHost().(*codexHost)
 	syncSession := s.syncSession
 	if p.Name == "hold_inbox" {
 		s.syncMu.Lock()
@@ -152,6 +161,19 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			sessionID = c.id()
 		} else {
 			sessionID = h.Session().ID
+		}
+		if sessionID == "" && (codex == nil || !codex.unbound()) {
+			if p.Name == "hold_inbox" {
+				s.syncMu.Unlock()
+			}
+			return toolText("Waiting for Codex to identify this conversation.", true), nil
+		}
+		if id, _ := codexConversation(p.Meta); codex != nil && id != "" && sessionID != "" && id != sessionID {
+			// Another conversation's call came in between.
+			if p.Name == "hold_inbox" {
+				s.syncMu.Unlock()
+			}
+			return toolText(otherCodexChat, true), nil
 		}
 		if h.Tier() != tier || sessionID != s.c.Session() {
 			// Not cut short if the call is cancelled: the old conversation
@@ -172,6 +194,16 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 	}
 
+	if codex != nil && (codex.unbound() || codex.current() == "") && (p.Name == "check_inbox" || p.Name == "wait_for_reply") {
+		return toolText("This Birdie connection doesn't belong to the main chat, so nothing was taken. The main chat reads the mail. Sending works here.", true), nil
+	}
+
+	c := s.c
+	if codex != nil {
+		if root := codex.rootChat(); root != "" {
+			c = c.As(root) // a subagent acts for the main chat
+		}
+	}
 	var out any
 	var err error
 	switch p.Name {
@@ -186,13 +218,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			meta["wanted"] = a.Wanted
 		}
 		var m bus.Message
-		m, err = s.c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
+		m, err = c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
 			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
-			// A later wait_for_reply is for the answer to this, not what came before.
-			s.waitMu.Lock()
-			delete(s.shown, m.ThreadID)
-			s.waitMu.Unlock()
+			s.sentOn(m.ThreadID)
 		}
 		result := map[string]any{"message_id": m.ID, "thread_id": m.ThreadID, "status": m.Status, "note": m.Note, "priority": m.Priority}
 		result["receipt"] = "get_thread shows when it is delivered; don't wait for it."
@@ -210,7 +239,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if a.MessageID == "" {
 			return toolText("message_id is required", true), nil
 		}
-		if err = s.c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
+		if err = c.Acknowledge(ctx, a.MessageID, a.Note); err == nil {
 			text := "Acknowledged. Nothing was sent."
 			if strings.TrimSpace(a.Note) != "" {
 				text += " If you had acknowledged this message before, that first acknowledgement and its note stand, and this one changed nothing. Don't resend."
@@ -223,7 +252,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			// It may have been made pull-only since it last reported.
 			s.syncSession(context.WithoutCancel(ctx), h)
 		}
-		if _, claude := h.(*claudeHost); !claude && s.pushing() {
+		notify := notifyHost(h)
+		if _, claude := h.(*claudeHost); !claude && notify == nil && s.pushing() {
 			return toolText("New messages come to you on their own in this session, so there is nothing to fetch.", false), nil
 		}
 		if h != nil {
@@ -233,21 +263,61 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 				return toolText("Birdie can't tell which conversation this is right now (it can't read Claude Code's session registry), so messages wait until it can. Try again shortly.", true), nil
 			}
 		}
+		if notify != nil {
+			if !notify.lockInbox(ctx) {
+				notify.spent.Store(true)
+				return toolText("Birdie is still busy with this inbox. Nothing was taken or confirmed. Call "+notify.tool("check_inbox")+" again in a few seconds.", true), nil
+			}
+			defer notify.inboxMu.Unlock()
+		}
 		var msgs []bus.Message
 		until := time.Now().Add(seconds(a.WaitSeconds, 0, bus.MaxWait))
 		seen := s.newBatch(ctx)
 		for {
-			msgs, err = s.c.Inbox(ctx, "", max(time.Until(until), 0))
+			if codex != nil && s.check(sessionID, *shownIn) != nil {
+				return toolText(otherCodexChat, true), nil
+			}
+			msgs, err = s.pollInbox(ctx, "", max(time.Until(until), 0))
+			if codex != nil && s.check(sessionID, *shownIn) != nil {
+				// The conversation changed around the read: this mail can be
+				// either one's, and showing or confirming it here would lose it.
+				for _, m := range msgs {
+					seen.nack(m)
+				}
+				return toolText(otherCodexChat, true), nil
+			}
 			// What was shown before is confirmed, and the wait goes on.
 			msgs = s.confirmSeen(seen, msgs, *shownIn)
 			if err != nil || len(msgs) > 0 || time.Until(until) <= 0 {
 				break
 			}
 		}
-		if err == nil {
+		reply := map[string]any{"messages": toolMessages(msgs)}
+		switch {
+		case err != nil && codex != nil:
+			// It spent the reminder too. After a pause, a poll can queue another.
+			// The user ending the call says nothing about the next one.
+			if ctx.Err() == nil {
+				codex.failed()
+			}
+		case codex != nil:
+			*taken = s.codexMail(ctx, codex, reply, msgs, msgs, "check_inbox")
+			codex.recovered()
+		case err == nil:
 			*taken = msgs
 		}
-		out = map[string]any{"messages": toolMessages(msgs)}
+		if notify != nil && notify.pair != nil {
+			notify.pair.clear(sessionID)
+			if err == nil {
+				if other := notify.pair.duePeer(sessionID); other != "" {
+					reply["also_check_inbox"] = other
+				}
+			}
+		}
+		if notify != nil && notify.pending == sessionID {
+			notify.pending = ""
+		}
+		out = reply
 	case "wait_for_reply":
 		if a.ThreadID == "" {
 			return toolText("thread_id is required", true), nil
@@ -270,6 +340,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 				reply["thread_status"] = status
 			}
 		}
+		if codex != nil && err == nil {
+			*taken = s.codexMail(ctx, codex, reply, msgs, *taken, "wait_for_reply")
+		}
 		out = reply
 	case "get_thread":
 		var msgs []bus.Message
@@ -278,15 +351,42 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		if status := bus.ThreadStatus(msgs); status != "" {
 			thread["status"] = status
 		}
+		if codex != nil && err == nil {
+			err = codex.codexThread(thread, msgs, a)
+		}
 		out = thread
 	case "list_sent":
 		var msgs []bus.Message
-		msgs, err = s.c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
+		msgs, err = c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
 		out = map[string]any{"messages": toolMessages(msgs)}
 	case "list_agents":
 		var agents []bus.Agent
 		agents, err = s.c.Agents(ctx)
 		out = map[string]any{"you": s.name, "agents": agents}
+	case "board":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
+		text, err := s.readBoard(ctx, p.Arguments)
+		return s.boardAnswer(ctx, text, err), nil
+	case "board_post":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
+		// A subagent writes for its main chat, as its messages do: a post keeps
+		// its writer. The main chat's own bridge reports that session.
+		writer := sessionID
+		if codex != nil {
+			writer = cmp.Or(codex.mainChat(p.Meta, sessionID), sessionID)
+		}
+		if codex != nil && writer == "" {
+			return toolText("Waiting for Codex to identify this conversation.", true), nil
+		}
+		if writer == sessionID {
+			if err := s.boardSession(ctx, sessionID, *shownIn); err != nil {
+				return toolText(err.Error(), true), nil
+			}
+		}
+		text, err := s.postToBoard(ctx, p.Arguments, writer)
+		return s.boardAnswer(ctx, text, err), nil
 	default:
 		return nil, &rpcError{-32602, "unknown tool: " + p.Name}
 	}
@@ -350,9 +450,12 @@ func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint
 	return toolText(fmt.Sprintf("Inbox held until %s (local). p0, the owner's messages and birdie notices still come through, and so does a reply you wait for with wait_for_reply. Everything else waits for the end, or for hold_inbox clear.", session.HoldUntil.Local().Format("15:04")), false)
 }
 
+const otherCodexChat = "The Codex conversation changed. Check the inbox again."
+
 type toolMessage struct {
 	FormBadge string `json:"form_badge,omitempty"`
 	bus.Message
+	Pointer string `json:"pointer,omitempty"` // Codex: how to read on in a cut message
 }
 
 func toolMessages(msgs []bus.Message) []toolMessage {
@@ -373,10 +476,23 @@ func toolMessages(msgs []bus.Message) []toolMessage {
 	return out
 }
 
+// sentOn forgets what was shown on threads: a later wait_for_reply is for the
+// answer to what was just sent there, not what came before.
+func (s *Server) sentOn(threads ...string) {
+	s.waitMu.Lock()
+	defer s.waitMu.Unlock()
+	for _, thread := range threads {
+		delete(s.shown, thread)
+	}
+}
+
 // unreadNotice tells a session that can't be pushed to that mail is waiting.
 func (s *Server) unreadNotice(ctx context.Context) string {
 	if s.currentHost() == nil || s.pushing() {
 		return ""
+	}
+	if h, ok := s.currentHost().(*codexHost); ok && h.unbound() {
+		return "" // check_inbox is refused here
 	}
 	n, err := s.c.Unread(ctx)
 	if err != nil || n == 0 {

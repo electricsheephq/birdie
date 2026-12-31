@@ -44,6 +44,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
 	mux.HandleFunc("GET /v1/threads/{id}", s.auth(s.thread))
 	mux.HandleFunc("GET /v1/sent", s.auth(s.sent))
+	s.boardRoutes(mux)
 	return mux
 }
 
@@ -81,6 +82,7 @@ func (s *server) send(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	bus.ClearDecisionFormMeta(in.Meta)
+	delete(in.Meta, bus.BoardRingKey)
 	m, err := s.b.Send(r.Context(), a.Name, in)
 	if err != nil {
 		s.fail(w, err)
@@ -157,9 +159,12 @@ func (s *server) unread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		s.fail(w, err)
 		return
 	}
-	reply := map[string]int{"unread": counts.Unread}
+	reply := map[string]int64{"unread": int64(counts.Unread)}
 	if query.Get("urgent") == "1" {
-		reply["urgent"] = counts.Urgent
+		reply["urgent"] = int64(counts.Urgent)
+		if counts.NewestP0 > 0 {
+			reply["newest_p0"] = counts.NewestP0
+		}
 	}
 	writeJSON(w, http.StatusOK, reply)
 }
@@ -330,6 +335,7 @@ func publicMessage(m bus.Message) bus.Message {
 	delete(m.Meta, "route")
 	delete(m.Meta, "kind_source")
 	delete(m.Meta, "kind_warning")
+	delete(m.Meta, bus.BoardRingKey)
 	return m
 }
 

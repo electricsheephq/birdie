@@ -57,6 +57,11 @@ func (c *Client) Session() string {
 	return c.session
 }
 
+// As returns a client like c that acts for another session.
+func (c *Client) As(id string) *Client {
+	return &Client{BaseURL: c.BaseURL, Token: c.Token, HTTP: c.HTTP, Leased: c.Leased, session: id}
+}
+
 func New(baseURL, token string) *Client {
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{}}
 }
@@ -151,7 +156,7 @@ func (c *Client) PushInbox(ctx context.Context, wait time.Duration) ([]bus.Messa
 	return c.PushInboxAt(ctx, wait, "")
 }
 
-// PushInboxAt supplies the position for the Claude socket host, which can render triage.
+// PushInboxAt supplies the delivery position for hosts that can render triage.
 func (c *Client) PushInboxAt(ctx context.Context, wait time.Duration, at string) ([]bus.Message, error) {
 	return c.inbox(ctx, "", wait, true, at, 0, true)
 }
@@ -252,6 +257,18 @@ func (c *Client) Unread(ctx context.Context) (int, error) {
 		path += "?session=" + url.QueryEscape(id)
 	}
 	return out.Unread, c.do(ctx, http.MethodGet, path, nil, &out)
+}
+
+// Urgent counts the waiting mail no digest holds: p0, p1 and unranked. It is
+// -1 if the daemon is too old to say. newestP0 is when the newest waiting p0 was
+// sent, in Unix milliseconds, or 0 if there is none or the daemon doesn't say.
+func (c *Client) Urgent(ctx context.Context) (n int, newestP0 int64, err error) {
+	out := struct {
+		Urgent   int
+		NewestP0 int64 `json:"newest_p0"`
+	}{Urgent: -1}
+	err = c.do(ctx, http.MethodGet, "/v1/unread?urgent=1&session="+url.QueryEscape(c.Session()), nil, &out)
+	return out.Urgent, out.NewestP0, err
 }
 
 // ReportSession tells the bus this session is running.

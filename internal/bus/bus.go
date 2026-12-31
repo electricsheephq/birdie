@@ -106,6 +106,7 @@ type Bus struct {
 	lastExpire    time.Time
 
 	replyMu      sync.Mutex
+	boardMu      sync.Mutex
 	mu           sync.Mutex
 	positions    map[[2]string]claimPosition
 	waiters      map[string]map[chan struct{}]struct{}
@@ -381,11 +382,19 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	if s.ActiveAt.IsZero() || s.ActiveAt.After(now) {
 		s.ActiveAt = now
 	}
-	if err := b.store.UpsertSession(ctx, s); err != nil {
+	var liveSince time.Time
+	if in.IfRunning {
+		if in.Replaces == "" || in.Replaces == id {
+			return fmt.Errorf("%w: if_running only goes with replaces, naming another session", ErrInvalid)
+		}
+		liveSince = now.Add(-SessionTTL)
+	} else if err := b.store.UpsertSession(ctx, s); err != nil {
 		return err
 	}
 	if in.Replaces != "" && in.Replaces != id {
-		if err := b.store.MoveSession(ctx, agent, in.Replaces, id); err != nil {
+		if err := b.store.MoveSession(ctx, agent, in.Replaces, id, liveSince); errors.Is(err, ErrNotFound) {
+			return &AddressError{Code: RecipientSessionEnded, Msg: fmt.Sprintf("%s's session %s isn't running, so nothing was moved to it", agent, id), kind: ErrNotFound}
+		} else if err != nil {
 			return err
 		}
 		if err := b.store.EndSession(ctx, agent, in.Replaces, now); err != nil {
@@ -395,6 +404,7 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	}
 	b.notify(agent)
 	b.emit(Event{Kind: "session", Type: "reported", Agent: agent, Session: id, Name: s.Name, State: s.State})
+	b.tellRefused(ctx, agent, id)
 	return nil
 }
 
@@ -484,13 +494,16 @@ func (b *Bus) noticeHeld(ctx context.Context, lapsed bool) {
 }
 
 // expireHeld expires messages held longer than HoldFor for a session that
-// isn't running, and tells their senders.
+// isn't running, and tells their senders. It also forgets old refusals.
 func (b *Bus) expireHeld(ctx context.Context) {
 	now := time.Now()
 	if b.quiet(now) {
 		return
 	}
 	b.settleHeld(ctx, HoldQuery{Expire: true, Lapsed: true, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Before: now.Add(-b.holdFor()), Now: now, Limit: inboxBatch})
+	if err := b.store.ForgetRefusals(ctx, now.Add(-SessionKeep)); err != nil && ctx.Err() == nil {
+		b.log.Error("forget old refusals", "err", err)
+	}
 }
 
 func (b *Bus) settleHeld(ctx context.Context, q HoldQuery) {
@@ -712,7 +725,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if addr.Session != "" {
 		s, more, err := b.findSession(ctx, to, addr)
 		if err != nil {
-			return Message{}, err
+			return Message{}, b.keepOutline(ctx, from, in, err)
 		}
 		if in.InReplyTo != "" && from != to.Name && to.Name == parent.From &&
 			parent.FromSession != "" && parent.FromSession != s.ID && b.running(ctx, to.Name, parent.FromSession) {
@@ -837,6 +850,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	}
 	if formNote != "" {
 		m.Note += "\n" + formNote
+	}
+	if unread := b.unreadNote(ctx, to, m, joins); unread != "" {
+		m.Note, m.Cost = unread+m.Note, "waits"
 	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
@@ -1020,8 +1036,9 @@ func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
 }
 
 type InboxCounts struct {
-	Unread int
-	Urgent int
+	Unread   int
+	Urgent   int
+	NewestP0 int64 // when the newest p0 was sent, in Unix milliseconds, or 0
 }
 
 // UnreadCounts also counts the ready mail within the same inbox: p0, p1 and unranked, which no digest holds.
@@ -1585,6 +1602,12 @@ func (b *Bus) RunDelivery(ctx context.Context) {
 			// notice that it is held.
 			b.expireHeld(ctx)
 			b.noticeHeld(ctx, true)
+			if err := b.tellClosed(ctx); err != nil && ctx.Err() == nil {
+				b.log.Error("tell about closed sessions", "err", err)
+			}
+			if err := b.tellUnread(ctx); err != nil && ctx.Err() == nil {
+				b.log.Error("tell about unread letters", "err", err)
+			}
 		}
 		last = time.Now()
 		select {

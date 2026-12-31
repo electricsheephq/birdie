@@ -47,7 +47,7 @@ Usage:
   birdie setup claude|codex|grok|hermes|--all [--as NAME] [--remove] [--dry-run] [--wake]
   birdie setup grok-bot [--webhook URL --auth-file PATH] [--remove] [--dry-run]
   birdie service install|remove|status [--db PATH]
-  birdie mcp --as NAME [--no-push] [--channel [--server-name birdie]] [--url URL]
+  birdie mcp --as NAME [--no-push] [--channel] [--server-name birdie] [--neutral-name] [--url URL]
   birdie agent add NAME [--description TEXT] [--webhook URL [--auth-file PATH] [--auth-header H]]
   birdie agent add NAME --acp "COMMAND" [--cwd DIR] [--permission reject|allow] [--timeout 20m] [--max-replies 10]
   birdie agent describe NAME TEXT
@@ -66,6 +66,15 @@ Usage:
   birdie reply --as NAME MSG_ID MESSAGE
   birdie inbox --as NAME [--wait 30s] [--thread ID]
   birdie thread THREAD_ID|MSG_ID [--full]
+  birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
+  birdie board show N [--all] | search WORDS | roles
+  birdie board open --title T --done-when T --owner ROLE [card flags]
+  birdie board set N [card flags]
+  birdie board post N TEXT [--priority p1] [--answers MSG_ID]
+  birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--replaces D]
+  birdie board decide N --message MSG_ID [--replaces D]
+  birdie role set NAME ADDRESS | rm NAME [--db PATH]
+  birdie closed-notice [ROLE=15m ... | off] [--db PATH]
   birdie version
 
 Each agent's token is stored in %s/<name> (mode 0600).
@@ -124,6 +133,12 @@ func main() {
 		err = reply(ctx, args)
 	case "inbox":
 		err = inbox(ctx, args)
+	case "board":
+		err = boardCmd(ctx, args, os.Stdout)
+	case "role":
+		err = roleCmd(ctx, args, os.Stdout)
+	case "closed-notice":
+		err = closedNoticeCmd(ctx, args, os.Stdout)
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -262,7 +277,12 @@ func serve(ctx context.Context, args []string) error {
 
 // agentClient builds an API client for the agent named by --as.
 func agentClient(fs *flag.FlagSet, args []string) (*client.Client, string, []string, error) {
-	as := fs.String("as", os.Getenv("BIRDIE_NAME"), "agent name to act as")
+	return agentClientAs(fs, args, os.Getenv("BIRDIE_NAME"))
+}
+
+// agentClientAs is agentClient with the name to use when --as isn't given.
+func agentClientAs(fs *flag.FlagSet, args []string, name string) (*client.Client, string, []string, error) {
+	as := fs.String("as", name, "agent name to act as")
 	url := fs.String("url", envOr("BIRDIE_URL", "http://127.0.0.1:7777"), "birdie base URL")
 	tokenFile := fs.String("token-file", "", "token file (default: token dir/<name>)")
 	pos, err := parse(fs, args)
@@ -290,13 +310,20 @@ func agentClient(fs *flag.FlagSet, args []string) (*client.Client, string, []str
 func runMCP(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	channel := fs.Bool("channel", false, "if a Claude Code session has no inbox socket, push through a development channel instead")
-	serverName := fs.String("server-name", "birdie", "this server's name in the Claude Code MCP config, as used in server:NAME")
+	serverName := fs.String("server-name", "birdie", "MCP server name for Codex reminders or Claude Code channels")
+	neutral := fs.Bool("neutral-name", false, "Codex only: wait for thread metadata and omit the working directory and branch; needs a --server-name other than birdie")
 	noPush := fs.Bool("no-push", false, "don't put incoming messages into the session; they wait for check_inbox")
 	c, name, _, err := agentClient(fs, args)
 	if err != nil {
 		return err
 	}
 	logger := log.New(os.Stderr, "birdie mcp: ", log.LstdFlags)
+	if *neutral && !bus.ValidName(*serverName) {
+		return errors.New("--neutral-name needs a lowercase server name other than birdie, for example: --neutral-name --server-name shared_bus")
+	}
+	if *neutral && *channel {
+		return errors.New("--neutral-name is for Codex, without --channel")
+	}
 	if *noPush {
 		*channel = false
 	}
@@ -308,7 +335,7 @@ func runMCP(ctx context.Context, args []string) error {
 	}
 	srv := mcpserver.New(c, name, version, *channel, logger)
 	srv.DetectHost = func(client string) mcpserver.Host {
-		return mcpserver.DetectHost(client, mcpserver.HostOptions{NoPush: *noPush})
+		return mcpserver.DetectHost(client, mcpserver.HostOptions{NoPush: *noPush, NeutralName: *neutral, ServerName: *serverName})
 	}
 	return srv.Run(ctx, os.Stdin, os.Stdout)
 }

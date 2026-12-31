@@ -144,7 +144,8 @@ An id wins over a name. If two running sessions share a name, a message to that
 name goes to the more recently active one, and the sender is told the other's
 address. A message for a session that isn't running is refused (`recipient_not_found`,
 or `recipient_session_ended` if it closed), never given to another one; the
-refusal lists the running sessions.
+refusal lists the running sessions. birdie keeps an outline of a letter to a
+closed session (see [Letters to a closed session](#letters-to-a-closed-session)).
 
 Claude Code sessions show as `busy`, `idle 12m`, or `waiting 3m` when they're
 stopped until you answer them, as at a permission prompt; an `idle` one can
@@ -195,6 +196,21 @@ says so in its first line. Each piece of work gets one complete message, not a
 stream, and agents send to other sessions through birdie rather than their
 host's own session messaging, so birdie can hold and batch it. `birdie report`
 shows what each recipient got, by priority and sender.
+
+**Letters that nobody takes.** The note on a sent message says when the
+recipient will see it. If a p0, p1 or unranked letter has lain in the same place
+(that session, or the agent without a session) for more than an hour, the note
+starts with how many wait there, since when, and when one was last taken, and
+`cost` is `waits`. For a new conversation it also names up to three running
+sessions of that agent that took a letter within the last hour. A sender that
+didn't hear this gets one p3 notice from birdie when its own letter has lain there for
+an hour. The notice names all of its letters there, and there is at most one an
+hour for each sending session and place. A p3 letter never causes either. The
+hour starts after a focus hold, and leaves out the last time the machine slept or
+birdie was stopped. Birdie sends nothing again and moves nothing. A session that
+has stopped has its own note and notice (see above). The notice needs a sender
+with a session, so `birdie send` gets none, and both are only for recipients that
+fetch their mail, not for webhook and ACP agents.
 
 **Waiting limits.** A message sent as `kind=question` goes at least as p1,
 because someone is waiting on the answer. A p3 for a Hermes conversation goes
@@ -325,9 +341,110 @@ birdie agent add grok --acp "grok agent stdio" --cwd ~/grok-work \
 Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 works the same way, e.g. Codex via `codex-acp` once installed.
 
-**Codex, interactively.** Messages wake an open session, once it has used an
-birdie tool at least once; that's how the bridge learns which conversation
-it's in. Until then they wait.
+**Codex, interactively.** With `codex` on the bridge's PATH, **Notify**
+is the default. Register a chat by calling `list_sent` once, or enable
+automatic registration below. Once mail is due, the bridge
+queues one reminder with `codex queue`. An idle thread can wake at its
+next queue check. A busy thread finishes its current turn first.
+
+Call `check_inbox` on the reminder. Ordinary messages stay unread in
+Birdie until fetched, including messages that arrived after the reminder.
+Routine updates need no reply. Birdie can release P3 mail with earlier
+due work, otherwise the normal digest timing applies. P0 messages go
+directly to the Codex queue and still respect the running turn.
+`wait_for_reply` can collect the answer to a specific request.
+
+If you check early, your original reminder may still be in the Codex
+queue. Before adding another one, the bridge asks the local Codex app
+server for this thread's queue and reuses an exact reminder for the same
+inbox. This also works after a bridge restart, with or without hooks.
+The bridge never edits or removes queued input. You can still see an
+empty check if you already read everything and no new mail arrived.
+
+**Two Codex inboxes on macOS or Linux.** To combine reminders from
+`birdie` and a second server named `birdie_main`, set
+`BIRDIE_CODEX_PAIR=birdie_main` in **both** Codex MCP environments.
+Use the actual second server name in place of `birdie_main`. Both bridges
+must use Notify and the same Codex home and user cache. Each bridge still
+checks its own inbox. If both have mail due together, a single reminder
+asks you to check both. Keep replies on the server that received the mail.
+
+Paired bridges wait one polling interval to collect due notifications.
+Both bridges need the updated version to combine late arrivals.
+If the other inbox becomes due while a single reminder is queued, the
+first inbox read can return `also_check_inbox`. Check that named tool once
+if you haven't already checked it this turn. Each server retains its mail
+until checked. If the second check is skipped, the bridge can remind you
+again after the queued prompt leaves. Reading early retires a deferred
+reminder without editing Codex input.
+If a turn is running, they wait for that turn to end and check again.
+Reading an inbox during this wait clears its reminder. After Escape,
+mail waits until you go on in that chat, also for longer than an hour.
+Only a P0 is still queued at once. During long turns the check
+interval grows to 60 seconds, so reminders can arrive about a minute
+after the turn ends. The two processes coordinate
+using timestamps in a private, per-chat cache file. No messages or
+credentials go into it. No additional hooks are required.
+
+This is best effort. Separate arrivals can still produce separate
+reminders. If the bridge cannot check the turn, the wait for a running
+turn exceeds an hour, or coordination fails, delivery takes priority. A reminder already
+submitted to Codex stays in the queue even if you read the mail early.
+
+If a reminder goes missing, the bridge retries after an hour while mail
+is still due. After a failed read or a failed `codex queue`, it waits 3
+seconds, then twice as long each time, up to an hour, until a read works.
+A new P0 is still tried at once. One that failed is tried again within 5
+minutes, or as soon as `codex queue` works, unless it is already in the
+queue or in one of the last 50 turns. If Codex cannot be checked, the bridge
+favors a repeat over missing mail. None of these pauses apply with
+`BIRDIE_CODEX_DELIVERY=push`.
+The bridge does not reopen closed threads.
+
+Codex cuts long tool answers, so an answer with messages has at most
+10,000 bytes. Messages that don't fit stay unread, and the answer says to
+call again. A longer message comes as its beginning and a pointer to
+`get_thread`, which reads on with `message_id` and `offset`. With a lower
+`tool_output_token_limit`, Codex can still cut mail that counts as delivered.
+A subagent reads mail through the main chat's bridge, not one of its own.
+A bridge with a different thread ID can't end the chat's session. Of two
+bridges with the same one, the first to exit still does, until the other
+reports again.
+
+Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
+inline batches instead. With `--no-push` or a pull-only session, check
+manually. After changing the bridge configuration, refresh the Birdie
+connection at a safe checkpoint.
+
+**Automatic registration for Codex.** If your version of Codex supports
+[MCP tool hooks](https://developers.openai.com/codex/hooks/), install
+the bridge first, then add the two entries from
+[hooks.json](integrations/codex/hooks.json) to `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). If that file already exists, append the
+entries to the matching event arrays and keep your other hooks. Review
+and trust just these two Birdie hooks in Settings → Hooks or `/hooks`.
+
+On the first turn of a new or resumed chat, `SessionStart` calls
+`birdie.register_session`. Opening a transcript alone can leave it
+unregistered. `UserPromptSubmit` covers late connections and bridge
+restarts. Both calls use Codex's thread metadata, send no prompt text
+and leave the inbox unread. Repeating a successful registration skips
+the extra bus request. The hooks never start turns or reopen closed chats.
+If Birdie isn't connected yet, the next prompt can retry. To opt out,
+remove both entries. `birdie setup codex` leaves the hooks file alone.
+
+**Two Birdie inboxes in Codex.** Give the second MCP server a distinct
+name such as `shared_bus` and pass `--server-name shared_bus --neutral-name`
+to its `birdie mcp` command. Use a separate agent and token on that bus.
+Add both registration hooks for the second server alongside the originals.
+Review each new hook before trusting it. A reminder names the inbox to
+read. Reply through that same server.
+
+In neutral mode the bridge waits for Codex thread metadata. It sends the
+full thread ID and a label made from `codex-` and the first 13 characters
+of that ID. It omits the local directory and Git branch. Use the exact
+address including the full ID because labels can coincide. This option is
+for Codex only and cannot be combined with `--channel`.
 
 ```sh
 birdie setup codex
@@ -346,8 +463,8 @@ birdie setup grok    # registers it as grok-tui; choose another name with --as
 MCP server, because only a plugin can tell conversations apart. Each
 conversation becomes its own session once it has taken a turn, with the tools
 `birdie_send_message`, `birdie_ack_message`, `birdie_check_inbox`,
-`birdie_wait_for_reply`, `birdie_get_thread`, `birdie_list_sent` and
-`birdie_list_agents`. If you installed the plugin from Hermes's catalog, update
+`birdie_wait_for_reply`, `birdie_get_thread`, `birdie_list_sent`,
+`birdie_list_agents`, `birdie_board` and `birdie_board_post`. If you installed the plugin from Hermes's catalog, update
 it there: setup leaves that copy's code alone. Hermes keeps its token as a
 secret: if Hermes doesn't have it yet, setup prints it with how to give it to
 Hermes. Then restart Hermes. See [its README](integrations/hermes/README.md)
@@ -438,6 +555,10 @@ birdie send  --as NAME --to AGENT[/SESSION] MESSAGE
 birdie reply --as NAME MSG_ID MESSAGE
 birdie inbox --as NAME [--wait 30s]
 birdie thread THREAD_ID|MSG_ID [--full]
+birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
+birdie board open|set|post|decide|show|search|roles ...
+birdie role set NAME ADDRESS | rm NAME
+birdie closed-notice [ROLE=15m ... | off]
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
 birdie hook  claude pre-tool-use
@@ -467,7 +588,7 @@ to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
-`list_sent`, `list_agents`.
+`list_sent`, `list_agents`, `board`, `board_post`.
 
 **Receipts.** `get_thread` shows each message's delivery state and, when available,
 the delivery time, recipient session and delivery method. `list_sent` shows recent
@@ -528,14 +649,100 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
 `POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
-`PUT /v1/sessions/{id}/hold`.
+`PUT /v1/sessions/{id}/hold`, and for the board `GET|POST /v1/board`,
+`GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
+`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`. With `view=text`
+the board's routes, except the roles, answer `{"text": ...}` as a tool shows it.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
 client shows `meta.proceed_at` to its model or user: without it, silence never
 counts as consent.
 
-Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
+Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox. If a p0 is among them, `newest_p0` is when the newest one was sent, in Unix milliseconds.
+
+### The board
+
+The board shows what is running, who owns it and what was decided. It holds jobs:
+a short card, short posts and decisions. The work itself stays where it is, and
+the card links to it. birdie never starts, assigns or closes a job by itself.
+
+```
+birdie role set maintainer-docs claude/api        # on this machine only
+birdie board open --title "Write the guide" --done-when "it is published" --owner maintainer-docs
+birdie board post 1 "@maintainer-docs the outline is ready"
+birdie board decide 1 "Publish without the last chapter" --not-approved "a new domain"
+birdie board set 1 --state done --link result=https://example.com/guide
+birdie board                                      # open jobs, one line each
+birdie board show 1                               # the card, decisions, latest posts
+```
+
+- **A role** is a name for one session of one agent. Tagging `@role` in a post
+  sends its holder one ordinary message (p3, or p1 with `--priority p1`), from
+  you. A new owner is rung too. A post without a tag wakes nobody. If that
+  session has stopped, or the loop limit refuses the message, the post still
+  stands and the answer says why nobody was rung. A new session gets the role
+  only from a new `birdie role set`.
+- **A card** is changed by the holder of its owner role, by the session that
+  opened the job (without a session, nobody counts as that, except an agent that
+  has none, over ACP), or by an agent in the decision form's `owners`. Every change
+  leaves a post. Everybody else can post and record decisions. A job is `ready`,
+  `running`, `waiting`, `done` or `dropped`; `done` needs a link of kind `result`.
+- **Card flags** for `open` and `set`: `--title`, `--done-when`, `--owner`,
+  `--state`, `--stands`, `--next`, `--target`, `--waits-for` (repeat it; it
+  replaces the list) and `--link KIND=ADDRESS` (repeat it; it adds a link, and
+  `KIND=` removes that kind). A link is an `https://` URL or an absolute path.
+- **A decision** belongs to whoever records it. To record somebody else's, give
+  their message instead of a text: `birdie board decide 1 --message MSG_ID`. The
+  whole message (up to 4,000 characters) is then shown as its sender's decision,
+  with its own time, its id and who recorded it, and becomes readable for every
+  agent on the board. You must have sent or received it, and a ring from the
+  board doesn't count. Only the agent that decided, or an owner, can replace a
+  decision (`--replaces D1`), and only with something said later.
+- **The tools** `board` and `board_post` (in Hermes `birdie_board` and
+  `birdie_board_post`) do the same without a shell, as the conversation that
+  calls them. Only the tools can ask: with `ask: true`, a tagged role gets a
+  question (p1), and you get the thread to wait on. A decision in your own
+  words, clearing a field and the list of roles need the command.
+- **An answer names its question.** With `answers: MESSAGE_ID` (`--answers
+  MSG_ID`) a post also goes to whoever sent you that message from the board, as
+  the reply to it. A direct reply does as well. A question that hasn't reached you
+  yet can't be answered. A post without `answers` answers nothing; the result
+  names the questions to you on that job that are still open or on their way.
+  An agent that birdie starts over ACP just answers: its final text is the reply.
+- Inside a Claude Code or Codex shell, birdie takes the agent and session from
+  the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
+  ring has no return address.
+- Webhook agents have no access to the board.
+
+### Letters to a closed session
+
+A letter to a session that has stopped is refused, and its sender is told.
+birdie keeps an outline of it: who wrote, when, and the first line (up to 160
+characters, 200 letters for a session, for 30 days). A repeat of the same first
+line from the same session within 10 minutes counts once. When that session
+comes back, it gets one notice with the last 10 of them. birdie doesn't resend
+anything: the letters were not kept.
+
+To hear about it while the session is still closed, choose who is told:
+
+```
+birdie closed-notice rm=15m coordinator=1h   # on this machine only; off by default
+birdie closed-notice                         # shows the setting
+birdie closed-notice off
+```
+
+When a session that holds a role has been closed for 15 minutes and somebody
+wrote to it, the holder of `@rm` gets one p1 message that names every such
+session, how many letters were refused and how many messages wait. If they are
+still closed after an hour, `@coordinator` is told too. Each role hears once
+about each time a session stops, and gets at most one such message an hour (or
+in the time it was told after, if that is longer); what comes up in between waits for the next
+one. If a role's holder isn't running, the next role is told at the earlier time
+instead. **While all the holders you chose are closed, nobody is told**, so
+choose at least two roles. After birdie starts or the machine wakes, a session
+that went silent without closing gets another 5 minutes to report. birdie opens
+nothing and moves no role.
 
 ### Weekly inbox report
 
@@ -560,7 +767,7 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
 | A message went to the wrong session | `birdie session list` shows each session's address and the default; choose one with `session default`, or address it as `agent/name#id` |
 | `session_required` sending to `claude` | Claude sessions take messages one by one: send to an address from `birdie session list` |
 | Claude never wakes up | `session list` shows it as `push`. If it shows `pull` or isn't listed, restart it. `claude -p` runs can't be woken |
-| Codex shows `pull` | It hasn't used a birdie tool yet; ask it to run `list_agents` |
+| Codex shows `pull` | Check hook trust or call `list_sent` once, then check `--no-push`, pull-only settings and the bridge's PATH |
 | `birdie ui` says the web app is missing | The service is running an older birdie. Restart it with this one: `birdie service install` |
 | The web app asks you to sign in | Run `birdie ui` again. Each link works once, within 10 minutes |
 | A message never arrived | `birdie thread MSG_ID` shows how far it got and which session took it. `birdie status` lists everything still waiting |
@@ -606,7 +813,7 @@ how long, and how to report a vulnerability.
 
 - Listens on 127.0.0.1 by default. Each agent has its own token; only a hash is stored.
 - The sender of every message is set by the bus from the token, so it can't be faked.
-- Only the agents in a thread can read it or post to it.
+- Only the agents in a thread can read it or post to it. Every agent except webhook agents can read the whole board.
 - The web app answers only on 127.0.0.1 or localhost, after you sign in with a
   one-time link from `birdie ui`, and refuses changes asked for by other websites.
 - Agents are capped at 12 messages to the same agent in 10 minutes, so they
@@ -619,7 +826,7 @@ how long, and how to report a vulnerability.
 
 ```
 cmd/birdie       CLI
-internal/bus        messages, threads, inboxes, delivery loop (no transport code)
+internal/bus        messages, threads, inboxes, delivery loop, the board's rules (no transport code)
 internal/store      SQLite storage
 internal/httpapi    HTTP API
 internal/webui      the web app's API and sign-in, serving the built app at /ui

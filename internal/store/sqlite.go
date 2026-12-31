@@ -150,6 +150,9 @@ var addedColumns = []struct{ table, column, def string }{
 	// A direct reply replaces an answer taken from the thread; the replaced reply answers nothing again.
 	{"decisions", "answer_direct", "BOOLEAN NOT NULL DEFAULT 0"},
 	{"decisions", "displaced_reply", "TEXT"},
+	// unread_told is 1 once the sender knows that nobody takes the message, and
+	// else 0. NULL means that an older birdie wrote it, which has no such notice.
+	{"messages", "unread_told", "INTEGER"},
 }
 
 const (
@@ -185,12 +188,16 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
+	if _, err := db.Exec(boardSchema + refusalSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
 	if err := addColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	// Older databases gain from_session in addColumns.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);`); err != nil {
+	// Older databases gain the session columns in addColumns.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);` + unreadIndexes); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -368,8 +375,8 @@ func insertMessage(ctx context.Context, db execer, m bus.Message) error {
 		priority = 3
 	}
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO messages (id, thread_id, in_reply_to, sender, recipient, from_session, to_session, content, meta, status, created_at, held_at, priority)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO messages (id, thread_id, in_reply_to, sender, recipient, from_session, to_session, content, meta, status, created_at, held_at, priority, unread_told)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 		m.ID, m.ThreadID, m.InReplyTo, m.From, m.To, m.FromSession, m.ToSession, m.Content, string(meta), m.Status, m.CreatedAt.UnixMilli(), held, priority)
 	return err
 }
@@ -975,8 +982,9 @@ func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now tim
 func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (bus.InboxCounts, error) {
 	where, args := inboxWhere(f, now)
 	var counts bus.InboxCounts
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END)
-		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END),
+		COALESCE(MAX(CASE WHEN m.priority = 0 THEN m.created_at END), 0)
+		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent, &counts.NewestP0)
 	return counts, err
 }
 
@@ -1052,6 +1060,13 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
+// unanswered holds for m if nothing came back on its thread after it, other
+// than an answer to something earlier.
+const unanswered = `NOT EXISTS (
+	SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
+		AND (m.sender != m.recipient OR r.from_session != m.from_session)
+		AND COALESCE((SELECT p.seq FROM messages p WHERE p.id = r.in_reply_to), m.seq) >= m.seq)`
+
 func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, consent bool, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1066,10 +1081,7 @@ func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Ti
 	}
 	settled := make([]bus.Message, 0, len(ids))
 	for _, id := range ids {
-		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ? AND NOT EXISTS (
-			SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
-				AND (m.sender != m.recipient OR r.from_session != m.from_session)
-				AND COALESCE((SELECT p.seq FROM messages p WHERE p.id = r.in_reply_to), m.seq) >= m.seq)`, id))
+		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ? AND `+unanswered, id))
 		if errors.Is(err, bus.ErrNotFound) {
 			continue
 		}
@@ -1238,17 +1250,28 @@ func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until tim
 		WHERE agent = ? AND id = ? RETURNING `+sessionCols, clear, until.UnixMilli(), agent, id))
 }
 
-func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error {
+func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string, liveSince time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if !liveSince.IsZero() {
+		var live bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND last_seen >= ? AND ended_at = 0)`,
+			agent, to, liveSince.UnixMilli()).Scan(&live); err != nil {
+			return err
+		} else if !live {
+			return bus.ErrNotFound
+		}
+	}
 	for _, q := range []string{
 		`UPDATE messages SET to_session = ? WHERE recipient = ? AND to_session = ?`,
 		`UPDATE messages SET taken_by = ? WHERE recipient = ? AND taken_by = ?`,
 		`UPDATE inbox_releases SET session = ? WHERE recipient = ? AND session = ?`,
 		`UPDATE messages SET from_session = ? WHERE sender = ? AND from_session = ?`,
+		`UPDATE refusals SET to_session = ? WHERE recipient = ? AND to_session = ?`,
+		`UPDATE refusals SET from_session = ? WHERE sender = ? AND from_session = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, to, agent, from); err != nil {
 			return err

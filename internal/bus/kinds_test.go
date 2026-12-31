@@ -244,6 +244,9 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				priority, status, held, note, cost, parentStatus string
 				defaulted, claimedAtBoundary, claimedAfterDigest bool
 			}
+			// The delivery note includes a wall-clock minute. Start all four
+			// comparisons at the same instant, then advance each clock independently.
+			start := time.Now().Truncate(time.Millisecond)
 			run := func(mode, kind string) delivery {
 				b, st := newBus(t)
 				if err := st.SetState(ctx, bus.KindsModeKey, mode); err != nil {
@@ -255,7 +258,7 @@ func TestShadowKindsLeaveDeliveryAndClaimsAlone(t *testing.T) {
 				if err := st.SetAgentConfig(ctx, "bob", "unranked_as", "p3"); err != nil {
 					t.Fatal(err)
 				}
-				now := time.Now().Truncate(time.Millisecond)
+				now := start
 				b.Now = func() time.Time { return now }
 				p := priorityInbox{b, &now}
 				p.report(t, now)

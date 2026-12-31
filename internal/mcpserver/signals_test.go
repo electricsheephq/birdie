@@ -58,7 +58,7 @@ func TestTheSendToolReturnsTheDeliveryCost(t *testing.T) {
 func TestTheAgentToolExplainsHeldMailOnStoppedRowsAndWarmth(t *testing.T) {
 	s, _ := setup(t, false)
 	tools := s.call("tools/list", map[string]any{})["tools"].([]any)
-	if len(tools) != 8 {
+	if len(tools) != 10 {
 		t.Fatalf("got %d tools", len(tools))
 	}
 	for _, item := range tools {
