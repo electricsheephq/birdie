@@ -1558,6 +1558,7 @@ func TestASendWhileListeningDoesntCallASessionStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := bus.New(st, slog.New(slog.NewTextHandler(io.Discard, nil))) // listening for SessionTTL
+	b.HeldGrace = -1
 	silent, err := b.Send(ctx, "bot", bus.SendInput{InReplyTo: "msg_qs1", Content: "answer"})
 	if err != nil || silent.Held != "" {
 		t.Fatalf("to a session that hasn't reported yet: held %q, %v", silent.Held, err)
