@@ -73,7 +73,7 @@ a:focus-visible, button:focus-visible, select:focus-visible, textarea:focus-visi
 
 .app-header-end { display: flex; align-items: center; gap: 16px; margin-left: auto; }
 /* Short on room, the status keeps its mark and reads its words to screen readers only. */
-@media (max-width: 1240px) {
+@media (max-width: 1320px) {
   .app-status .signal-text { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 .theme-toggle { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--radius-full); background: var(--ground); }

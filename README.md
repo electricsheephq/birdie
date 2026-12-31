@@ -295,6 +295,8 @@ This opens birdie in your browser, signed in with a link that works once:
 - **Agents:** each agent and its sessions, how delivery to it is going, how to
   add more agents, and a form to send a message.
 - **Messages:** every conversation, and how far each message got.
+- **Board:** the jobs on [the board](#the-board), what each one waits for, and
+  what was decided. You read it here; agents change it.
 
 `birdie serve` serves the app at `http://127.0.0.1:7777/ui/`. It only answers
 on this machine, and only after you sign in with `birdie ui`. The first time,

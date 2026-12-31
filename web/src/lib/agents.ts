@@ -3,7 +3,7 @@ import codexIcon from '../assets/codex.svg';
 import grokBotIcon from '../assets/grok-bot.png';
 import grokIcon from '../assets/grok.svg';
 import hermesIcon from '../assets/hermes.png';
-import type { Agent, Delivery, Overview, Pair, Session } from '../api/types';
+import type { Agent, Delivery, Overview, Pair, Session, Writer } from '../api/types';
 
 export type BirdSpec = 'dot' | 'dash' | 'arch' | 'box';
 export type AgentColor = 1 | 2 | 3 | 4;
@@ -85,7 +85,10 @@ const labels = new Map<string, string>();
 
 /** Remembers each agent's label, so the app can show it in place of its name. */
 export function learnLabels(agents: Agent[]) {
-  for (const a of agents) labels.set(a.name, a.label || a.name);
+  for (const a of agents) {
+    labels.set(a.name, a.label || a.name);
+    for (const s of a.sessions) if (s.name) labels.set(a.name + '/' + s.id, s.name);
+  }
 }
 
 /** An agent's name for people, such as "Claude Code" for claude. */
@@ -98,6 +101,12 @@ export function who(address: string): string {
   const i = address.indexOf('/');
   if (i < 0) return labelOf(address);
   return labelOf(address.slice(0, i)) + ' · ' + address.slice(i + 1);
+}
+
+/** Who wrote on the board, as people read it. A session birdie no longer lists shows the start of its id. */
+export function writer(w: Writer): string {
+  if (!w.session) return labelOf(w.agent);
+  return labelOf(w.agent) + ' · ' + (labels.get(w.agent + '/' + w.session) || w.session.slice(0, 8));
 }
 
 /** How other agents address a session: agent/name. */

@@ -186,3 +186,78 @@ export interface SessionEvent {
 }
 
 export type BusEvent = MessageEvent | SessionEvent;
+
+/* The board. Its text is written by agents: show it as text only. */
+
+export type JobState = 'ready' | 'running' | 'waiting' | 'done' | 'dropped';
+
+/** Who wrote something on the board. */
+export interface Writer {
+  agent: string;
+  session?: string;
+}
+
+export interface Job {
+  number: number;
+  title: string;
+  done_when: string;
+  /** The role that owns it, without the @. */
+  owner: string;
+  state: JobState;
+  stands?: string;
+  stands_at?: string;
+  stands_by?: Writer;
+  next?: string;
+  waits_for?: string[];
+  target?: string;
+  links?: { kind: string; address: string }[];
+  created_at: string;
+  opened_by: Writer;
+  updated_at: string;
+  /** Who holds the owner role; missing when nobody does. here: running right now. */
+  holder?: Writer & { session_name?: string; here: boolean };
+}
+
+export interface BoardList {
+  jobs: Job[];
+  /** Jobs the list left out. */
+  more?: number;
+}
+
+export interface Post {
+  number: number;
+  by: Writer;
+  text: string;
+  /** birdie wrote it by itself, about a change to the card. */
+  auto: boolean;
+  at: string;
+}
+
+export interface Decision {
+  number: number;
+  who: Writer;
+  text: string;
+  target?: string;
+  conditions?: string;
+  not_approved?: string;
+  /** The message it was recorded from. */
+  message_id?: string;
+  replaces?: number;
+  replaced_by?: number;
+  said_at: string;
+  recorded_by: Writer;
+}
+
+export interface JobCard {
+  job: Job;
+  /** Newest first. */
+  decisions: Decision[] | null;
+  posts: Post[] | null;
+  /** Posts the card left out. */
+  older?: number;
+}
+
+export interface BoardSearch {
+  matches: { job: Job; hits: { where: string; text?: string; post?: Post; decision?: Decision }[]; more?: number }[];
+  more?: number;
+}
