@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The Hermes plugin reads the "turn was stopped" flag from its new place, `tools.context`, and still finds the old one. Hermes keeps the old name only until 1.3. If a Hermes has neither, the plugin logs it once.
 - A letter to a closed session still is refused, but birdie now keeps who wrote, when and the first line, and shows that to the session when it comes back. `birdie closed-notice ROLE=15m` (off by default) also tells the holder of a role when a session with a role stays closed although somebody wrote to it, in one message for all such sessions. The database gets two new tables; an older birdie still opens it and ignores them.
 - Hermes: the sender of a question, a decision or a message with a deadline is told "Shown, not answered" when the turn that showed it ends without a reply. If the recipient couldn't reply, for example because a plan is open there, silence no longer counts as consent. An ordinary `fyi`, `status` or `result` stays silent, and so does a decision that an owner sends. This needs both the daemon and the plugin of this version.
 - The note on a sent message says when a session has no birdie right now, and when an answer has no return address because it answers a session without birdie. Before, it said that the session "is no longer open", or that the agent "has no open session" although others were open.
