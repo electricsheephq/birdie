@@ -150,6 +150,9 @@ var addedColumns = []struct{ table, column, def string }{
 	// A direct reply replaces an answer taken from the thread; the replaced reply answers nothing again.
 	{"decisions", "answer_direct", "BOOLEAN NOT NULL DEFAULT 0"},
 	{"decisions", "displaced_reply", "TEXT"},
+	// unread_told is 1 once the sender knows that nobody takes the message, and
+	// else 0. NULL means that an older birdie wrote it, which has no such notice.
+	{"messages", "unread_told", "INTEGER"},
 }
 
 const (
@@ -193,8 +196,8 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	// Older databases gain from_session in addColumns.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);`); err != nil {
+	// Older databases gain the session columns in addColumns.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);` + unreadIndexes); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -372,8 +375,8 @@ func insertMessage(ctx context.Context, db execer, m bus.Message) error {
 		priority = 3
 	}
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO messages (id, thread_id, in_reply_to, sender, recipient, from_session, to_session, content, meta, status, created_at, held_at, priority)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO messages (id, thread_id, in_reply_to, sender, recipient, from_session, to_session, content, meta, status, created_at, held_at, priority, unread_told)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 		m.ID, m.ThreadID, m.InReplyTo, m.From, m.To, m.FromSession, m.ToSession, m.Content, string(meta), m.Status, m.CreatedAt.UnixMilli(), held, priority)
 	return err
 }

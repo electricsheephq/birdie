@@ -196,6 +196,19 @@ stream, and agents send to other sessions through birdie rather than their
 host's own session messaging, so birdie can hold and batch it. `birdie report`
 shows what each recipient got, by priority and sender.
 
+**Letters that nobody takes.** The note on a sent message says when the
+recipient will see it. If a p0, p1 or unranked letter has lain in the same place
+(that session, or the agent without a session) for more than an hour, the note
+starts with how many wait there, since when, and when one was last taken, and
+`cost` is `waits`. For a new conversation it also names up to three running
+sessions of that agent that took a letter within the last hour. A sender that
+didn't hear this gets one p3 notice from birdie when its own letter has lain there for
+an hour. The notice names all of its letters there, and there is at most one an
+hour for each sending session and place. A p3 letter never causes either. The
+hour starts after a focus hold, and leaves out the last time the machine slept or
+birdie was stopped. Birdie sends nothing again and moves nothing. A session that
+has stopped has its own note and notice (see above).
+
 **Waiting limits.** A message sent as `kind=question` goes at least as p1,
 because someone is waiting on the answer. A p3 for a Hermes conversation goes
 in its digest while the conversation is active. Once it has been idle for 50
