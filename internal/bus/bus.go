@@ -382,11 +382,16 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	if s.ActiveAt.IsZero() || s.ActiveAt.After(now) {
 		s.ActiveAt = now
 	}
-	if err := b.store.UpsertSession(ctx, s); err != nil {
+	var liveSince time.Time
+	if in.IfRunning {
+		liveSince = now.Add(-SessionTTL)
+	} else if err := b.store.UpsertSession(ctx, s); err != nil {
 		return err
 	}
 	if in.Replaces != "" && in.Replaces != id {
-		if err := b.store.MoveSession(ctx, agent, in.Replaces, id); err != nil {
+		if err := b.store.MoveSession(ctx, agent, in.Replaces, id, liveSince); errors.Is(err, ErrNotFound) {
+			return &AddressError{Code: RecipientSessionEnded, Msg: fmt.Sprintf("%s's session %s isn't running, so nothing was moved to it", agent, id), kind: ErrNotFound}
+		} else if err != nil {
 			return err
 		}
 		if err := b.store.EndSession(ctx, agent, in.Replaces, now); err != nil {
@@ -1021,8 +1026,9 @@ func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
 }
 
 type InboxCounts struct {
-	Unread int
-	Urgent int
+	Unread   int
+	Urgent   int
+	NewestP0 int64 // when the newest p0 was sent, in Unix milliseconds, or 0
 }
 
 // UnreadCounts also counts the ready mail within the same inbox: p0, p1 and unranked, which no digest holds.

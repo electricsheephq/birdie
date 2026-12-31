@@ -260,10 +260,15 @@ func (c *Client) Unread(ctx context.Context) (int, error) {
 }
 
 // Urgent counts the waiting mail no digest holds: p0, p1 and unranked. It is
-// -1 if the daemon is too old to say.
-func (c *Client) Urgent(ctx context.Context) (int, error) {
-	out := struct{ Urgent int }{-1}
-	return out.Urgent, c.do(ctx, http.MethodGet, "/v1/unread?urgent=1&session="+url.QueryEscape(c.Session()), nil, &out)
+// -1 if the daemon is too old to say. newestP0 is when the newest waiting p0 was
+// sent, in Unix milliseconds, or 0 if there is none or the daemon doesn't say.
+func (c *Client) Urgent(ctx context.Context) (n int, newestP0 int64, err error) {
+	out := struct {
+		Urgent   int
+		NewestP0 int64 `json:"newest_p0"`
+	}{Urgent: -1}
+	err = c.do(ctx, http.MethodGet, "/v1/unread?urgent=1&session="+url.QueryEscape(c.Session()), nil, &out)
+	return out.Urgent, out.NewestP0, err
 }
 
 // ReportSession tells the bus this session is running.

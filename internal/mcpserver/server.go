@@ -507,7 +507,11 @@ func (s *Server) giveToRoot(ctx context.Context, id, root string) error {
 	for _, a := range agents {
 		for _, r := range a.Sessions {
 			if a.Name == s.name && r.ID == root && r.Running {
-				_, err = s.c.ReportSessionState(ctx, root, bus.SessionInput{Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Tier: r.Tier, State: r.State, ActiveAt: r.ActiveAt, Replaces: id})
+				_, err = s.c.ReportSessionState(ctx, root, bus.SessionInput{Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Tier: r.Tier, State: r.State, ActiveAt: r.ActiveAt, Replaces: id, IfRunning: true})
+				var refused *client.APIError
+				if errors.As(err, &refused) && refused.Code == bus.RecipientSessionEnded {
+					return s.c.EndSession(ctx, id) // root stopped meanwhile
+				}
 				return err
 			}
 		}
@@ -1108,6 +1112,19 @@ func (s *Server) removeWaiter(thread string, ch chan bus.Message) {
 func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.Duration, pushing bool, conv uint64) (msgs, took []bus.Message, err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// A read of the inbox that works ends a Codex bridge's pause, once and only
+	// at the end: the pump goes on meanwhile, and what fails there still counts.
+	worked := false
+	poll := func(wait time.Duration) ([]bus.Message, error) {
+		msgs, err := s.pollInbox(ctx, thread, wait)
+		worked = worked || err == nil
+		return msgs, err
+	}
+	defer func() {
+		if h, codex := s.currentHost().(*codexHost); codex && worked && err == nil {
+			h.recovered()
+		}
+	}()
 	if !pushing {
 		seen := s.newBatch(ctx)
 		for {
@@ -1115,7 +1132,7 @@ func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.D
 			if remaining <= 0 {
 				return nil, nil, nil
 			}
-			msgs, err := s.pollInbox(ctx, thread, min(remaining, bus.MaxWait-5*time.Second))
+			msgs, err := poll(min(remaining, bus.MaxWait-5*time.Second))
 			// What was shown before is confirmed, and the wait goes on.
 			msgs = s.confirmSeen(seen, msgs, conv)
 			if err != nil || len(msgs) > 0 {
@@ -1161,7 +1178,7 @@ func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.D
 	defer tick.Stop()
 	seen := s.newBatch(ctx)
 	for {
-		msgs, err := s.pollInbox(ctx, thread, 0)
+		msgs, err := poll(0)
 		// What was shown before is confirmed, and the wait goes on.
 		msgs = s.confirmSeen(seen, msgs, conv)
 		if err == nil && len(msgs) > 0 {

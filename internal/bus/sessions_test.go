@@ -912,6 +912,58 @@ func TestReplacingAStandInMovesItsMessages(t *testing.T) {
 	}
 }
 
+// Another bridge can hand mail over to a running session, but only the
+// session's own report can open it again.
+func TestMailIsHandedOverOnlyToASessionThatStillRuns(t *testing.T) {
+	ctx := context.Background()
+	for _, ends := range []string{"", "closed", "silent"} {
+		t.Run("root "+ends, func(t *testing.T) {
+			b, st := newBus(t)
+			now := time.Now()
+			b.Now = func() time.Time { return now }
+			addAgent(t, st, "bot", nil)
+			addAgent(t, st, "codex", nil)
+			report(t, b, "codex", "root", "desk", bus.TierPush, now)
+			if ends == "silent" {
+				now = now.Add(bus.SessionTTL + time.Second)
+			}
+			report(t, b, "codex", "proc-1", "helper", bus.TierPull, now)
+			m, err := b.Send(ctx, "bot", bus.SendInput{To: "codex/proc-1", Content: "early"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ends == "closed" {
+				if err := b.EndSession(ctx, "codex", "root"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := st.GetSession(ctx, "codex", "root")
+			err = b.ReportSession(ctx, "codex", "root", bus.SessionInput{Name: "stale", Replaces: "proc-1", IfRunning: true})
+			after, _ := st.GetSession(ctx, "codex", "root")
+			if after != before {
+				t.Fatalf("the root's session changed:\n%+v\n%+v", before, after)
+			}
+			got, _ := st.GetMessage(ctx, m.ID)
+			helper, _ := st.GetSession(ctx, "codex", "proc-1")
+			if ends == "" {
+				if err != nil || got.ToSession != "root" || helper.Live(now) {
+					t.Fatalf("%v, mail for %s, helper live %v", err, got.ToSession, helper.Live(now))
+				}
+				return
+			}
+			if refused, ok := bus.AsAddressError(err); !ok || refused.Code != bus.RecipientSessionEnded || got.ToSession != "proc-1" || !helper.Live(now) {
+				t.Fatalf("%v, mail for %s, helper live %v", err, got.ToSession, helper.Live(now))
+			}
+			if err := b.ReportSession(ctx, "codex", "root", bus.SessionInput{Name: "desk", Replaces: "proc-1"}); err != nil {
+				t.Fatal(err)
+			}
+			if after, _ = st.GetSession(ctx, "codex", "root"); !after.Live(now) {
+				t.Fatal("a session can't come back with its own report")
+			}
+		})
+	}
+}
+
 // A session that took a message and gave it back hasn't taken part.
 func TestAMessageGivenBackDoesntMakeASessionPartOfTheThread(t *testing.T) {
 	ctx := context.Background()
