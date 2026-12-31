@@ -422,6 +422,10 @@ func TestAHolderIsntToldOfItsOwnLetters(t *testing.T) {
 	s.nobody("bob", "b2", "carol/api", "from another session of bob")
 	s.pass(15*time.Minute, "bob/b1")
 	s.contains(s.letter("bob/b1"), "carol/api: once at ", ", from bob/b2.")
+	s.pass(25*time.Hour, "bob/b1")
+	s.nobody("bob", "b1", "carol/api", "its own, a day later")
+	s.pass(time.Hour, "bob/b1")
+	s.quietDesk("its own letter makes no case news", "bob/b1")
 }
 
 func TestARefusalFromBeforeTheClockWasSetBackIsToldInTimeAndOnce(t *testing.T) {
@@ -772,15 +776,18 @@ func TestARoleHearsOfASessionThatCameBackAndReadNothing(t *testing.T) {
 		s.setting("lead=15m")
 		s.end("dave/d1")
 		s.refuse("alice", "a1", "dave/d1", "hello")
+		s.refuse("alice", "a1", "dave/d1", "hello")
 		s.pass(5*time.Minute, "bob/b1")
 		s.open("dave/d1")
 		if read {
-			s.letter("dave/d1")
+			s.contains(s.letter("dave/d1"), "2 letters to it were refused", ", 2 times, the last at ")
 		}
 		s.end("dave/d1")
 		s.pass(15*time.Minute, "bob/b1")
 		if got := s.notices("bob/b1"); (len(got) == 0) != read {
 			t.Errorf("read %v: %+v", read, got)
+		} else if !read {
+			s.contains(got[0].Content, "@docs: dave/desk#d1", "Refused: 2 letters.")
 		}
 	}
 }
