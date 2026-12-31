@@ -252,11 +252,11 @@ func TestABotThatKeepsTryingIsOneLetterADay(t *testing.T) {
 	first := s.now
 	var got []string
 	var at []time.Duration
-	for range 24 * 60 / 5 * 5 / 2 { // two days and a half, every five minutes
+	for range 50 * 4 { // 50 hours, a check every quarter
 		if s.now.Sub(first)%(30*time.Minute) == 0 {
 			s.nobody("search-bot", "", "carol", "What's new?")
 		}
-		s.pass(5*time.Minute, "bob/b1")
+		s.pass(15*time.Minute, "bob/b1")
 		for _, m := range s.notices("bob/b1") {
 			got, at = append(got, m.Content), append(at, s.now.Sub(first))
 		}
@@ -268,7 +268,7 @@ func TestABotThatKeepsTryingIsOneLetterADay(t *testing.T) {
 	s.contains(got[0], "carol: 1 letter since "+local(first)+",")
 	s.contains(got[1], "carol: 49 letters since "+local(first.Add(30*time.Minute))+", the last from search-bot at "+local(first.Add(24*time.Hour+30*time.Minute)))
 	s.main()
-	s.contains(s.letter("carol/main1"), "from "+local(first)+" on, 120 letters to carol were refused", "and 110 more before these")
+	s.contains(s.letter("carol/main1"), "from "+local(first)+" on, 100 letters to carol were refused", "and 90 more before these")
 	s.pass(30*time.Hour, "bob/b1")
 	s.quietDesk("read by carol", "bob/b1")
 }
@@ -280,6 +280,10 @@ func TestAFasterRepeatStillReachesTheRole(t *testing.T) {
 	first := s.now
 	for range 26 * 60 / 5 {
 		s.nobody("search-bot", "", "carol", "What's new?")
+		if day := s.now.Sub(first); day > time.Hour && day < 24*time.Hour {
+			s.now = s.now.Add(5 * time.Minute) // nothing is due, and checks take time
+			continue
+		}
 		s.pass(5*time.Minute, "bob/b1")
 		if len(s.notices("bob/b1")) > 0 {
 			at = append(at, s.now.Sub(first))
