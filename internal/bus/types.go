@@ -241,6 +241,10 @@ type SessionInput struct {
 	// Replaces is a stand-in id the same conversation reported before its real
 	// one was known. What was pinned to it moves to this session.
 	Replaces string `json:"replaces,omitempty"`
+	// IfRunning is for a report by someone other than the session: it only does
+	// the move above, and is refused if the session isn't running. A report
+	// without it makes the session count as running.
+	IfRunning bool `json:"if_running,omitempty"`
 }
 
 const MaxAckNote = 200
@@ -477,8 +481,9 @@ type Store interface {
 	// bytes for event previews, and Meta is omitted. build must not use the store.
 	SettleHeld(ctx context.Context, q HoldQuery, build func([]HeldMessage) []Message) ([]HeldMessage, []Message, error)
 	// MoveSession points everything that names agent's session from at the
-	// session to instead.
-	MoveSession(ctx context.Context, agent, from, to string) error
+	// session to instead. With liveSince set, it does nothing and returns
+	// ErrNotFound unless to has been seen since then and hasn't closed.
+	MoveSession(ctx context.Context, agent, from, to string, liveSince time.Time) error
 	// SetSessionPullOnly turns pull-only on or off for one of agent's
 	// sessions. ErrNotFound if birdie doesn't know it.
 	SetSessionPullOnly(ctx context.Context, agent, id string, on bool) error

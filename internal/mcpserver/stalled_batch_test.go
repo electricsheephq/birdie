@@ -407,8 +407,11 @@ func TestThePumpFollowsTheStandInComingBackAsANewConversation(t *testing.T) {
 	if !gaveBack {
 		t.Fatal("the first claim of m1 wasn't given back")
 	}
-	if conv := s.convNow(); conv != 1 || !s.shownIn("m1", conv) {
-		t.Fatalf("m1 not recorded as shown in the new conversation (%d)", conv)
+	// The host hears of a push before the pump records it as shown, so wait for the record.
+	for deadline := time.Now().Add(5 * time.Second); s.convNow() != 1 || !s.shownIn("m1", 1); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("m1 not recorded as shown in the new conversation (%d)", s.convNow())
+		}
 	}
 }
 

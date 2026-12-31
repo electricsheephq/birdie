@@ -338,9 +338,110 @@ birdie agent add grok --acp "grok agent stdio" --cwd ~/grok-work \
 Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 works the same way, e.g. Codex via `codex-acp` once installed.
 
-**Codex, interactively.** Messages wake an open session, once it has used an
-birdie tool at least once; that's how the bridge learns which conversation
-it's in. Until then they wait.
+**Codex, interactively.** With `codex` on the bridge's PATH, **Notify**
+is the default. Register a chat by calling `list_sent` once, or enable
+automatic registration below. Once mail is due, the bridge
+queues one reminder with `codex queue`. An idle thread can wake at its
+next queue check. A busy thread finishes its current turn first.
+
+Call `check_inbox` on the reminder. Ordinary messages stay unread in
+Birdie until fetched, including messages that arrived after the reminder.
+Routine updates need no reply. Birdie can release P3 mail with earlier
+due work, otherwise the normal digest timing applies. P0 messages go
+directly to the Codex queue and still respect the running turn.
+`wait_for_reply` can collect the answer to a specific request.
+
+If you check early, your original reminder may still be in the Codex
+queue. Before adding another one, the bridge asks the local Codex app
+server for this thread's queue and reuses an exact reminder for the same
+inbox. This also works after a bridge restart, with or without hooks.
+The bridge never edits or removes queued input. You can still see an
+empty check if you already read everything and no new mail arrived.
+
+**Two Codex inboxes on macOS or Linux.** To combine reminders from
+`birdie` and a second server named `birdie_main`, set
+`BIRDIE_CODEX_PAIR=birdie_main` in **both** Codex MCP environments.
+Use the actual second server name in place of `birdie_main`. Both bridges
+must use Notify and the same Codex home and user cache. Each bridge still
+checks its own inbox. If both have mail due together, a single reminder
+asks you to check both. Keep replies on the server that received the mail.
+
+Paired bridges wait one polling interval to collect due notifications.
+Both bridges need the updated version to combine late arrivals.
+If the other inbox becomes due while a single reminder is queued, the
+first inbox read can return `also_check_inbox`. Check that named tool once
+if you haven't already checked it this turn. Each server retains its mail
+until checked. If the second check is skipped, the bridge can remind you
+again after the queued prompt leaves. Reading early retires a deferred
+reminder without editing Codex input.
+If a turn is running, they wait for that turn to end and check again.
+Reading an inbox during this wait clears its reminder. After Escape,
+mail waits until you go on in that chat, also for longer than an hour.
+Only a P0 is still queued at once. During long turns the check
+interval grows to 60 seconds, so reminders can arrive about a minute
+after the turn ends. The two processes coordinate
+using timestamps in a private, per-chat cache file. No messages or
+credentials go into it. No additional hooks are required.
+
+This is best effort. Separate arrivals can still produce separate
+reminders. If the bridge cannot check the turn, the wait for a running
+turn exceeds an hour, or coordination fails, delivery takes priority. A reminder already
+submitted to Codex stays in the queue even if you read the mail early.
+
+If a reminder goes missing, the bridge retries after an hour while mail
+is still due. After a failed read or a failed `codex queue`, it waits 3
+seconds, then twice as long each time, up to an hour, until a read works.
+A new P0 is still tried at once. One that failed is tried again within 5
+minutes, or as soon as `codex queue` works, unless it is already in the
+queue or in one of the last 50 turns. If Codex cannot be checked, the bridge
+favors a repeat over missing mail. None of these pauses apply with
+`BIRDIE_CODEX_DELIVERY=push`.
+The bridge does not reopen closed threads.
+
+Codex cuts long tool answers, so an answer with messages has at most
+10,000 bytes. Messages that don't fit stay unread, and the answer says to
+call again. A longer message comes as its beginning and a pointer to
+`get_thread`, which reads on with `message_id` and `offset`. With a lower
+`tool_output_token_limit`, Codex can still cut mail that counts as delivered.
+A subagent reads mail through the main chat's bridge, not one of its own.
+A bridge with a different thread ID can't end the chat's session. Of two
+bridges with the same one, the first to exit still does, until the other
+reports again.
+
+Set `BIRDIE_CODEX_DELIVERY=push` in the Codex MCP server environment for
+inline batches instead. With `--no-push` or a pull-only session, check
+manually. After changing the bridge configuration, refresh the Birdie
+connection at a safe checkpoint.
+
+**Automatic registration for Codex.** If your version of Codex supports
+[MCP tool hooks](https://developers.openai.com/codex/hooks/), install
+the bridge first, then add the two entries from
+[hooks.json](integrations/codex/hooks.json) to `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). If that file already exists, append the
+entries to the matching event arrays and keep your other hooks. Review
+and trust just these two Birdie hooks in Settings → Hooks or `/hooks`.
+
+On the first turn of a new or resumed chat, `SessionStart` calls
+`birdie.register_session`. Opening a transcript alone can leave it
+unregistered. `UserPromptSubmit` covers late connections and bridge
+restarts. Both calls use Codex's thread metadata, send no prompt text
+and leave the inbox unread. Repeating a successful registration skips
+the extra bus request. The hooks never start turns or reopen closed chats.
+If Birdie isn't connected yet, the next prompt can retry. To opt out,
+remove both entries. `birdie setup codex` leaves the hooks file alone.
+
+**Two Birdie inboxes in Codex.** Give the second MCP server a distinct
+name such as `shared_bus` and pass `--server-name shared_bus --neutral-name`
+to its `birdie mcp` command. Use a separate agent and token on that bus.
+Add both registration hooks for the second server alongside the originals.
+Review each new hook before trusting it. A reminder names the inbox to
+read. Reply through that same server.
+
+In neutral mode the bridge waits for Codex thread metadata. It sends the
+full thread ID and a label made from `codex-` and the first 13 characters
+of that ID. It omits the local directory and Git branch. Use the exact
+address including the full ID because labels can coincide. This option is
+for Codex only and cannot be combined with `--channel`.
 
 ```sh
 birdie setup codex
@@ -554,7 +655,7 @@ that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
 client shows `meta.proceed_at` to its model or user: without it, silence never
 counts as consent.
 
-Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
+Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox. If a p0 is among them, `newest_p0` is when the newest one was sent, in Unix milliseconds.
 
 ### The board
 
@@ -620,12 +721,12 @@ wrote to it, the holder of `@rm` gets one p1 message that names every such
 session, how many letters were refused and how many messages wait. If they are
 still closed after an hour, `@coordinator` is told too. Each role hears once
 about each time a session stops, and gets at most one such message an hour (or
-in its own time, if that is longer); what comes up in between waits for the next
+in the time it was told after, if that is longer); what comes up in between waits for the next
 one. If a role's holder isn't running, the next role is told at the earlier time
 instead. **While all the holders you chose are closed, nobody is told**, so
-choose at least two roles. If a session went silent without closing, its time
-starts again when birdie starts or the machine wakes. birdie opens nothing and
-moves no role.
+choose at least two roles. After birdie starts or the machine wakes, a session
+that went silent without closing gets another 5 minutes to report. birdie opens
+nothing and moves no role.
 
 ### Weekly inbox report
 
@@ -650,7 +751,7 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
 | A message went to the wrong session | `birdie session list` shows each session's address and the default; choose one with `session default`, or address it as `agent/name#id` |
 | `session_required` sending to `claude` | Claude sessions take messages one by one: send to an address from `birdie session list` |
 | Claude never wakes up | `session list` shows it as `push`. If it shows `pull` or isn't listed, restart it. `claude -p` runs can't be woken |
-| Codex shows `pull` | It hasn't used a birdie tool yet; ask it to run `list_agents` |
+| Codex shows `pull` | Check hook trust or call `list_sent` once, then check `--no-push`, pull-only settings and the bridge's PATH |
 | `birdie ui` says the web app is missing | The service is running an older birdie. Restart it with this one: `birdie service install` |
 | The web app asks you to sign in | Run `birdie ui` again. Each link works once, within 10 minutes |
 | A message never arrived | `birdie thread MSG_ID` shows how far it got and which session took it. `birdie status` lists everything still waiting |
