@@ -115,14 +115,20 @@ func TestClosedNoticeShowsAndChangesTheSetting(t *testing.T) {
 		}
 	}
 	wantText(t, m.run(nil, "closed-notice"), "Off: birdie tells nobody")
+	one := m.run(nil, "closed-notice", "lead=15m")
+	wantText(t, one, "While none of them is running, birdie tells nobody.", "Better choose a second role", "birdie closed-notice lead=15m ROLE=TIME")
 	m.run(nil, "role", "set", "second", "alice/a1")
 	set := m.run(nil, "closed-notice", "lead=15m", "second=60m")
 	wantText(t, set, "birdie tells:\n- after 15m: @lead (alice/a1-desk#a1)\n- after 60m: @second (alice/a1-desk#a1)\n")
+	if strings.Contains(set, "Better choose") {
+		t.Errorf("asks for a second role that is there:\n%s", set)
+	}
 	if err := alice.EndSession(t.Context(), "a1"); err != nil {
 		t.Fatal(err)
 	}
 	m.run(nil, "role", "rm", "second")
-	wantText(t, m.run(nil, "closed-notice"), "@lead (alice/a1-desk#a1, not running now", "@second (nobody holds this role now")
+	gone := m.run(nil, "closed-notice")
+	wantText(t, gone, "@lead (alice/a1-desk#a1, not running now, so the next one is told instead)\n", "@second (nobody holds this role now)\n", "None of them is running now, so birdie tells nobody")
 	wantText(t, m.run(nil, "closed-notice", "off"), "Off: birdie tells nobody")
 	wantText(t, m.run(nil, "closed-notice"), "Off: birdie tells nobody")
 }

@@ -21,9 +21,11 @@ const (
 	MaxRefusals = 200
 	maxSubject  = 160
 	shownLines  = 10
-	// outlineWait bounds how long keeping an outline can delay the refusal.
-	outlineWait = time.Second
-	noticeTime  = "Jan 2 15:04"
+	// outlineWait is how long keeping an outline can delay the refusal. The
+	// write itself gets outlineWrite, since other programs can hold the database.
+	outlineWait  = time.Second
+	outlineWrite = 10 * time.Second
+	noticeTime   = "Jan 2 15:04"
 
 	// ClosedNoticeKey holds whom birdie tells about closed sessions, as
 	// ParseClosedNotice reads it. Empty means nobody.
@@ -31,6 +33,9 @@ const (
 	maxClosedNotices = 5
 	minClosedAfter   = time.Minute
 	maxClosedAfter   = 24 * time.Hour
+	// closedEvery is the least time between two letters about closed sessions
+	// to one role. A role with a longer time of its own waits that long.
+	closedEvery = time.Hour
 )
 
 // Refusal is what birdie keeps of a letter it refused because the session it
@@ -64,11 +69,12 @@ type RefusalStore interface {
 	// Wanted counts the letters to agent's session refused since a time, and
 	// the messages from anybody but birdie that wait for it.
 	Wanted(ctx context.Context, agent, session string, since, now time.Time) (Wanted, error)
-	// ClosedTold reports whether role was told about a stop of agent's
-	// session at or after since.
-	ClosedTold(ctx context.Context, agent, session, role string, since time.Time) (bool, error)
-	// TellClosed inserts m and marks role as told about the closed sessions,
-	// in one transaction.
+	// ClosedTold returns the latest stop that r was told about, by session,
+	// and when it was last told of any. What r's holder was told for another
+	// role counts. A letter that still waits for an earlier holder doesn't.
+	ClosedTold(ctx context.Context, r Role, now time.Time) (stops map[Writer]time.Time, last time.Time, err error)
+	// TellClosed inserts m and marks role as told about the closed sessions
+	// with it, in one transaction.
 	TellClosed(ctx context.Context, role string, closed []Session, m Message) error
 	// ForgetRefusals drops refusals, and marks for stops, from before a time.
 	ForgetRefusals(ctx context.Context, before time.Time) error
@@ -82,15 +88,19 @@ func (b *Bus) keepOutline(ctx context.Context, from string, in SendInput, err er
 		return err
 	}
 	// A sender that hangs up was refused all the same.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outlineWait)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outlineWrite)
 	now := b.now().UTC()
 	done := make(chan error, 1)
 	go func() {
 		defer cancel()
 		m := Message{From: from, To: e.ended.Agent, Content: in.Content, Priority: in.Priority}
 		b.recordKind(ctx, &m, in, true)
+		session := in.FromSession
+		if !sessionPattern.MatchString(session) { // the sender reports it, so it can be anything
+			session = ""
+		}
 		done <- b.store.AddRefusal(ctx, Refusal{
-			At: now, From: from, FromSession: in.FromSession, To: e.ended.Agent, ToSession: e.ended.ID, StoppedAt: e.ended.StoppedAt(),
+			At: now, From: from, FromSession: session, To: e.ended.Agent, ToSession: e.ended.ID, StoppedAt: e.ended.StoppedAt(),
 			Kind: m.Meta["kind"], Priority: in.Priority, Subject: subjectOf(in.Content),
 		}, now.Add(-LoopWindow))
 	}()
@@ -98,7 +108,7 @@ func (b *Bus) keepOutline(ctx context.Context, from string, in SendInput, err er
 	select {
 	case failed = <-done:
 	case <-time.After(outlineWait):
-		failed = context.DeadlineExceeded // a busy database doesn't notice ctx
+		failed = errors.New("the database is busy; still trying")
 	}
 	if failed != nil {
 		b.log.Error("keep the outline of a refused letter", "to", e.ended.Agent, "session", e.ended.ID, "err", failed)
@@ -137,7 +147,7 @@ func subjectOf(content string) string {
 
 // sender is an address that reaches who wrote r, as exactly as birdie knows.
 func (r Refusal) sender() string {
-	if !sessionPattern.MatchString(r.FromSession) { // the sender reports it, so it can be anything
+	if !sessionPattern.MatchString(r.FromSession) { // a message can carry any
 		return r.From
 	}
 	return addressOf(Agent{Name: r.From}, Session{ID: r.FromSession, Name: r.FromName})
@@ -165,7 +175,7 @@ func (b *Bus) tellRefused(ctx context.Context, agent, session string) {
 	n, err := b.store.TellRefused(ctx, agent, session, func(refused []Refusal) Message {
 		var text strings.Builder
 		last := refused[len(refused)-1]
-		fmt.Fprintf(&text, "While this session was closed, from %s on, %s to it %s refused:\n", last.StoppedAt.Local().Format(noticeTime),
+		fmt.Fprintf(&text, "While this session was closed or silent, from %s on, %s to it %s refused:\n", last.StoppedAt.Local().Format(noticeTime),
 			letters(len(refused)), plural(len(refused), "was", "were"))
 		more := max(0, len(refused)-shownLines)
 		for _, r := range refused[more:] {
@@ -251,6 +261,7 @@ func (b *Bus) ClosedNotices(ctx context.Context) ([]ClosedNotice, error) {
 type closedSession struct {
 	Session
 	roles  []string
+	since  time.Time // what its time counts from
 	wanted Wanted
 }
 
@@ -280,7 +291,12 @@ func (b *Bus) closedAndWanted(ctx context.Context, roles []Role, now time.Time) 
 			return nil, err
 		}
 		if w.Refused+w.Waiting > 0 {
-			out = append(out, closedSession{s, []string{"@" + r.Name}, w})
+			since := s.StoppedAt()
+			// It can't report while the machine sleeps or birdie is stopped.
+			if l := b.listening.Load().since; s.EndedAt.IsZero() && l.After(since) {
+				since = l
+			}
+			out = append(out, closedSession{s, []string{"@" + r.Name}, since, w})
 		}
 	}
 	return out, nil
@@ -288,7 +304,7 @@ func (b *Bus) closedAndWanted(ctx context.Context, roles []Role, now time.Time) 
 
 // tellClosed tells each role the owner chose, after its time, about the
 // sessions that hold a role and are closed although somebody wants them: once
-// for each stop, and all of them in one message.
+// for each stop, all of them in one message, and one in closedEvery at most.
 func (b *Bus) tellClosed(ctx context.Context) error {
 	now := b.now()
 	if b.quiet(now) {
@@ -302,9 +318,13 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	all, err := b.closedAndWanted(ctx, roles, now)
-	if err != nil || len(all) == 0 {
+	closed, err := b.closedAndWanted(ctx, roles, now)
+	if err != nil || len(closed) == 0 {
 		return err
+	}
+	sessions := make([]Session, len(closed))
+	for i, c := range closed {
+		sessions[i] = c.Session
 	}
 	var early time.Duration // the time of an entry just skipped, which the next one takes over
 	for _, entry := range list {
@@ -313,30 +333,24 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 			after = early
 		}
 		r, _ := findRole(roles, entry.Role)
-		closed := slices.DeleteFunc(slices.Clone(all), func(c closedSession) bool { return c.Agent == r.Agent && c.ID == r.Session })
 		// An agent without sessions (ACP) isn't started for birdie's own messages, so it would never see this one.
-		if !r.Here || r.Session == "" || len(closed) == 0 {
+		if !r.Here || r.Session == "" {
 			early = after
 			continue
 		}
 		early = 0
-		due := false
-		for _, c := range closed {
-			if due || now.Sub(c.StoppedAt()) < after {
-				continue
-			}
-			told, err := b.store.ClosedTold(ctx, c.Agent, c.ID, entry.Role, c.LastSeen)
-			if err != nil {
-				return err
-			}
-			due = !told
+		stops, last, err := b.store.ClosedTold(ctx, r, now)
+		if err != nil {
+			return err
 		}
-		if !due {
+		// A letter from the future means that the clock was set back: don't wait for it to catch up.
+		if passed := now.Sub(last); passed >= 0 && passed < max(closedEvery, entry.After) {
 			continue
 		}
-		sessions := make([]Session, len(closed))
-		for i, c := range closed {
-			sessions[i] = c.Session
+		if !slices.ContainsFunc(closed, func(c closedSession) bool {
+			return now.Sub(c.since) >= after && stops[Writer{Agent: c.Agent, Session: c.ID}].Before(c.LastSeen)
+		}) {
+			continue
 		}
 		m := b.notice(r.Agent, r.Session, "closed", closedText(closed))
 		if err := b.store.TellClosed(ctx, entry.Role, sessions, m); err != nil {

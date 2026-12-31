@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,12 +147,15 @@ func TestARefusedLetterLeavesAnOutlineAndIsStillRefused(t *testing.T) {
 type badStore struct {
 	bus.Store
 	stall chan struct{}
+	wrote chan error
 }
 
-func (b badStore) AddRefusal(context.Context, bus.Refusal, time.Time) error {
+func (b badStore) AddRefusal(ctx context.Context, r bus.Refusal, since time.Time) error {
 	if b.stall != nil {
 		<-b.stall
-		return nil
+		err := b.Store.AddRefusal(ctx, r, since)
+		b.wrote <- err
+		return err
 	}
 	return errors.New("disk full")
 }
@@ -163,8 +167,7 @@ func TestARefusalStandsWhenItsOutlineCantBeWritten(t *testing.T) {
 		s.end("bob/b1")
 		bad := badStore{Store: s.st}
 		if stall {
-			bad.stall = make(chan struct{})
-			defer close(bad.stall)
+			bad.stall, bad.wrote = make(chan struct{}), make(chan error, 1)
 		}
 		s.use(bad)
 		began := time.Now()
@@ -173,6 +176,12 @@ func TestARefusalStandsWhenItsOutlineCantBeWritten(t *testing.T) {
 		}
 		if took := time.Since(began); took > 3*time.Second {
 			t.Errorf("stall %v: the refusal took %v", stall, took)
+		}
+		if stall { // the sender has gone on, and the write still gets its chance
+			close(bad.stall)
+			if err := <-bad.wrote; err != nil || s.count("refusals") != 1 {
+				t.Errorf("the late write: %v, %d outlines", err, s.count("refusals"))
+			}
 		}
 	}
 }
@@ -562,6 +571,7 @@ func TestWhenAHolderIsClosedTheNextRoleHearsAtItsTime(t *testing.T) {
 	s.quietDesk("told already", "bob/b1", "carol/c1")
 }
 
+// A holder that runs isn't on the list, and one that doesn't is skipped.
 func TestASessionIsNeverToldAboutItself(t *testing.T) {
 	s := newRoles(t)
 	s.end("bob/b1")
@@ -600,7 +610,7 @@ func TestASessionThatClosesAgainIsNews(t *testing.T) {
 		s.end("dave/d1")
 		s.now = s.now.Add(time.Second)
 		s.refuse("alice", "a1", "dave/d1", "hello")
-		s.pass(16*time.Minute, open...)
+		s.pass(61*time.Minute, open...) // the role may hear again after an hour
 		if got := s.notices("bob/b1"); len(got) != 1 || !strings.Contains(got[0].Content, "Refused: 1 letter.") {
 			t.Fatalf("got %+v", got)
 		}
@@ -634,4 +644,239 @@ func TestTheRunningBusChecksByItself(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Meta["notice"] != "closed" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
+}
+
+func TestAnEndBeforeTheLastReportIsToldOnce(t *testing.T) {
+	s := newRoles(t)
+	if err := s.st.EndSession(t.Context(), "dave", "d1", s.now.Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s.refuse("alice", "a1", "dave/d1", "hello")
+	var got []bus.Message
+	for range 30 {
+		s.pass(10*time.Minute, "alice/a1", "bob/b1", "carol/c1")
+		got = append(got, s.notices("bob/b1")...)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d letters about one stop", len(got))
+	}
+}
+
+func TestARoleGetsOneLetterAnHourEvenAcrossARestart(t *testing.T) {
+	for _, tc := range []struct {
+		setting string
+		first   time.Duration // the first letter, and then the least time to the next
+		every   time.Duration
+	}{{"lead=15m", 15 * time.Minute, time.Hour}, {"lead=2h", 2 * time.Hour, 2 * time.Hour}} {
+		s := newRoles(t)
+		s.open("dave/d2")
+		s.role("site", "dave/d2")
+		s.setting(tc.setting)
+		open := []string{"alice/a1", "bob/b1"}
+		s.end("dave/d1", "dave/d2")
+		s.refuse("alice", "a1", "dave/d1", "hello")
+		s.pass(tc.first, open...)
+		if got := s.notices("bob/b1"); len(got) != 1 || strings.Contains(got[0].Content, "@site") {
+			t.Fatalf("%s: the first letter: %+v", tc.setting, got)
+		}
+		s.refuse("alice", "a1", "dave/d2", "now this one too")
+		s.pass(time.Minute, open...)
+		s.st.Close()
+		s.start()
+		s.pass(tc.every-2*time.Minute, open...)
+		s.quietDesk(tc.setting+", too soon for a second letter", "bob/b1")
+		s.pass(time.Minute, open...)
+		if got := s.notices("bob/b1"); len(got) != 1 {
+			t.Fatalf("%s: the second letter: %+v", tc.setting, got)
+		} else {
+			s.contains(got[0].Content, "@docs: dave/desk#d1", "@site: dave/desk#d2")
+		}
+	}
+}
+
+func TestANewHolderHearsWhatTheOldOneNeverRead(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		s := newRoles(t)
+		s.setting("lead=15m")
+		s.end("dave/d1")
+		s.refuse("alice", "a1", "dave/d1", "hello")
+		s.pass(15*time.Minute, "alice/a1", "bob/b1", "carol/c1")
+		if read {
+			if got := s.notices("bob/b1"); len(got) != 1 {
+				t.Fatalf("bob got %+v", got)
+			}
+		}
+		s.end("bob/b1")
+		s.role("lead", "carol/c1")
+		s.pass(time.Minute, "alice/a1", "carol/c1")
+		if got := s.notices("carol/c1"); len(got) == 1 == read {
+			t.Fatalf("read by the old holder: %v; the new one got %+v", read, got)
+		}
+		s.pass(3*time.Hour, "alice/a1", "carol/c1")
+		s.quietDesk("later", "carol/c1")
+		if !read {
+			s.open("bob/b1")
+			if got := s.notices("bob/b1"); len(got) != 1 {
+				t.Errorf("the old letter should still wait for bob: %+v", got)
+			}
+		}
+	}
+}
+
+func TestSleepDoesntCountForASilentSession(t *testing.T) {
+	s := newRoles(t)
+	if err := s.st.InsertMessage(t.Context(), bus.Message{ID: "msg_1", ThreadID: "thr_1", From: "alice", To: "dave", ToSession: "d1", Content: "x", Status: bus.StatusQueued, CreatedAt: s.now}); err != nil {
+		t.Fatal(err)
+	}
+	slept := s.now
+	s.now = s.now.Add(8 * time.Hour)
+	s.b.Woke(slept, s.now)
+	open := []string{"alice/a1", "bob/b1", "carol/c1"}
+	s.pass(14*time.Minute, open...)
+	s.quietDesk("14 minutes after the wake", "bob/b1", "carol/c1")
+	s.pass(time.Minute, open...)
+	if got := s.notices("bob/b1"); len(got) != 1 {
+		t.Fatalf("15 minutes after the wake: %+v", got)
+	}
+	// One that said it closed was closed all the while.
+	s.open("dave/d1")
+	s.end("dave/d1")
+	slept = s.now
+	s.now = s.now.Add(8 * time.Hour)
+	s.b.Woke(slept, s.now)
+	s.pass(time.Minute, open...)
+	if got := s.notices("bob/b1"); len(got) != 1 {
+		t.Fatalf("closed before the sleep: %+v", got)
+	}
+}
+
+func TestAHolderOfTwoRolesHearsEachThingOnce(t *testing.T) {
+	s := newRoles(t)
+	s.role("second", "bob/b1")
+	s.end("dave/d1")
+	s.refuse("alice", "a1", "dave/d1", "hello")
+	var got []bus.Message
+	for range 30 {
+		s.pass(10*time.Minute, "alice/a1", "bob/b1")
+		got = append(got, s.notices("bob/b1")...)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d letters: %+v", len(got), got)
+	}
+}
+
+func TestASessionForgottenAfter30DaysIsNoNews(t *testing.T) {
+	s := newRoles(t)
+	s.setting("lead=1m")
+	s.end("dave/d1")
+	s.now = s.now.Add(bus.SessionKeep - 10*time.Second)
+	s.open("alice/a1", "bob/b1")
+	s.refuse("alice", "a1", "dave/d1", "just in time")
+	s.now = s.now.Add(20 * time.Second) // nobody reports, so its row is still there
+	s.pass(0)
+	s.quietDesk("after 30 days", "bob/b1")
+}
+
+func TestABadSenderSessionIsNotStored(t *testing.T) {
+	s := newShop(t)
+	s.open("bob/b1")
+	s.end("bob/b1")
+	s.refuse("alice", "a b\n<x>", "bob/b1", "hello")
+	var got string
+	if err := s.query(`SELECT from_session FROM refusals`, &got); err != nil || got != "" {
+		t.Errorf("stored %q, %v", got, err)
+	}
+}
+
+func TestASenderThatChangesItsIDStaysReachable(t *testing.T) {
+	s := newShop(t)
+	s.open("alice/proc-1", "bob/b1")
+	s.end("bob/b1")
+	s.refuse("alice", "proc-1", "bob/b1", "hello")
+	if err := s.b.ReportSession(t.Context(), "alice", "real", bus.SessionInput{Name: "desk", Replaces: "proc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	s.open("bob/b1")
+	if got := s.notices("bob/b1"); len(got) != 1 || !strings.Contains(got[0].Content, "alice/desk#real: ") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestReportsAtTheSameMomentTellOnce(t *testing.T) {
+	s := newShop(t)
+	s.open("bob/b1")
+	for round := range 20 {
+		s.end("bob/b1")
+		s.refuse("alice", "", "bob/b1", fmt.Sprintf("letter %d", round))
+		var reports sync.WaitGroup
+		for range 8 {
+			reports.Go(func() {
+				if err := s.b.ReportSession(t.Context(), "bob", "b1", bus.SessionInput{Name: "desk"}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		reports.Wait()
+		if got := s.notices("bob/b1"); len(got) != 1 {
+			t.Fatalf("round %d: %d notices", round, len(got))
+		}
+	}
+}
+
+// The birdie command writes to the same file as the daemon.
+func TestACommandWritingBesideTheDaemonCostsNoOutline(t *testing.T) {
+	s := newShop(t)
+	s.open("bob/b1")
+	s.end("bob/b1")
+	command, err := store.Open(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer command.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan struct{})
+	writes := 0
+	go func() {
+		defer close(stopped)
+		for ; ctx.Err() == nil; writes++ {
+			if err := command.SetState(context.Background(), bus.ClosedNoticeKey, "lead=15m"); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	for i := range 100 {
+		s.refuse("alice", "", "bob/b1", fmt.Sprintf("letter %d", i))
+	}
+	cancel()
+	<-stopped
+	if n := s.count("refusals"); n != 100 || writes == 0 {
+		t.Errorf("%d outlines beside %d writes", n, writes)
+	}
+
+	// One that holds the database for longer than the sender waits.
+	raw, err := sql.Open("sqlite", "file:"+s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	if _, err := raw.Exec(`BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	text := s.refuse("alice", "", "bob/b1", "while it is busy")
+	if took := time.Since(began); took > 2*time.Second || strings.Contains(text, "Birdie keeps") {
+		t.Errorf("after %v: %s", took, text)
+	}
+	if _, err := raw.Exec(`ROLLBACK`); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if s.count("refusals") == 101 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Error("the outline wasn't written once the database was free")
 }

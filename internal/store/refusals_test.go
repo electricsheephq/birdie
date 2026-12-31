@@ -76,20 +76,21 @@ func TestMarksAndNoticesAreStoredTogether(t *testing.T) {
 	if err := st.TellClosed(ctx, "lead", closed, taken); err == nil {
 		t.Fatal("a second msg_1 was stored")
 	}
-	if told, err := st.ClosedTold(ctx, "bob", "b1", "lead", now); told || err != nil {
-		t.Errorf("marked as told: %v, %v", told, err)
+	lead := bus.Role{Name: "lead", Agent: "carol", Session: "c1"}
+	if stops, _, err := st.ClosedTold(ctx, lead, now); len(stops) != 0 || err != nil {
+		t.Errorf("marked as told: %v, %v", stops, err)
 	}
 	fresh := taken
 	fresh.ID = "msg_2"
 	if m, err := st.TellRefused(ctx, "bob", "b1", func(r []bus.Refusal) bus.Message { return fresh }); err != nil || m == nil {
 		t.Errorf("the next try: %+v, %v", m, err)
 	}
-	fresh.ID = "msg_3"
+	fresh.ID, fresh.To, fresh.ToSession = "msg_3", "carol", "c1"
 	if err := st.TellClosed(ctx, "lead", closed, fresh); err != nil {
 		t.Fatal(err)
 	}
-	if told, err := st.ClosedTold(ctx, "bob", "b1", "lead", now); !told || err != nil {
-		t.Errorf("not marked as told: %v, %v", told, err)
+	if stops, last, err := st.ClosedTold(ctx, lead, now); err != nil || len(stops) != 1 || last.UnixMilli() != now.UnixMilli() {
+		t.Errorf("not marked as told: %v at %v, %v", stops, last, err)
 	}
 	if err := st.ForgetRefusals(ctx, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
@@ -129,7 +130,7 @@ func TestAnOlderDatabaseGetsTheRefusalTables(t *testing.T) {
 	if err := st.AddRefusal(ctx, bus.Refusal{At: now, From: "alice", To: "bob", ToSession: "b1"}, now); err != nil {
 		t.Error(err)
 	}
-	if err := st.TellClosed(ctx, "lead", nil, bus.Message{ID: "msg_2", ThreadID: "thr_2", CreatedAt: now}); err != nil {
+	if err := st.TellClosed(ctx, "lead", []bus.Session{{Agent: "bob", ID: "b1", LastSeen: now}}, bus.Message{ID: "msg_2", ThreadID: "thr_2", CreatedAt: now}); err != nil {
 		t.Error(err)
 	}
 }

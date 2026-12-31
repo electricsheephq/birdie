@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS closed_told (
 	session    TEXT NOT NULL,
 	role       TEXT NOT NULL,
 	stopped_at INTEGER NOT NULL,
+	told_at    INTEGER NOT NULL,
+	message_id TEXT NOT NULL,
 	PRIMARY KEY (agent, session, role)
 );
 `
@@ -111,18 +113,32 @@ func (s *SQLite) Wanted(ctx context.Context, agent, session string, since, now t
 	return w, err
 }
 
-func (s *SQLite) ClosedTold(ctx context.Context, agent, session, role string, since time.Time) (bool, error) {
-	var told bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM closed_told WHERE agent = ? AND session = ? AND role = ? AND stopped_at >= ?)`,
-		agent, session, role, since.UnixMilli()).Scan(&told)
-	return told, err
+func (s *SQLite) ClosedTold(ctx context.Context, r bus.Role, now time.Time) (map[bus.Writer]time.Time, time.Time, error) {
+	stops := map[bus.Writer]time.Time{}
+	var last time.Time
+	_, err := collect(func(row scanner) (struct{}, error) {
+		var w bus.Writer
+		var stopped, told int64
+		err := row.Scan(&w.Agent, &w.Session, &stopped, &told)
+		if t := unixMilli(stopped); t.After(stops[w]) {
+			stops[w] = t
+		}
+		if t := unixMilli(told); t.After(last) {
+			last = t
+		}
+		return struct{}{}, err
+	})(s.db.QueryContext(ctx, `SELECT t.agent, t.session, t.stopped_at, t.told_at FROM closed_told t LEFT JOIN messages m ON m.id = t.message_id
+		WHERE (m.recipient = ? AND m.to_session = ?) OR (t.role = ? AND NOT COALESCE(`+waiting+`, 0))`, r.Agent, r.Session, r.Name, now.UnixMilli()))
+	return stops, last, err
 }
 
 func (s *SQLite) TellClosed(ctx context.Context, role string, closed []bus.Session, m bus.Message) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		for _, c := range closed {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO closed_told (agent, session, role, stopped_at) VALUES (?, ?, ?, ?)
-				ON CONFLICT(agent, session, role) DO UPDATE SET stopped_at = excluded.stopped_at`, c.Agent, c.ID, role, c.StoppedAt().UnixMilli()); err != nil {
+			// A clock set back can end a session before it last reported.
+			stopped := max(c.StoppedAt().UnixMilli(), c.LastSeen.UnixMilli())
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO closed_told (agent, session, role, stopped_at, told_at, message_id) VALUES (?, ?, ?, ?, ?, ?)`,
+				c.Agent, c.ID, role, stopped, m.CreatedAt.UnixMilli(), m.ID); err != nil {
 				return err
 			}
 		}
@@ -134,6 +150,6 @@ func (s *SQLite) ForgetRefusals(ctx context.Context, before time.Time) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM refusals WHERE at < ?`, before.UnixMilli()); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM closed_told WHERE stopped_at < ?`, before.UnixMilli())
+	_, err := s.db.ExecContext(ctx, `DELETE FROM closed_told WHERE stopped_at < ?1 AND told_at < ?1`, before.UnixMilli())
 	return err
 }

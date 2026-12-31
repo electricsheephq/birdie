@@ -69,15 +69,30 @@ func closedNoticeCmd(ctx context.Context, args []string, w io.Writer) error {
 		return nil
 	}
 	fmt.Fprintln(w, "When a session that holds a role is closed and somebody wants it, birdie tells:")
-	for _, n := range list {
-		who := "nobody holds this role now, so the next one is told instead"
+	told := false
+	for i, n := range list {
+		who, here := "nobody holds this role now", false
 		if r := find(n.Role); r != nil {
-			who = roleAddress(*r)
+			who, here = roleAddress(*r), r.Here && r.Session != ""
 			if !r.Here {
-				who += ", not running now, so the next one is told instead"
+				who += ", not running now"
+			} else if !here {
+				who += ", which birdie doesn't start for its own notices"
 			}
 		}
+		if !here && i < len(list)-1 {
+			who += ", so the next one is told instead"
+		}
+		told = told || here
 		fmt.Fprintf(w, "- after %s: @%s (%s)\n", n.Typed, n.Role, who)
+	}
+	if told {
+		fmt.Fprintln(w, "While none of them is running, birdie tells nobody.")
+	} else {
+		fmt.Fprintln(w, "None of them is running now, so birdie tells nobody until one is back.")
+	}
+	if len(list) == 1 {
+		fmt.Fprintf(w, "Better choose a second role, with a longer time, for when the first one is closed: birdie closed-notice %s=%s ROLE=TIME\n", list[0].Role, list[0].Typed)
 	}
 	return nil
 }

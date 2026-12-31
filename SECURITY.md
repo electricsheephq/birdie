@@ -106,6 +106,9 @@ Other places tokens end up:
 - After `birdie serve` starts, or the machine wakes, nothing is taken as
   stopped or expired until running sessions have had 90 seconds to report.
 
+**Refused letters:** if you go back to an older birdie, nothing deletes the rows
+in `refusals` and `closed_told` until a newer one runs again.
+
 **Logs:** the daemon logs to stderr: message ids, agent names and errors, not
 message content.
 
