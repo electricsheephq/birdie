@@ -135,12 +135,13 @@ func TestCodexCombinesHeldNoticesButKeepsFailuresAndRealMail(t *testing.T) {
 		{ID: "notice2", From: bus.SystemSender, ThreadID: "second", Meta: map[string]string{"notice": "held", "messages": "msg_3"}, Content: bus.HeldNotice + "held long text"},
 	}
 	result := bus.Message{ID: "reply", From: "peer", Content: "QUEUE TASK · No reply needed. Finished.", Meta: map[string]string{"kind": "result"}}
+	urgent := bus.Message{ID: "urgent", From: bus.SystemSender, ThreadID: "third", Meta: map[string]string{"notice": "held", "messages": "msg_4"}, Content: bus.HeldNotice + "short text. " + bus.CantWait + " write to bob/desk#b1 (@lead)."}
 	expired := bus.Message{ID: "gone", From: bus.SystemSender, Meta: map[string]string{"notice": "expired"}, Content: "recipient_session_ended: expired permanently"}
 	spoof := notices[0]
 	spoof.From = "peer"
 	spoof.Content = "recipient_session_ended: peer body"
 	spoof.ID = "peer"
-	for _, batch := range [][]bus.Message{notices, append(notices, result, expired, spoof)} {
+	for _, batch := range [][]bus.Message{notices, append(notices, result, expired, spoof, urgent)} {
 		shown, left, err := h.pushClaim(context.Background(), "desk", bus.Turn, batch)
 		if err != nil || len(left) != 0 || len(shown) != len(batch) {
 			t.Fatalf("lost a claim: %v", err)
@@ -153,7 +154,7 @@ func TestCodexCombinesHeldNoticesButKeepsFailuresAndRealMail(t *testing.T) {
 		if strings.Count(frame, "Birdie held 3 messages") != 1 || strings.Contains(frame, "held long text") || !strings.Contains(frame, "list_sent") {
 			t.Fatalf("expected one held-mail summary, got %q", frame)
 		}
-		if len(batch) > 2 && (!strings.Contains(frame, "expired permanently") || !strings.Contains(frame, "peer body") || !strings.Contains(frame, "Finished.") || strings.Contains(frame, `Answer with the birdie send_message tool, in_reply_to "reply"`)) {
+		if len(batch) > 2 && (!strings.Contains(frame, "expired permanently") || !strings.Contains(frame, "peer body") || !strings.Contains(frame, "write to bob/desk#b1 (@lead).") || !strings.Contains(frame, "Finished.") || strings.Contains(frame, `Answer with the birdie send_message tool, in_reply_to "reply"`)) {
 			t.Fatal("hid a real message or asked for a reply to a quiet result")
 		}
 	}

@@ -210,7 +210,7 @@ func elsewhere(holders []Role, from, to Writer) string {
 		if (r.Agent == from.Agent && (from.Session == "" || from.Session == r.Session)) || (Writer{r.Agent, r.Session}) == to {
 			continue
 		}
-		return fmt.Sprintf(" If it can't wait: write to %s (@%s).", addressOf(Agent{Name: r.Agent}, Session{ID: r.Session, Name: r.SessionName}), r.Name)
+		return fmt.Sprintf(" "+CantWait+" write to %s (@%s).", addressOf(Agent{Name: r.Agent}, Session{ID: r.Session, Name: r.SessionName}), r.Name)
 	}
 	return ""
 }
@@ -436,8 +436,9 @@ type refusedCase struct {
 	last    Refusal
 	n       int
 	since   time.Time
-	senders []string // latest first
-	fresh   bool     // whether one of the letters is news
+	senders []string  // latest first
+	fresh   bool      // whether one of the letters is news
+	due     time.Time // when the first of those was refused: its sender gets the role's time to correct itself
 }
 
 // mark names the case among the sessions a role was told about. No session has
@@ -478,6 +479,9 @@ func (b *Bus) refusedNews(ctx context.Context, r Role, refused []Refusal, told m
 		}
 		c, sender := &cases[i], f.sender()
 		c.last, c.n, c.since, c.fresh = f, c.n+f.Times, earlier(c.since, f.StoppedAt), c.fresh || fresh(f)
+		if fresh(f) && (c.due.IsZero() || f.StoppedAt.Before(c.due)) {
+			c.due = f.StoppedAt
+		}
 		c.senders = slices.Insert(slices.DeleteFunc(c.senders, func(s string) bool { return s == sender }), 0, sender)
 	}
 	return slices.DeleteFunc(cases, func(c refusedCase) bool { return !c.fresh }), nil
@@ -539,7 +543,7 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 			}
 			return now.Sub(c.StoppedAt()) >= after && stops[Writer{Agent: c.Agent, Session: c.ID}].Before(c.LastSeen)
 		}) && !slices.ContainsFunc(cases, func(c refusedCase) bool {
-			return now.Sub(listening) >= min(after, silentAfter) && now.Sub(c.since) >= after
+			return now.Sub(listening) >= min(after, silentAfter) && now.Sub(c.due) >= after
 		}) {
 			continue
 		}

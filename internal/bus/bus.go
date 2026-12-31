@@ -59,7 +59,9 @@ const (
 
 	noticeKey = "notice"
 	// HeldNotice starts the notice about mail held for a session that is away.
-	HeldNotice       = "Not lost: "
+	HeldNotice = "Not lost: "
+	// CantWait starts the sentence that names somebody else to write to.
+	CantWait         = "If it can't wait:"
 	noticeUnanswered = "unanswered"
 	noticeSilent     = "not_answered" // shown in a turn that ended normally: silence still counts at a deadline
 )

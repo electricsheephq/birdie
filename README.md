@@ -159,7 +159,8 @@ session you chose. Answers and follow-ups for a closed
 session wait for that session to come back, because what they answer was said
 there; the sender is told so when it sends, or when the session has been away
 for five minutes without taking them, with one notice naming every such message
-(at once for a p0 or a message with a deadline). If the session
+(at once for a p0 or a message with a deadline, whose notice names only those).
+The machine's latest sleep doesn't count as being away. If the session
 doesn't come back within 7 days of stopping, or of the send if that was later
 (`birdie serve --hold-for`), the message expires and the sender is told. After
 `birdie serve` starts, or the machine wakes, nothing is taken as stopped or
@@ -756,7 +757,7 @@ nothing and moves no role.
 The same message names the agents, and the names asked for there, that no
 session took letters for: how often, since when, and up to 5 senders. It names at
 most 10, and the next message names the rest. They need no role. The time counts
-from the first such letter that no session has read. After a role was told, only
+from the first such letter that is news to the role. After a role was told, only
 a letter refused more than 24 hours later is news, or one refused after a session
 of that agent read the notice. So an agent whose sessions keep opening, reading and
 closing can bring a role up to one message an hour, and while a session that takes such

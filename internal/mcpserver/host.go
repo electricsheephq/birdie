@@ -630,13 +630,14 @@ func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus
 
 // After sizing the frame, fold only authenticated, temporary offline notices.
 // Every original stays in thread history. Never fold expired or failed mail,
-// reports from peers, a missing default, or messages outside the fitting prefix.
+// reports from peers, a missing default, messages outside the fitting prefix, or
+// a notice that tells the sender of an urgent letter whom else to write to.
 func codexFrame(msgs []bus.Message, text []string) string {
 	parts := make([]string, 0, len(text))
 	held := 0
 	for i, m := range msgs {
 		if bus.IsSystemSender(m.From) && m.Meta["notice"] == "held" && m.Meta["messages"] != "" &&
-			!m.Digest && m.Priority != "p0" && (strings.HasPrefix(m.Content, bus.HeldNotice) || strings.HasPrefix(m.Content, bus.RecipientSessionEnded+":")) {
+			!m.Digest && m.Priority != "p0" && !strings.Contains(m.Content, bus.CantWait) && (strings.HasPrefix(m.Content, bus.HeldNotice) || strings.HasPrefix(m.Content, bus.RecipientSessionEnded+":")) {
 			held += 1 + strings.Count(m.Meta["messages"], ",")
 			continue
 		}
