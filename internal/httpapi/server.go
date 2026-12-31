@@ -39,6 +39,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/messages/{id}/nack", s.auth(s.nack))
 	mux.HandleFunc("POST /v1/messages/{id}/renew", s.auth(s.renew))
 	mux.HandleFunc("POST /v1/messages/{id}/acknowledge", s.auth(s.acknowledge))
+	mux.HandleFunc("POST /v1/messages/{id}/later", s.auth(s.later))
 	mux.HandleFunc("PUT /v1/sessions/{id}", s.auth(s.reportSession))
 	mux.HandleFunc("PUT /v1/sessions/{id}/hold", s.auth(s.setHold))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
@@ -133,6 +134,9 @@ func (s *server) inbox(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	if r.URL.Query().Get("later") == "1" && len(msgs) > 0 {
+		s.b.OfferLater(r.Context(), a.Name, in.Session, msgs)
 	}
 	err = r.Context().Err()
 	if err == nil {
@@ -244,6 +248,20 @@ func (s *server) acknowledge(w http.ResponseWriter, r *http.Request, a bus.Agent
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *server) later(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	var in bus.LaterInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		s.fail(w, errors.Join(bus.ErrInvalid, err))
+		return
+	}
+	text, err := s.b.Later(r.Context(), a.Name, r.URL.Query().Get("session"), r.PathValue("id"), in)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+}
+
 func (s *server) reportSession(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 	var in bus.SessionInput
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
@@ -260,7 +278,11 @@ func (s *server) reportSession(w http.ResponseWriter, r *http.Request, a bus.Age
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pull_only": session.PullOnly, "hold_until": session.HoldUntil})
+	out := map[string]any{"pull_only": session.PullOnly, "hold_until": session.HoldUntil}
+	if ok, err := s.b.MayLater(r.Context(), a.Name, session.ID); err == nil && ok {
+		out["later"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) setHold(w http.ResponseWriter, r *http.Request, a bus.Agent) {

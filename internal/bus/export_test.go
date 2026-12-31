@@ -16,7 +16,7 @@ func (b *Bus) Woke(last, now time.Time) { b.woke(last, now) }
 func (b *Bus) Sweep(ctx context.Context) error {
 	b.expireHeld(ctx)
 	b.noticeHeld(ctx, true)
-	return errors.Join(b.tellClosed(ctx), b.tellUnread(ctx))
+	return errors.Join(b.wakeLetters(ctx), b.tellClosed(ctx), b.tellUnread(ctx), b.tellSlept(ctx))
 }
 
 // WatchWakeups lets a test detect a wake even when there's no mail to take.

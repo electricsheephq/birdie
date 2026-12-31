@@ -101,6 +101,17 @@ var tools = []schema{
 	boardPostTool,
 }
 
+// laterTool is listed only for a session that may use it.
+var laterTool = schema{
+	"name":        "later",
+	"description": "Put one letter to sleep that isn't about what you're on. It comes back by itself as a reminder, unless you answer it before. At most twice for each letter; calling again while it sleeps changes the time. Its sender sees on the receipt until when. Not for p0, incidents, your user's letters, board rings, or a letter whose proceed_at comes first.",
+	"inputSchema": obj([]string{"message_id"}, schema{
+		"message_id": str("The letter you received."),
+		"minutes":    schema{"type": "number", "description": "5 to 120. Default 20."},
+		"until":      schema{"type": "string", "enum": []string{bus.NextPause}, "description": "Instead of minutes: with your next digest."},
+	}),
+}
+
 type callParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
@@ -240,6 +251,18 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			if strings.TrimSpace(a.Note) != "" {
 				text += " If you had acknowledged this message before, that first acknowledgement and its note stand, and this one changed nothing. Don't resend."
 			}
+			return toolText(text, false), nil
+		}
+	case "later":
+		if a.MessageID == "" {
+			return toolText("message_id is required", true), nil
+		}
+		in := bus.LaterInput{Minutes: a.Minutes}
+		if a.Until != nil {
+			in.Until = *a.Until
+		}
+		var text string
+		if text, err = c.Sleep(ctx, a.MessageID, in); err == nil {
 			return toolText(text, false), nil
 		}
 	case "check_inbox":

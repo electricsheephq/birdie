@@ -75,6 +75,7 @@ Usage:
   birdie board decide N --message MSG_ID [--replaces D]
   birdie role set NAME ADDRESS | rm NAME [--db PATH]
   birdie closed-notice [ROLE=15m ... | off] [--db PATH]
+  birdie later [ROLE ... | off] [--db PATH]
   birdie version
 
 Each agent's token is stored in %s/<name> (mode 0600).
@@ -139,6 +140,8 @@ func main() {
 		err = roleCmd(ctx, args, os.Stdout)
 	case "closed-notice":
 		err = closedNoticeCmd(ctx, args, os.Stdout)
+	case "later":
+		err = laterCmd(ctx, args, os.Stdout)
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
