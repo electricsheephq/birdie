@@ -109,6 +109,11 @@ func (b *Bus) deadline(ctx context.Context, m Message, thread []Message, to Agen
 	if now.Before(at) {
 		return "open until " + clock(at), nil
 	}
+	if slices.ContainsFunc(thread, func(x Message) bool {
+		return IsSystemSender(x.From) && x.InReplyTo == m.ID && x.Meta[noticeKey] == noticeUnanswered
+	}) {
+		return "passed, the turn that showed it ended without an answer: not consent", nil
+	}
 	if recipientUnknown {
 		return "passed, recipient unknown: not consent", nil
 	}

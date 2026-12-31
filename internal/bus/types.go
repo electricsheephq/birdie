@@ -393,6 +393,7 @@ type Outbound struct {
 }
 
 type Store interface {
+	BoardStore
 	GetState(ctx context.Context, key string) (string, error)
 	CreateAgent(ctx context.Context, a Agent) error
 	DeleteAgent(ctx context.Context, name string) error
@@ -444,6 +445,11 @@ type Store interface {
 	// back to queued. A nonzero leaseUntil identifies the claim to settle.
 	// It returns the IDs moved, including any rows folded into the lead.
 	Settle(ctx context.Context, id, agent string, ok bool, at time.Time, leaseUntil int64) ([]string, error)
+	// SettleTelling moves a claim to delivered as Settle does, and stores the
+	// notices build makes for its messages in the same transaction. build doesn't get
+	// those that agent answered: it wrote to their sender later in the thread, and not in
+	// reply to an older message. Without consent, silence at a deadline of these messages doesn't count.
+	SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, consent bool, build func([]Message) []Message) (ids []string, notices []Message, err error)
 	Renew(ctx context.Context, id, agent string, current, now, until int64) (bool, error)
 	MarkAcked(ctx context.Context, id, agent, session, note string, at time.Time) error
 	// MarkReplied records that agent answered the message and reports whether

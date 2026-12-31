@@ -44,6 +44,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
 	mux.HandleFunc("GET /v1/threads/{id}", s.auth(s.thread))
 	mux.HandleFunc("GET /v1/sent", s.auth(s.sent))
+	s.boardRoutes(mux)
 	return mux
 }
 
@@ -81,6 +82,7 @@ func (s *server) send(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	bus.ClearDecisionFormMeta(in.Meta)
+	delete(in.Meta, bus.BoardRingKey)
 	m, err := s.b.Send(r.Context(), a.Name, in)
 	if err != nil {
 		s.fail(w, err)
@@ -165,6 +167,12 @@ func (s *server) unread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 }
 
 func (s *server) ack(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	if reason := r.URL.Query().Get("unanswered"); reason != "" {
+		s.settle(w, r, a, func(ctx context.Context, agent, id string, lease ...int64) error {
+			return s.b.AckUnanswered(ctx, agent, id, reason, lease...)
+		})
+		return
+	}
 	s.settle(w, r, a, s.b.Ack)
 }
 
@@ -324,6 +332,7 @@ func publicMessage(m bus.Message) bus.Message {
 	delete(m.Meta, "route")
 	delete(m.Meta, "kind_source")
 	delete(m.Meta, "kind_warning")
+	delete(m.Meta, bus.BoardRingKey)
 	return m
 }
 
