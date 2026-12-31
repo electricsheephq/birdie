@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS sleeps (
 CREATE INDEX IF NOT EXISTS sleeps_due ON sleeps(woke_at, wake_at);
 `
 
-func (s *SQLite) ChangeSleep(ctx context.Context, id string, forget time.Time, change func(*bus.Sleep) (*bus.Message, error)) error {
+func (s *SQLite) ChangeSleep(ctx context.Context, id string, now, forget time.Time, change func(*bus.Sleep) (*bus.Message, error)) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		// This write comes first: it keeps other programs from writing between the read and the change.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sleeps WHERE woke_at > 0 AND woke_at < ?`, forget.UnixMilli()); err != nil {
@@ -41,11 +41,13 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, forget time.Time, c
 		l := bus.Sleep{Message: msgs[0]}
 		var slept, wake, woke int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT name FROM sessions WHERE agent = m.sender AND id = m.from_session), ''),
+				-- An answer names the letter or one of its reminders. Other mail in the
+				-- thread says nothing about this letter, which must not vanish for it.
 				EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.from_session = m.taken_by AND (r.in_reply_to = m.id
-					OR (r.seq > m.seq AND r.recipient = m.sender AND (m.from_session = '' OR r.to_session = m.from_session)))),
-				EXISTS (SELECT 1 FROM messages n WHERE n.id = z.notice_id AND n.status = 'queued'),
+					OR r.in_reply_to IN (SELECT n.id FROM messages n WHERE n.thread_id = m.thread_id AND n.in_reply_to = m.id AND n.sender = ?))),
+				EXISTS (SELECT 1 FROM messages m WHERE m.id = z.notice_id AND `+waiting+`),
 				COALESCE(z.number, 0), COALESCE(z.slept_at, 0), COALESCE(z.wake_at, 0), COALESCE(z.woke_at, 0), COALESCE(z.notice_id, ''), COALESCE(z.told, 0), COALESCE(z.refused, 0)
-			FROM messages m LEFT JOIN sleeps z ON z.message_id = m.id WHERE m.id = ? ORDER BY z.number DESC LIMIT 1`, id).
+			FROM messages m LEFT JOIN sleeps z ON z.message_id = m.id WHERE m.id = ? ORDER BY z.number DESC LIMIT 1`, bus.SystemSender, now.UnixMilli(), id).
 			Scan(&l.FromName, &l.Answered, &l.Queued, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told, &l.Refused); err != nil {
 			return err
 		}
@@ -56,7 +58,7 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, forget time.Time, c
 			return err
 		}
 		if l.Queued && l.Notice != before { // expired, since any other end says that somebody took it
-			if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = 'expired' WHERE id = ?`, before); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = 'expired', lease_until = 0 WHERE id = ?`, before); err != nil {
 				return err
 			}
 		}
@@ -80,9 +82,9 @@ func (s *SQLite) DueSleeps(ctx context.Context, now, future time.Time) ([]string
 		now.UnixMilli(), future.UnixMilli()))
 }
 
-func (s *SQLite) QueuedReminders(ctx context.Context, thread, agent, session string) ([]string, error) {
-	return settledIDs(s.db.QueryContext(ctx, `SELECT z.message_id FROM sleeps z CROSS JOIN messages n ON n.id = z.notice_id
-		WHERE n.status = 'queued' AND n.thread_id = ? AND n.recipient = ? AND n.to_session = ?`, thread, agent, session))
+func (s *SQLite) QueuedReminders(ctx context.Context, thread, agent, session string, now time.Time) ([]string, error) {
+	return settledIDs(s.db.QueryContext(ctx, `SELECT z.message_id FROM messages m CROSS JOIN sleeps z ON z.message_id = m.in_reply_to AND z.notice_id = m.id
+		WHERE m.thread_id = ? AND m.sender = ? AND m.recipient = ? AND m.to_session = ? AND `+waiting, thread, bus.SystemSender, agent, session, now.UnixMilli()))
 }
 
 func (s *SQLite) StrandedSleeps(ctx context.Context, now, liveSince time.Time) ([]string, error) {
