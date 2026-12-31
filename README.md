@@ -157,8 +157,9 @@ If a session closes, new conversations waiting for it go to the default
 session; if none is open, they wait for one. For `claude`, they wait for the
 session you chose. Answers and follow-ups for a closed
 session wait for that session to come back, because what they answer was said
-there; the sender is told so when it sends, or when the session closes before
-taking them, with one notice naming every such message. If the session
+there; the sender is told so when it sends, or when the session has been away
+for five minutes without taking them, with one notice naming every such message
+(at once for a p0 or a message with a deadline). If the session
 doesn't come back within 7 days of stopping, or of the send if that was later
 (`birdie serve --hold-for`), the message expires and the sender is told. After
 `birdie serve` starts, or the machine wakes, nothing is taken as stopped or
