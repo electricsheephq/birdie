@@ -804,13 +804,12 @@ func TestTheNextLetterIsRemindedAtOnceAfterWaitForReplyReadTheMail(t *testing.T)
 	}
 }
 
-func TestOnlyAWaitThatReadTheInboxEndsThePause(t *testing.T) {
+func TestAWaitThatReadNoMailLeavesThePause(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		pushed, broken bool
-		ends           bool
 	}{
-		{name: "nothing came", ends: true},
+		{name: "nothing came"},
 		{name: "only what was pushed before", pushed: true},
 		{name: "the read failed", broken: true},
 	} {
@@ -832,8 +831,8 @@ func TestOnlyAWaitThatReadTheInboxEndsThePause(t *testing.T) {
 			if isErr != tc.broken || strings.Contains(text, "msg_a") != tc.pushed {
 				t.Fatal(text)
 			}
-			if c.h.paused() == tc.ends {
-				t.Fatalf("paused: %v", c.h.paused())
+			if !c.h.paused() {
+				t.Fatal("the pause ended")
 			}
 		})
 	}

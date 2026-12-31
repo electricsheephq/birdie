@@ -1112,12 +1112,13 @@ func (s *Server) removeWaiter(thread string, ch chan bus.Message) {
 func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.Duration, pushing bool, conv uint64) (msgs, took []bus.Message, err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// A read of the inbox that works ends a Codex bridge's pause, once and only
-	// at the end: the pump goes on meanwhile, and what fails there still counts.
+	// A read that brings mail ends a Codex bridge's pause, once and only at the
+	// end: the pump goes on meanwhile, and what fails there still counts. An empty
+	// one doesn't, or a chat that waits again and again would undo the pause.
 	worked := false
 	poll := func(wait time.Duration) ([]bus.Message, error) {
 		msgs, err := s.pollInbox(ctx, thread, wait)
-		worked = worked || err == nil
+		worked = worked || err == nil && len(msgs) > 0
 		return msgs, err
 	}
 	defer func() {
