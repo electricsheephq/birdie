@@ -82,7 +82,7 @@ Linux.
 | Token hashes (SHA-256), agent settings (delivery kind, webhook URL, path of the auth file, labels) | `bus.db` (`BIRDIE_DB` to move it), table `agents` | Until the agent is removed |
 | Messages: full content, metadata, sender, recipient, status, timestamps, delivery errors | `bus.db`, table `messages` | **Until you delete them.** birdie doesn't prune message history |
 | Sessions: id, name, state, when last seen | `bus.db`, table `sessions` | 30 days after a session was last seen |
-| Refused letters to a closed session: sender, time, kind and the first line (up to 160 characters), and which roles were told about the closed session | `bus.db`, tables `refusals` and `closed_told` | 30 days, at most 200 letters for one session. Only that session is shown the first lines |
+| Refused letters to a closed session: sender, time, kind and the first line (up to 160 characters), and which roles were told about the closed session | `bus.db`, tables `refusals` and `closed_told` | 30 days, at most 200 letters for one session. The notice that shows that session the last 10 first lines is a message, and kept like one |
 | The board: roles, jobs, posts, decisions, with the agent and session that wrote them | `bus.db`, tables `board_*` | Until you delete them. Posts and decisions can't be edited or deleted through the API |
 | Web app sign-in codes and sessions (hashes only) | `bus.db`, table `state` | 10 minutes for codes, 30 days for sessions |
 | Copies of agent config files that `birdie setup` changed | `backups/` | Until you delete them |
