@@ -144,7 +144,8 @@ An id wins over a name. If two running sessions share a name, a message to that
 name goes to the more recently active one, and the sender is told the other's
 address. A message for a session that isn't running is refused (`recipient_not_found`,
 or `recipient_session_ended` if it closed), never given to another one; the
-refusal lists the running sessions.
+refusal lists the running sessions. birdie keeps an outline of a letter to a
+closed session (see [Letters to a closed session](#letters-to-a-closed-session)).
 
 Claude Code sessions show as `busy`, `idle 12m`, or `waiting 3m` when they're
 stopped until you answer them, as at a permission prompt. Other agents' sessions
@@ -440,6 +441,7 @@ birdie thread THREAD_ID|MSG_ID [--full]
 birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
 birdie board open|set|post|decide|show|search|roles ...
 birdie role set NAME ADDRESS | rm NAME
+birdie closed-notice [ROLE=15m ... | off]
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
 birdie hook  claude pre-tool-use
@@ -582,6 +584,30 @@ birdie board show 1                               # the card, decisions, latest 
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
   ring has no return address.
 - Webhook agents have no access to the board.
+
+### Letters to a closed session
+
+A letter to a session that has stopped is refused, and its sender is told.
+birdie keeps an outline of it: who wrote, when, and the first line (up to 160
+characters, 200 letters for a session, for 30 days). A repeat of the same first
+line from the same session within 10 minutes counts once. When that session
+comes back, it gets one notice with the last 10 of them. birdie doesn't resend
+anything: the letters were not kept.
+
+To hear about it while the session is still closed, choose who is told:
+
+```
+birdie closed-notice rm=15m coordinator=1h   # on this machine only; off by default
+birdie closed-notice                         # shows the setting
+birdie closed-notice off
+```
+
+When a session that holds a role has been closed for 15 minutes and somebody
+wrote to it, the holder of `@rm` gets one p1 message that names every such
+session, how many letters were refused and how many messages wait. If they are
+still closed after an hour, `@coordinator` is told too. Each role hears once
+about each time a session stops. If a role's holder isn't running, the next role
+is told at the earlier time instead. birdie opens nothing and moves no role.
 
 ### Weekly inbox report
 
