@@ -168,7 +168,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		// The call may be the first to name the conversation, or the first
 		// since it changed (/clear); act for the conversation making it.
-		sessionID = h.Session().ID
+		if c, ok := h.(*claudeHost); ok {
+			sessionID = c.id()
+		} else {
+			sessionID = h.Session().ID
+		}
 		if sessionID == "" && (codex == nil || !codex.unbound()) {
 			if p.Name == "hold_inbox" {
 				s.syncMu.Unlock()
