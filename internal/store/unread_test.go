@@ -80,7 +80,7 @@ func TestAnUnreadNoticeAndItsMarksAreStoredTogether(t *testing.T) {
 // it reads only that box's own waiting letters.
 func TestLookingIntoABoxUsesTheIndexes(t *testing.T) {
 	_, raw := refusalStore(t)
-	for _, q := range []string{store.BoxQuery, store.TakersQuery} {
+	for _, q := range []string{store.OldQuery, store.BoxQuery, store.TakersQuery} {
 		args := make([]any, strings.Count(q, "?"))
 		for i := range args {
 			args[i] = 0
@@ -102,7 +102,7 @@ func TestLookingIntoABoxUsesTheIndexes(t *testing.T) {
 			}
 		}
 		rows.Close()
-		if !strings.Contains(plan, "messages_taken") || (q == store.BoxQuery && !strings.Contains(plan, "messages_waiting")) {
+		if strings.Contains(plan, "messages_waiting") != (q != store.TakersQuery) || strings.Contains(plan, "messages_taken") != (q != store.OldQuery) {
 			t.Errorf("the plan is\n%s", plan)
 		}
 	}
@@ -132,7 +132,7 @@ func BenchmarkBox(b *testing.B) {
 	m := unreadLetter("new", "b1", now)
 	b.Run("look", func(b *testing.B) {
 		for b.Loop() {
-			if box, err := st.Box(ctx, m, now); err != nil || box.Waiting != 100 {
+			if box, err := st.Box(ctx, m, now, now); err != nil || box.Waiting != 100 {
 				b.Fatal(box, err)
 			}
 		}

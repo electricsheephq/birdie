@@ -501,11 +501,11 @@ type blindStore struct {
 	box, mark error
 }
 
-func (b blindStore) Box(ctx context.Context, m bus.Message, now time.Time) (bus.Box, error) {
+func (b blindStore) Box(ctx context.Context, m bus.Message, before, now time.Time) (bus.Box, error) {
 	if b.box != nil {
 		return bus.Box{}, b.box
 	}
-	return b.Store.Box(ctx, m, now)
+	return b.Store.Box(ctx, m, before, now)
 }
 
 func (b blindStore) MarkUnreadTold(ctx context.Context, m bus.Message) error {
@@ -544,4 +544,76 @@ func TestManyLettersAreStillOneNotice(t *testing.T) {
 	if n := s.only("alice/a1"); !slices.Equal(strings.Split(n.Meta["messages"], ","), want) {
 		t.Errorf("notice names %s", n.Meta["messages"])
 	}
+}
+
+// lock holds the database's write lock, as another program can, until the
+// function it returns is called.
+func (s *shop) lock() (release func()) {
+	s.Helper()
+	raw, err := sql.Open("sqlite", "file:"+s.path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		s.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	if _, err := raw.Exec(`BEGIN IMMEDIATE`); err != nil {
+		s.Fatal(err)
+	}
+	return func() {
+		if _, err := raw.Exec(`ROLLBACK`); err != nil {
+			s.Error(err)
+		}
+		raw.Close()
+	}
+}
+
+// busyStore has another program lock the database just before a letter is marked.
+type busyStore struct {
+	bus.Store
+	lock func()
+}
+
+func (b busyStore) MarkUnreadTold(ctx context.Context, m bus.Message) error {
+	b.lock()
+	return b.Store.MarkUnreadTold(ctx, m)
+}
+
+func TestABusyDatabaseDelaysNoSendAndLosesNoNotice(t *testing.T) {
+	s := newShop(t)
+	open := []string{"alice/a1", "dave/d1", "bob/b1"}
+	s.open(open...)
+	first := s.write("dave/d1", "bob/b1", "p1", "one")
+	s.now = s.now.Add(61 * time.Minute)
+	s.open(open...)
+	var release func()
+	s.use(busyStore{s.st, func() { release = s.lock() }})
+	began := time.Now()
+	m := s.write("alice/a1", "bob/b1", "p1", "two")
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("the send took %v", took)
+	}
+	s.says(m, "1 letter already waits there")
+	if err := s.b.Sweep(t.Context()); err == nil {
+		t.Error("the check wrote to a locked database")
+	}
+	release()
+	s.use(s.st)
+	s.quietDesk("nothing could be stored", "dave/d1")
+	s.pass(time.Minute, open...)
+	if n := s.only("dave/d1"); n.Meta["messages"] != first.ID {
+		t.Errorf("notice = %+v", n)
+	}
+}
+
+func TestAnAgentThatBirdieDeliversToHasNoBox(t *testing.T) {
+	s := newShop(t)
+	s.open("alice/a1")
+	if err := s.st.SetAgentDelivery(t.Context(), "dave", "webhook"); err != nil {
+		t.Fatal(err)
+	}
+	s.write("alice/a1", "dave", "p1", "one")
+	s.now = s.now.Add(70 * time.Minute)
+	s.open("alice/a1")
+	s.silent("a webhook", s.write("alice/a1", "dave", "p1", "two"))
+	s.minutes(70, "alice/a1")
+	s.quietDesk("a webhook", "alice/a1")
 }

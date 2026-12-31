@@ -8,11 +8,11 @@ import (
 	"birdie/internal/bus"
 )
 
-// Both cover only the rows they are for, so the plans of older queries stay.
-// The first holds all that boxQuery asks for: the rows themselves have the
-// content in front of it.
+// Both cover only the rows they are for, so claims and other queries over all
+// mail don't use them. The first holds all that boxQuery asks for: in the rows
+// themselves the content comes before it.
 const unreadIndexes = `
-CREATE INDEX IF NOT EXISTS messages_waiting ON messages(recipient, to_session, status, lease_until, priority, sender, created_at, id) WHERE status IN ('queued', 'claimed');
+CREATE INDEX IF NOT EXISTS messages_waiting ON messages(recipient, to_session, created_at, priority, status, lease_until, sender, id) WHERE status IN ('queued', 'claimed');
 CREATE INDEX IF NOT EXISTS messages_taken ON messages(recipient, to_session, delivered_at) WHERE delivered_at IS NOT NULL;
 `
 
@@ -24,7 +24,15 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func (s *SQLite) Box(ctx context.Context, m bus.Message, now time.Time) (bus.Box, error) {
+// Every send asks this, and nearly always the answer is no.
+const oldQuery = `SELECT EXISTS (SELECT 1 FROM messages m WHERE m.recipient = ? AND m.to_session = ? AND m.created_at < ?
+	AND m.priority IN (-1, 0, 1) AND m.status IN ('queued', 'claimed'))`
+
+func (s *SQLite) Box(ctx context.Context, m bus.Message, before, now time.Time) (bus.Box, error) {
+	var old bool
+	if err := s.db.QueryRowContext(ctx, oldQuery, m.To, m.ToSession, before.UnixMilli()).Scan(&old); err != nil || !old {
+		return bus.Box{}, err
+	}
 	return box(ctx, s.db, m, now)
 }
 

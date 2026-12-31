@@ -56,8 +56,9 @@ type UnreadQuery struct {
 
 // UnreadStore knows which letters lie unread, and whose senders know.
 type UnreadStore interface {
-	// Box describes the box m went to, without m.
-	Box(ctx context.Context, m Message, now time.Time) (Box, error)
+	// Box describes the box m went to, without m. It is empty if no letter
+	// from before a time waits there.
+	Box(ctx context.Context, m Message, before, now time.Time) (Box, error)
 	// MarkUnreadTold records that the sending session of m knows that nobody
 	// takes its letters in m's box.
 	MarkUnreadTold(ctx context.Context, m Message) error
@@ -97,7 +98,7 @@ func (b *Bus) unreadNote(ctx context.Context, to Agent, m Message, follows bool)
 	}
 	now := b.now()
 	before := b.unreadBefore(now)
-	box, err := b.store.Box(ctx, m, now)
+	box, err := b.store.Box(ctx, m, before, now)
 	if err != nil {
 		return fail(err)
 	}
@@ -136,7 +137,9 @@ func (b *Bus) unreadNote(ctx context.Context, to Agent, m Message, follows bool)
 			text += "Running sessions that took a letter within the last hour: " + strings.Join(others, ", ") + ". "
 		}
 	}
-	// Without the mark, the sender only hears it again.
+	// Without the mark the sender only hears it again, so a busy database doesn't hold up the send.
+	ctx, cancel := context.WithTimeout(ctx, outlineWait)
+	defer cancel()
 	if err := b.store.MarkUnreadTold(ctx, m); err != nil {
 		fail(err)
 	}
