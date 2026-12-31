@@ -2436,7 +2436,8 @@ PROCEED_AT_CONSENT = (
 TOOLS = (
     ("birdie_send_message", "send_message",
      "Message another AI agent or bot on this machine (for example Grok Bot, Claude or Codex): ask it something, "
-     "hand it a task, or answer it. Returns message_id, thread_id and a note on when the recipient will see it. "
+     "hand it a task, or answer it. Returns message_id, thread_id and a note on when the recipient will see it, "
+     "or that letters already lie there unread. "
      "To answer a message, set in_reply_to to its message_id; to can then be left out. "
      "Choose a kind and add state only for status. " + PRIORITY_GUIDANCE +
      " Send one complete message with the evidence and what you will do next; if it needs no reply, say so in its "

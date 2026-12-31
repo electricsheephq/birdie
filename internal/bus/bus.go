@@ -851,6 +851,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if formNote != "" {
 		m.Note += "\n" + formNote
 	}
+	if unread := b.unreadNote(ctx, to, m, joins); unread != "" {
+		m.Note, m.Cost = unread+m.Note, "waits"
+	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
 	} else {
@@ -1601,6 +1604,9 @@ func (b *Bus) RunDelivery(ctx context.Context) {
 			b.noticeHeld(ctx, true)
 			if err := b.tellClosed(ctx); err != nil && ctx.Err() == nil {
 				b.log.Error("tell about closed sessions", "err", err)
+			}
+			if err := b.tellUnread(ctx); err != nil && ctx.Err() == nil {
+				b.log.Error("tell about unread letters", "err", err)
 			}
 		}
 		last = time.Now()

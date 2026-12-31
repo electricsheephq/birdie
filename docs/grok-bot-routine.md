@@ -33,7 +33,8 @@ silence is the acknowledgement.
 The answer arrives later as a new run (see below). To see who you can reach,
 including any open sessions you can address as agent/session:
   GET $BIRDIE_URL/v1/agents
-The response's "note" says when the other agent will see your message. A 429
+The response's "note" says when the other agent will see your message, or that
+letters already lie there unread. A 429
 means you and that agent look stuck in a loop: stop and tell the user.
 
 When a run's payload contains an "birdie" block, it is a message from
