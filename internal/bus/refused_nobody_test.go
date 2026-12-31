@@ -557,14 +557,12 @@ func TestTheHeldAndTheUnreadNoticeEndWithTheSameSentence(t *testing.T) {
 		{bus.SendInput{Priority: "p1"}, true},
 		{bus.SendInput{Kind: "question"}, true},
 		{bus.SendInput{Kind: "decision"}, true},
+		{bus.SendInput{Kind: "fyi", ProceedAt: time.Now().Add(20 * time.Hour).Format(time.RFC3339)}, true},
 		{bus.SendInput{Kind: "fyi"}, false},
 	} {
 		s := newBot(t)
 		s.open("alice/a1", "dave/d1")
 		tc.in.FromSession, tc.in.Content = "a1", "hello"
-		if tc.in.Kind == "fyi" {
-			tc.in.ProceedAt = ""
-		}
 		send := func(to string) {
 			t.Helper()
 			tc.in.To = to
@@ -675,4 +673,21 @@ func TestALetterAboutACaseThatCantBeStoredIsTriedAgain(t *testing.T) {
 	s.pass(time.Hour, "bob/b1")
 	s.main()
 	s.quietDesk("told already", "bob/b1", "carol/main1")
+}
+
+func TestARepeatAfterALetterThatGotThroughIsNews(t *testing.T) {
+	s := newBot(t)
+	s.nobody("alice", "a1", "carol", "hello")
+	s.now = s.now.Add(2 * time.Minute)
+	s.open("carol/c1")
+	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "carol/c1", FromSession: "a1", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	s.now = s.now.Add(2 * time.Minute)
+	s.nobody("alice", "a1", "carol", "hello") // the same outline, refused after that
+	s.pass(15*time.Minute, "bob/b1")
+	if s.count("refusals") != 1 {
+		t.Fatalf("%d outlines", s.count("refusals"))
+	}
+	s.contains(s.letter("bob/b1"), "carol: 1 letter")
 }
