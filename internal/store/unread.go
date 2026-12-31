@@ -80,7 +80,7 @@ func (s *SQLite) TellUnread(ctx context.Context, q bus.UnreadQuery, build func([
 			var l bus.HeldMessage
 			var created, hold int64
 			var older bool
-			err := r.Scan(&l.ID, &l.ThreadID, &l.From, &l.FromSession, &l.To, &l.ToSession, &created, &l.SessionName, &hold, &older)
+			err := r.Scan(&l.ID, &l.ThreadID, &l.From, &l.FromSession, &l.To, &l.ToSession, &created, &l.SessionName, &hold, &older, &l.Pressing)
 			l.CreatedAt = unixMilli(created)
 			if older && l.CreatedAt.Before(q.Forget) {
 				told = append(told, l.ID)
@@ -100,7 +100,7 @@ func (s *SQLite) TellUnread(ctx context.Context, q bus.UnreadQuery, build func([
 			g.due = g.due || (l.CreatedAt.Before(q.Before) && until.Before(q.Before))
 			return struct{}{}, err
 		})(tx.QueryContext(ctx, `SELECT m.id, m.thread_id, m.sender, m.from_session, m.recipient, m.to_session, m.created_at,
-				COALESCE(s.name, ''), COALESCE(s.hold_until, 0), m.unread_told IS NULL
+				COALESCE(s.name, ''), COALESCE(s.hold_until, 0), m.unread_told IS NULL, `+pressing+`
 			FROM agents a CROSS JOIN messages m ON m.recipient = a.name LEFT JOIN sessions s ON s.agent = m.recipient AND s.id = m.to_session
 			WHERE a.delivery = 'pull' AND m.status IN ('queued', 'claimed') AND `+unreadLetter+`
 				AND m.from_session != '' AND m.held_at = 0 AND COALESCE(m.unread_told, 0) = 0

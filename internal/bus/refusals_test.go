@@ -264,7 +264,7 @@ func TestOnlyTheLatest200OutlinesOfASessionAreKeptAndOnlyFor30Days(t *testing.T)
 func TestOtherRefusalsAndHeldMailLeaveNoOutline(t *testing.T) {
 	s := newShop(t)
 	s.open("bob/b1", "carol/c1", "carol/c2")
-	if err := s.st.SetAgentConfig(t.Context(), "bob", "fallback", "off"); err != nil {
+	if err := s.st.CreateAgent(t.Context(), bus.Agent{Name: "hook", TokenHash: "h", Delivery: "webhook", CreatedAt: s.now}); err != nil {
 		t.Fatal(err)
 	}
 	asked, err := s.b.Send(t.Context(), "bob", bus.SendInput{To: "alice", FromSession: "b1", Content: "question"})
@@ -272,10 +272,13 @@ func TestOtherRefusalsAndHeldMailLeaveNoOutline(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.end("bob/b1")
-	for to, code := range map[string]string{"bob/nobody": bus.RecipientNotFound, "bob": bus.SessionRequired, "carol/desk#c": bus.RecipientAmbiguous} {
-		if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: to, Content: "hi"}); !isAddressError(err, code) {
+	for to, code := range map[string]string{"carol/desk#c": bus.RecipientAmbiguous, "hook/nobody": bus.RecipientNotFound} {
+		if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: to, Content: "hi"}); !isAddressError(err, code) || strings.Contains(err.Error(), "Birdie keeps") {
 			t.Errorf("%s: %v", to, err)
 		}
+	}
+	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "stranger", Content: "hi"}); !errors.Is(err, bus.ErrNotFound) {
+		t.Errorf("an unknown agent: %v", err)
 	}
 	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b1"}); !errors.Is(err, bus.ErrInvalid) {
 		t.Errorf("an empty letter: %v", err)

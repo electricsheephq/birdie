@@ -74,6 +74,8 @@ type AddressError struct {
 	kind error
 	// ended is the session it names, for RecipientSessionEnded.
 	ended Session
+	// tail is a last sentence, after the running sessions.
+	tail string
 }
 
 func (e *AddressError) Error() string {
@@ -84,6 +86,9 @@ func (e *AddressError) Error() string {
 			refs[i] = describe(r, time.Now())
 		}
 		s += ". Running sessions: " + strings.Join(refs, ", ")
+	}
+	if e.tail != "" {
+		s += "." + e.tail
 	}
 	return s
 }

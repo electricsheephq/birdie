@@ -145,7 +145,8 @@ name goes to the more recently active one, and the sender is told the other's
 address. A message for a session that isn't running is refused (`recipient_not_found`,
 or `recipient_session_ended` if it closed), never given to another one; the
 refusal lists the running sessions. birdie keeps an outline of a letter to a
-closed session (see [Letters to a closed session](#letters-to-a-closed-session)).
+closed session, and of one that no session takes (see
+[Letters to a closed session](#letters-to-a-closed-session)).
 
 Claude Code sessions show as `busy`, `idle 12m`, or `waiting 3m` when they're
 stopped until you answer them, as at a permission prompt. Other agents' sessions
@@ -721,6 +722,12 @@ line from the same session within 10 minutes counts once. When that session
 comes back, it gets one notice with the last 10 of them. birdie doesn't resend
 anything: the letters were not kept.
 
+The same goes for a letter that no session of an agent takes. If it was for the
+agent alone (`session_required`), the next session that takes such letters gets
+the notice. If it asked for a name that no session has (`recipient_not_found`),
+no session does. Together these are 200 letters for an agent. Letters to webhook
+and ACP agents leave no outline.
+
 To hear about it while the session is still closed, choose who is told:
 
 ```
@@ -740,6 +747,19 @@ instead. **While all the holders you chose are closed, nobody is told**, so
 choose at least two roles. After birdie starts or the machine wakes, a session
 that went silent without closing gets another 5 minutes to report. birdie opens
 nothing and moves no role.
+
+The same message names the agents, and the names asked for there, that no
+session took letters for: how many, since when, and who wrote last. They need no
+role. The time counts from the first such letter, and after a role was told, only
+one refused more than 24 hours later is news. A letter doesn't count if its sender
+got one through to the same agent within the role's time, or if the role's holder
+wrote it.
+
+While the setting is on, a sender whose letter was refused, is held, or lies
+unread for an hour also reads whom it can write to: "If it can't wait: write to
+ADDRESS (@role)." That is the first role on your list whose holder runs and is
+neither the sender nor the recipient. Only a p0, a p1, a question, a decision or
+a letter with a deadline gets this sentence.
 
 ### Weekly inbox report
 
