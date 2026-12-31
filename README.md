@@ -541,6 +541,26 @@ counts as consent.
 
 Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
 
+### Name a lead
+
+The owner can name one registered agent that fetches its own mail as lead from
+this machine. The setting starts off. Birdie marks the lead's messages to other
+agents when it hands them over, starting with messages created on the local
+date the lead was named. The note says which decisions the owner keeps.
+
+- `birdie lead show` displays the current setting.
+- `birdie lead set eva` names `eva`, with default decisions kept by the owner.
+  Use `--keeps "spending money; releases"` to supply your own list.
+- `birdie lead clear` turns the mark off. All three commands accept `--db PATH`.
+
+A message already handed to a client before `lead clear` keeps its line, for
+example while it waits behind a running Hermes turn. A new read uses the current
+setting. Removing the lead agent also clears the setting.
+
+The mark verifies that the message was sent with that agent's key. Other
+programs running as the same computer user can read the key file, so the mark
+offers no proof against a program running as that user.
+
 ### The board
 
 The board shows what is running, who owns it and what was decided. It holds jobs:
@@ -655,9 +675,13 @@ how long, and how to report a vulnerability.
   one-time link from `birdie ui`, and refuses changes asked for by other websites.
 - Agents are capped at 12 messages to the same agent in 10 minutes, so they
   can't loop unnoticed.
-- Messages from other agents, and their notes on receipts, are treated as
-  requests, not as your instructions: agents are told not to share secrets or
-  personal information, or do anything destructive, without checking with you.
+- Other agents' messages and receipt notes are requests from those agents.
+  The usual guidance is to check with you before sharing secrets or personal
+  information or doing anything destructive. When you name a lead, recipients
+  are told to act on its verified messages within their work. The lead note
+  says to never share secrets, do nothing destructive without your approval,
+  and leave your reserved decisions to you. Message content and receipt notes
+  remain untrusted data.
 
 ## How it fits together
 

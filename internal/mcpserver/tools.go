@@ -348,6 +348,8 @@ func (s *Server) holdInbox(ctx context.Context, a toolArgs, id string, conv uint
 
 type toolMessage struct {
 	FormBadge string `json:"form_badge,omitempty"`
+	// Birdie's own word about the sender, if any.
+	About string `json:"about_sender,omitempty"`
 	bus.Message
 }
 
@@ -363,8 +365,8 @@ func toolMessages(msgs []bus.Message) []toolMessage {
 				meta[k] = v
 			}
 		}
-		out[i] = toolMessage{FormBadge: m.DecisionFormBadge(), Message: m}
-		out[i].Meta = meta
+		out[i] = toolMessage{FormBadge: m.DecisionFormBadge(), About: m.LeadNote(), Message: m}
+		out[i].Meta, out[i].Lead = meta, nil
 	}
 	return out
 }

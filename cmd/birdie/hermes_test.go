@@ -368,7 +368,7 @@ func TestHermesPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	for _, name := range []string{"hermes", "peer"} {
+	for _, name := range []string{"hermes", "peer", "eva", "carol"} {
 		if err := createAgent(ctx, st, bus.Agent{Name: name, Delivery: bus.DeliveryPull, CreatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}

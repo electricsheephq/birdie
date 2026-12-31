@@ -458,6 +458,13 @@ func PushText(m bus.Message) string {
 		if triageInformation(m) {
 			pointer += "\n" + informationFooter
 		}
+		title, line := m.LeadFooter()
+		if title != "" {
+			pointer += "\nFrom agent " + m.From + ", " + title + "."
+		}
+		if line != "" {
+			pointer += "\n" + defangMessage.Replace(line)
+		}
 		if badge := m.DecisionFormBadge(); badge != "" {
 			return badge + "\n" + pointer
 		}

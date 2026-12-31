@@ -254,13 +254,21 @@ func scanMessage(r scanner) (bus.Message, error) {
 	}
 	m.CreatedAt = time.UnixMilli(created).UTC()
 	m.Priority = priorityName(priority)
-	if err := json.Unmarshal([]byte(meta), &m.Meta); err != nil {
+	if err := decodeMessageMeta(meta, &m); err != nil {
 		return m, err
 	}
 	if len(m.Meta) == 0 {
 		m.Meta = nil
 	}
 	return m, nil
+}
+
+func decodeMessageMeta(raw string, m *bus.Message) error {
+	if err := json.Unmarshal([]byte(raw), &m.Meta); err != nil {
+		return err
+	}
+	bus.ClearLeadMeta(m.Meta)
+	return nil
 }
 
 func priorityName(priority int) string {
@@ -307,14 +315,39 @@ func (s *SQLite) CreateAgent(ctx context.Context, a bus.Agent) error {
 }
 
 func (s *SQLite) DeleteAgent(ctx context.Context, name string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM agents WHERE name = ?`, name)
+	_, err := s.DeleteAgentAndClearLead(ctx, name)
+	return err
+}
+
+// clearLead drops the lead setting if it names the agent.
+const clearLead = `DELETE FROM state WHERE key = ?
+	AND CASE WHEN json_valid(value) THEN json_extract(value, '$.agent') = ? ELSE 0 END`
+
+func (s *SQLite) DeleteAgentAndClearLead(ctx context.Context, name string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM agents WHERE name = ?`, name)
+	if err != nil {
+		return false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return bus.ErrNotFound
+		return false, bus.ErrNotFound
 	}
-	return nil
+	res, err = tx.ExecContext(ctx, clearLead, bus.LeadKey, name)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func (s *SQLite) GetAgent(ctx context.Context, name string) (bus.Agent, error) {
@@ -1018,7 +1051,7 @@ func (s *SQLite) DueOutbound(ctx context.Context, now time.Time, limit int) ([]b
 		}
 		m.CreatedAt, a.CreatedAt = time.UnixMilli(mCreated).UTC(), time.UnixMilli(aCreated).UTC()
 		m.Priority = priorityName(priority)
-		if err := json.Unmarshal([]byte(meta), &m.Meta); err != nil {
+		if err := decodeMessageMeta(meta, m); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(cfg), &a.Config); err != nil {
@@ -1495,7 +1528,7 @@ func collectTracked(rows *sql.Rows, err error) ([]Tracked, error) {
 			&delivered, &t.TakenBy, &t.Error, &errorAt, &next); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(meta), &m.Meta); err != nil {
+		if err := decodeMessageMeta(meta, m); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = time.UnixMilli(created).UTC()
@@ -1543,14 +1576,31 @@ func (s *SQLite) SetState(ctx context.Context, key, value string) error {
 	return err
 }
 
+// SetLead checks the agent in the same statement as the write, so removal
+// cannot race with naming the agent.
+func (s *SQLite) SetLead(ctx context.Context, name, value string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO state (key, value)
+		SELECT ?, ? FROM agents WHERE name = ? AND delivery = ?
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, bus.LeadKey, value, name, bus.DeliveryPull)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // SetAgentConfig sets one config key for an agent; an empty value removes it.
 // SetAgentDelivery changes how an agent gets its messages. Moving a pull agent
-// to a pushed delivery sends whatever is still queued for it.
+// to a pushed delivery sends whatever is still queued for it, and it can't be
+// the lead any more: birdie writes error texts in its name.
 func (s *SQLite) SetAgentDelivery(ctx context.Context, name, delivery string) error {
 	if _, err := s.GetAgent(ctx, name); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE agents SET delivery = ? WHERE name = ?`, delivery, name)
+	if _, err := s.db.ExecContext(ctx, `UPDATE agents SET delivery = ? WHERE name = ?`, delivery, name); err != nil || delivery == bus.DeliveryPull {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, clearLead, bus.LeadKey, name)
 	return err
 }
 

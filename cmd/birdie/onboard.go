@@ -492,8 +492,12 @@ func (w *wizard) deleteAgent(name string) error {
 		return err
 	}
 	defer st.Close()
-	if err := st.DeleteAgent(w.ctx, name); err != nil {
+	cleared, err := st.DeleteAgentAndClearLead(w.ctx, name)
+	if err != nil {
 		return err
+	}
+	if cleared {
+		fmt.Fprintln(w.out, "Lead cleared.")
 	}
 	if err := os.Remove(filepath.Join(tokenDir(), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -582,8 +586,12 @@ func (w *wizard) connectBot(d botDetails) error {
 	if err := st.SetAgentConfig(w.ctx, botAgent, "auth_file", d.keyFile); err != nil {
 		return err
 	}
+	_, noLead := st.GetState(w.ctx, bus.LeadKey)
 	if err := st.SetAgentDelivery(w.ctx, botAgent, "webhook"); err != nil {
 		return err
+	}
+	if _, err := st.GetState(w.ctx, bus.LeadKey); noLead == nil && errors.Is(err, bus.ErrNotFound) {
+		fmt.Fprintln(w.out, "Lead cleared.")
 	}
 	fmt.Fprintf(w.out, "%s now delivers to %s\n", botAgent, urlHost(d.url))
 	return nil

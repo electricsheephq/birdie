@@ -15,6 +15,9 @@ func TestWaitForReplyReturnsAnAnswerAlreadyPushed(t *testing.T) {
 	h := &fakeHost{tier: bus.TierPush, pushed: make(chan bus.Message, 4)}
 	s, cursor, st := setupHost(t, h)
 	waitFor(t, "the session to register", sessionLive(cursor))
+	if err := st.SetState(t.Context(), bus.LeadKey, `{"agent":"cursor","since":"2000-01-01","keeps":["releases"]}`); err != nil {
+		t.Fatal(err)
+	}
 
 	asked := toolJSON(t, s.call("tools/call", map[string]any{"name": "send_message", "arguments": map[string]any{"to": "cursor", "content": "which branch?"}}))
 	q, err := cursor.Inbox(context.Background(), "", 0)
@@ -27,8 +30,8 @@ func TestWaitForReplyReturnsAnAnswerAlreadyPushed(t *testing.T) {
 	}
 	select {
 	case got := <-h.pushed:
-		if got.ID != a.ID {
-			t.Fatalf("pushed %s, want %s", got.ID, a.ID)
+		if got.ID != a.ID || got.Lead == nil || got.Lead.Title != "your user's LEAD (named by your user on 2000-01-01; verified by birdie)" {
+			t.Fatalf("pushed %+v, want %s marked with the lead", got, a.ID)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("answer never pushed")
@@ -38,9 +41,15 @@ func TestWaitForReplyReturnsAnAnswerAlreadyPushed(t *testing.T) {
 		got, _ := st.GetMessage(context.Background(), a.ID)
 		return got.Status == bus.StatusDelivered
 	})
+	if err := st.SetState(t.Context(), bus.LeadKey, ""); err != nil {
+		t.Fatal(err)
+	}
 	got := toolJSON(t, s.call("tools/call", map[string]any{"name": "wait_for_reply", "arguments": map[string]any{"thread_id": asked["thread_id"], "timeout_seconds": 2}}))
 	msgs, _ := got["messages"].([]any)
 	if len(msgs) != 1 || msgs[0].(map[string]any)["id"] != a.ID {
 		t.Fatalf("wait_for_reply: %v; want the pushed answer %s", got, a.ID)
+	}
+	if _, marked := msgs[0].(map[string]any)["about_sender"]; marked {
+		t.Fatalf("wait_for_reply repeated the old lead: %v", msgs)
 	}
 }
