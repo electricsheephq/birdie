@@ -137,6 +137,9 @@ func (b *Bus) unreadNote(ctx context.Context, to Agent, m Message, follows bool)
 			text += "Running sessions that took a letter within the last hour: " + strings.Join(others, ", ") + ". "
 		}
 	}
+	if reader >= 0 && live[reader].Tier != TierPull {
+		text += "Usually: " // what the session that runs there would do with it otherwise
+	}
 	// Without the mark the sender only hears it again, so a busy database doesn't hold up the send.
 	ctx, cancel := context.WithTimeout(ctx, outlineWait)
 	defer cancel()

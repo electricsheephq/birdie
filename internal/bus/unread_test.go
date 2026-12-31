@@ -238,7 +238,7 @@ func TestLettersBehindALongTurnSayThatOneIsBeingShown(t *testing.T) {
 	if n := s.only("dave/d1"); n.Meta["messages"] != m.ID || !strings.Contains(n.Content, "; one is being shown there right now. It stays") {
 		t.Errorf("notice = %+v", n)
 	}
-	s.says(s.write("alice/a1", "bob/b1", "p1", "me too"), "1 letter already waits there, since "+s.at(m.CreatedAt)+"; one is being shown there right now. ")
+	s.says(s.write("alice/a1", "bob/b1", "p1", "me too"), "1 letter already waits there, since "+s.at(m.CreatedAt)+"; one is being shown there right now. Yours is stored and waits too. Usually: ")
 }
 
 func TestAFocusHoldStartsTheHourAnew(t *testing.T) {
