@@ -178,6 +178,10 @@ func TestLettersThatCanWaitCauseNothingButHearIt(t *testing.T) {
 	open := []string{"alice/a1", "dave/d1", "bob/b1"}
 	s.open(open...)
 	s.write("dave/d1", "bob/b1", "p3", "an update")
+	if err := s.st.InsertMessage(t.Context(), bus.Message{ID: "n", ThreadID: "n", From: bus.SystemSender, To: "bob", ToSession: "b1", Priority: "p1",
+		Content: "a notice from birdie", Status: bus.StatusQueued, CreatedAt: s.now}); err != nil {
+		t.Fatal(err)
+	}
 	s.minutes(120, open...)
 	s.quietDesk("a p3", "dave/d1")
 	s.silent("behind a p3", s.write("alice/a1", "bob/b1", "p1", "one"))
@@ -292,6 +296,9 @@ func TestASenderLearnsWhoReads(t *testing.T) {
 	s.notices("bob/b6")
 	s.now = s.now.Add(61 * time.Minute)
 	s.open(open...)
+	if m := s.write("carol/c1", "bob/b0", "p3", "new"); strings.Contains(m.Note, "Running sessions") {
+		t.Errorf("nobody took a letter within the hour: %q", m.Note)
+	}
 	for _, id := range []string{"b2", "b1", "b5", "b4", "b3"} { // b3 last
 		s.now = s.now.Add(time.Second)
 		s.write("alice/a1", "bob/"+id, "p1", "hi")
