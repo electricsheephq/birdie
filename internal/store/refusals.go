@@ -48,25 +48,64 @@ const refusalIndex = `
 CREATE INDEX IF NOT EXISTS refusals_nobody ON refusals(recipient, asked, told) WHERE to_session = '';
 `
 
-func (s *SQLite) AddRefusal(ctx context.Context, r bus.Refusal, repeatSince time.Time) error {
+func (s *SQLite) AddRefusal(ctx context.Context, r bus.Refusal) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error { return addRefusal(ctx, tx, r, nil) })
+}
+
+// addRefusal adds r to the row of the same letter that no session was told
+// about, or as a new one. after is its after_seq, nil for the last message now.
+func addRefusal(ctx context.Context, tx *sql.Tx, r bus.Refusal, after any) error {
+	res, err := tx.ExecContext(ctx, `UPDATE refusals SET times = times + ?1, after_seq = MAX(after_seq, COALESCE(?2, `+lastSeq+`)),
+			at = CASE to_session WHEN '' THEN MAX(at, ?3) ELSE ?3 END, stopped_at = CASE to_session WHEN '' THEN MIN(stopped_at, ?4) ELSE ?4 END
+		WHERE id = (SELECT id FROM refusals WHERE recipient = ?5 AND to_session = ?6 AND asked = ?7 AND told = 0
+			AND sender = ?8 AND from_session = ?9 AND subject = ?10 ORDER BY at DESC, id DESC LIMIT 1)`,
+		max(r.Times, 1), after, r.At.UnixMilli(), r.StoppedAt.UnixMilli(), r.To, r.ToSession, r.Asked, r.From, r.FromSession, r.Subject)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO refusals (at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject, times, after_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, `+lastSeq+`))`, r.At.UnixMilli(), r.From, r.FromSession, r.To, r.ToSession, r.Asked, r.StoppedAt.UnixMilli(),
+		r.Kind, r.Priority, r.Subject, max(r.Times, 1), after); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM refusals WHERE id IN (SELECT id FROM refusals WHERE recipient = ? AND to_session = ?
+		ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?)`, r.To, r.ToSession, bus.MaxRefusals)
+	return err
+}
+
+func (s *SQLite) SettleRefused(ctx context.Context, now, liveSince time.Time) error {
+	const taken = `COALESCE((SELECT status FROM messages m WHERE m.id = r.notice), '') NOT IN ('queued', 'claimed')`
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		// A repeat that the session was already told about is news again, so only an untold row takes it.
-		res, err := tx.ExecContext(ctx, `UPDATE refusals SET at = ?1, stopped_at = CASE to_session WHEN '' THEN MIN(stopped_at, ?2) ELSE ?2 END, after_seq = `+lastSeq+`
-			WHERE recipient = ?3 AND to_session = ?4 AND asked = ?5 AND told = 0 AND sender = ?6 AND from_session = ?7 AND subject = ?8 AND at >= ?9`,
-			r.At.UnixMilli(), r.StoppedAt.UnixMilli(), r.To, r.ToSession, r.Asked, r.From, r.FromSession, r.Subject, repeatSince.UnixMilli())
+		// told_at stays, for the time between two letters to a role.
+		for _, q := range []string{
+			`UPDATE closed_told SET stopped_at = 0 WHERE session = '' AND agent IN (SELECT recipient FROM refusals r WHERE to_session = '' AND notice != '' AND ` + taken + `)`,
+			`UPDATE refusals AS r SET notice = '' WHERE to_session = '' AND notice != '' AND ` + taken,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		var after []int64
+		left, err := collect(func(r scanner) (bus.Refusal, error) {
+			var seq int64
+			f, err := scanRefusal(withMore{r, []any{&seq}})
+			after = append(after, seq)
+			return f, err
+		})(tx.QueryContext(ctx, `DELETE FROM refusals WHERE to_session = '' AND notice != '' AND EXISTS (SELECT 1 FROM messages m
+			LEFT JOIN sessions s ON s.agent = m.recipient AND s.id = m.to_session
+			WHERE m.id = refusals.notice AND `+waiting+` AND (s.id IS NULL OR s.ended_at > 0 OR s.last_seen < ?)) RETURNING `+refusalCols+`, after_seq`, now.UnixMilli(), liveSince.UnixMilli()))
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n > 0 {
-			return err
+		for i, r := range left {
+			if err := addRefusal(ctx, tx, r, after[i]); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO refusals (at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject, after_seq)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+lastSeq+`)`, r.At.UnixMilli(), r.From, r.FromSession, r.To, r.ToSession, r.Asked, r.StoppedAt.UnixMilli(), r.Kind, r.Priority, r.Subject); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM refusals WHERE id IN (SELECT id FROM refusals WHERE recipient = ? AND to_session = ?
-			ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?)`, r.To, r.ToSession, bus.MaxRefusals)
-		return err
+		return nil
 	})
 }
 
@@ -79,13 +118,13 @@ func (s *SQLite) Untold(ctx context.Context, agent, session string) (own, alone 
 	return own, alone, err
 }
 
-const refusalCols = `id, at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject,
+const refusalCols = `id, at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject, times,
 	COALESCE((SELECT name FROM sessions s WHERE s.agent = refusals.sender AND s.id = refusals.from_session), '')`
 
 func scanRefusal(r scanner) (bus.Refusal, error) {
 	var f bus.Refusal
 	var at, stopped int64
-	err := r.Scan(&f.ID, &at, &f.From, &f.FromSession, &f.To, &f.ToSession, &f.Asked, &stopped, &f.Kind, &f.Priority, &f.Subject, &f.FromName)
+	err := r.Scan(&f.ID, &at, &f.From, &f.FromSession, &f.To, &f.ToSession, &f.Asked, &stopped, &f.Kind, &f.Priority, &f.Subject, &f.Times, &f.FromName)
 	f.At, f.StoppedAt = unixMilli(at), unixMilli(stopped)
 	return f, err
 }
@@ -101,6 +140,11 @@ func (s *SQLite) TellRefused(ctx context.Context, agent, session string, build f
 		slices.SortStableFunc(refused, func(x, y bus.Refusal) int { return cmp.Compare(x.At.UnixMilli(), y.At.UnixMilli()) })
 		m := build(refused)
 		notice = &m
+		for _, r := range refused {
+			if _, err := tx.ExecContext(ctx, `UPDATE refusals SET notice = ? WHERE id = ?`, m.ID, r.ID); err != nil {
+				return err
+			}
+		}
 		return insertMessage(ctx, tx, m)
 	})
 	if err != nil {
@@ -130,12 +174,13 @@ func (s *SQLite) Wanted(ctx context.Context, agent, session string, since, now t
 	var w bus.Wanted
 	var at int64
 	err := s.db.QueryRowContext(ctx, `WITH w AS (
-			SELECT at, sender, from_session, 1 AS refused FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND at >= ?3
+			SELECT at, sender, from_session, times AS refused, 0 AS waiting FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND (at >= ?3
+				OR EXISTS (SELECT 1 FROM messages m WHERE m.id = refusals.notice AND (m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?4))))
 			UNION ALL
-			SELECT m.created_at, m.sender, m.from_session, 0 FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
+			SELECT m.created_at, m.sender, m.from_session, 0, 1 FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
 				AND m.status IN ('queued', 'claimed') AND (m.status = 'queued' OR (m.lease_until > 0 AND m.lease_until <= ?4))
 				AND m.sender NOT IN (?5, ?6))
-		SELECT w.at, w.sender, w.from_session, COALESCE(s.name, ''), SUM(w.refused) OVER (), SUM(1 - w.refused) OVER ()
+		SELECT w.at, w.sender, w.from_session, COALESCE(s.name, ''), SUM(w.refused) OVER (), SUM(w.waiting) OVER ()
 		FROM w LEFT JOIN sessions s ON s.agent = w.sender AND s.id = w.from_session ORDER BY w.at DESC LIMIT 1`,
 		agent, session, since.UnixMilli(), now.UnixMilli(), bus.SystemSender, bus.LegacySystemSender).
 		Scan(&at, &w.Last.From, &w.Last.FromSession, &w.Last.FromName, &w.Refused, &w.Waiting)

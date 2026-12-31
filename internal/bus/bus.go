@@ -485,12 +485,22 @@ func (b *Bus) quietSince(l *listening, now time.Time) bool {
 }
 
 // noticeHeld tells the senders of messages held for a session that isn't
-// running, once each, that they are held. Only the sweep, which notices a
+// running, once each, that they are held. It also takes back what such a
+// session was told of refused letters and never read. Only the sweep, which notices a
 // wake before it looks, passes lapsed: then sessions that went silent count
 // too, not only those that closed.
 func (b *Bus) noticeHeld(ctx context.Context, lapsed bool) {
 	now := time.Now()
-	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed && !b.quiet(now), LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Now: now, Limit: inboxBatch})
+	lapsed = lapsed && !b.quiet(now)
+	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Now: now, Limit: inboxBatch})
+	now = b.now()
+	liveSince := time.UnixMilli(0)
+	if lapsed {
+		liveSince = now.Add(-SessionTTL)
+	}
+	if err := b.store.SettleRefused(ctx, now, liveSince); err != nil && ctx.Err() == nil {
+		b.log.Error("settle notices of refused letters", "err", err)
+	}
 }
 
 // expireHeld expires messages held longer than HoldFor for a session that
@@ -733,7 +743,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if addr.Session != "" {
 		s, more, err := b.findSession(ctx, to, addr)
 		if err != nil {
-			return Message{}, b.keepOutline(ctx, from, in, to, addr.Session, err)
+			return Message{}, b.keepOutline(ctx, from, in, to, strings.TrimPrefix(addr.String(), to.Name+"/"), err)
 		}
 		if in.InReplyTo != "" && from != to.Name && to.Name == parent.From &&
 			parent.FromSession != "" && parent.FromSession != s.ID && b.running(ctx, to.Name, parent.FromSession) {

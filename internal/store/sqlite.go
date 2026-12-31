@@ -157,6 +157,10 @@ var addedColumns = []struct{ table, column, def string }{
 	// after_seq is the last message there was when the letter was refused.
 	{"refusals", "asked", "TEXT NOT NULL DEFAULT ''"},
 	{"refusals", "after_seq", "INTEGER NOT NULL DEFAULT 0"},
+	// times counts the refusals in the row. notice is the message that showed
+	// it to a session.
+	{"refusals", "times", "INTEGER NOT NULL DEFAULT 1"},
+	{"refusals", "notice", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const (

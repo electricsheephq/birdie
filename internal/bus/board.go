@@ -64,6 +64,8 @@ type Role struct {
 	// whether its holder is running now.
 	SessionName string `json:"session_name,omitempty"`
 	Here        bool   `json:"here"`
+	// hold is until when its session holds its inbox.
+	hold time.Time
 }
 
 type JobLink struct {
@@ -412,7 +414,7 @@ func (b *Bus) lookupHolder(ctx context.Context, r *Role) {
 	if err != nil {
 		return
 	}
-	r.SessionName, r.Here = s.Name, b.running(ctx, r.Agent, r.Session)
+	r.SessionName, r.Here, r.hold = s.Name, b.running(ctx, r.Agent, r.Session), s.HoldUntil
 }
 
 func holds(r Role, w Writer) bool {

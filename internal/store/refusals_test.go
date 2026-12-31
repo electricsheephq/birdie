@@ -42,7 +42,7 @@ func TestAskingForRefusalsWritesNothingWhenThereAreNone(t *testing.T) {
 	ctx := context.Background()
 	for _, r := range []bus.Refusal{{ToSession: "other"}, {Asked: "nobody"}} { // the second lies there for 30 days
 		r.At, r.From, r.To = time.Now(), "alice", "bob"
-		if err := st.AddRefusal(ctx, r, time.Now()); err != nil {
+		if err := st.AddRefusal(ctx, r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func TestMarksAndNoticesAreStoredTogether(t *testing.T) {
 	if err := st.InsertMessage(ctx, taken); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddRefusal(ctx, bus.Refusal{At: now, From: "alice", To: "bob", ToSession: "b1", Subject: "hi"}, now); err != nil {
+	if err := st.AddRefusal(ctx, bus.Refusal{At: now, From: "alice", To: "bob", ToSession: "b1", Subject: "hi"}); err != nil {
 		t.Fatal(err)
 	}
 	if m, err := st.TellRefused(ctx, "bob", "b1", func([]bus.Refusal) bus.Message { return taken }); err == nil || m != nil {
@@ -130,7 +130,7 @@ func TestAnOlderDatabaseGetsTheRefusalTables(t *testing.T) {
 	if m, err := st.GetMessage(ctx, "msg_1"); err != nil || m.Content != "kept" {
 		t.Errorf("the old message: %+v, %v", m, err)
 	}
-	if err := st.AddRefusal(ctx, bus.Refusal{At: now, From: "alice", To: "bob", ToSession: "b1"}, now); err != nil {
+	if err := st.AddRefusal(ctx, bus.Refusal{At: now, From: "alice", To: "bob", ToSession: "b1"}); err != nil {
 		t.Error(err)
 	}
 	if err := st.TellClosed(ctx, "lead", []bus.Session{{Agent: "bob", ID: "b1", LastSeen: now}}, bus.Message{ID: "msg_2", ThreadID: "thr_2", CreatedAt: now}); err != nil {
@@ -169,7 +169,7 @@ func TestADatabaseWithRefusalsGetsWhatIsNewAndKeepsThem(t *testing.T) {
 	if _, err := raw.Exec(insert, now.UnixMilli(), now.UnixMilli(), "by the older one"); err != nil {
 		t.Fatalf("the older birdie can't write any more: %v", err)
 	}
-	if err := st.AddRefusal(ctx, bus.Refusal{At: now, From: "alice", To: "bob", Subject: "new", StoppedAt: now}, now); err != nil {
+	if err := st.AddRefusal(ctx, bus.Refusal{At: now, From: "alice", To: "bob", Subject: "new", StoppedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	if own, alone, err := st.Untold(ctx, "bob", "b1"); !own || !alone || err != nil {
@@ -188,6 +188,9 @@ func TestADatabaseWithRefusalsGetsWhatIsNewAndKeepsThem(t *testing.T) {
 	}
 	if n := number(t, raw, `SELECT COUNT(*) FROM closed_told`); n != 1 {
 		t.Errorf("%d marks", n)
+	}
+	if n := number(t, raw, `SELECT COUNT(*) FROM refusals WHERE told = 1 AND notice = 'msg_2' AND times = 1`); n != 2 {
+		t.Errorf("%d letters with their notice", n)
 	}
 }
 

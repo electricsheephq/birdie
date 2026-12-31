@@ -26,6 +26,8 @@ const (
 	maxSubject  = 160
 	maxAsked    = 100
 	shownLines  = 10
+	// shownSenders is how many senders a role reads for one case.
+	shownSenders = 5
 	// outlineWait is how long keeping an outline can delay the refusal. The
 	// write itself gets outlineWrite, since other programs can hold the database.
 	outlineWait  = time.Second
@@ -59,6 +61,7 @@ type Refusal struct {
 	From, FromSession       string
 	FromName                string // the sender's session name now, looked up when read
 	To, ToSession, Asked    string
+	Times                   int // how often the same letter was refused, until a session is told
 	StoppedAt               time.Time
 	Kind, Priority, Subject string
 }
@@ -73,9 +76,14 @@ type Wanted struct {
 // RefusalStore keeps what birdie knows about letters to closed sessions.
 type RefusalStore interface {
 	// AddRefusal records r. The same subject from the same session, refused
-	// since repeatSince and not told yet, only gets r's time. The oldest rows
-	// of a session over MaxRefusals go.
-	AddRefusal(ctx context.Context, r Refusal, repeatSince time.Time) error
+	// before and not told yet, only counts once more and gets r's time. The
+	// oldest rows of a session over MaxRefusals go.
+	AddRefusal(ctx context.Context, r Refusal) error
+	// SettleRefused looks at who took the notices about letters to an agent
+	// alone. After one was taken, no role counts as told about that agent. One
+	// that lies untaken for a session that closed, or was silent since
+	// liveSince, told nobody: its letters are untold again.
+	SettleRefused(ctx context.Context, now, liveSince time.Time) error
 	// Untold reports whether letters to agent's session, and to agent alone,
 	// were refused that no session has been told about.
 	Untold(ctx context.Context, agent, session string) (own, alone bool, err error)
@@ -90,8 +98,9 @@ type RefusalStore interface {
 	// GotThrough returns when the session that wrote a refused letter next got
 	// one through to the same agent, or zero if it didn't.
 	GotThrough(ctx context.Context, id int64) (time.Time, error)
-	// Wanted counts the letters to agent's session refused since a time, and
-	// the messages from anybody but birdie that wait for it.
+	// Wanted counts the letters to agent's session refused since a time, or in
+	// a notice it hasn't taken, and the messages from anybody but birdie that
+	// wait for it.
 	Wanted(ctx context.Context, agent, session string, since, now time.Time) (Wanted, error)
 	// ClosedTold returns the latest stop that r was told about, by session,
 	// and when it was last told of any. What r's holder was told for another
@@ -154,7 +163,7 @@ func (b *Bus) keepOutline(ctx context.Context, from string, in SendInput, to Age
 		err := b.store.AddRefusal(ctx, Refusal{
 			At: now, From: from, FromSession: session, To: to.Name, ToSession: e.ended.ID, Asked: asked, StoppedAt: stopped,
 			Kind: m.Meta["kind"], Priority: in.Priority, Subject: subjectOf(in.Content),
-		}, now.Add(-LoopWindow))
+		})
 		if err != nil {
 			b.log.Error("keep the outline of a refused letter", "to", to.Name, "session", e.ended.ID, "err", err)
 		}
@@ -177,7 +186,7 @@ func (b *Bus) keepOutline(ctx context.Context, from string, in SendInput, to Age
 }
 
 // noticeHolders is who holds the roles the owner chose to hear about closed
-// sessions, as far as they run, in the owner's order. It only serves a hint,
+// sessions, as far as they run and don't hold their inbox, in the owner's order. It only serves a hint,
 // and tellClosed logs what goes wrong with the same reads.
 func (b *Bus) noticeHolders(ctx context.Context) (holders []Role) {
 	list, err := b.ClosedNotices(ctx)
@@ -186,7 +195,7 @@ func (b *Bus) noticeHolders(ctx context.Context) (holders []Role) {
 	}
 	roles, _ := b.roles(ctx)
 	for _, entry := range list {
-		if r, _ := findRole(roles, entry.Role); r.Here && r.Session != "" {
+		if r, _ := findRole(roles, entry.Role); r.Here && r.Session != "" && !r.hold.After(b.now()) {
 			holders = append(holders, r)
 		}
 	}
@@ -285,23 +294,33 @@ func (b *Bus) tellRefused(ctx context.Context, agent, session string) {
 func (b *Bus) tellOutlines(ctx context.Context, agent, session, refusedFor string) error {
 	n, err := b.store.TellRefused(ctx, agent, refusedFor, func(refused []Refusal) Message {
 		var text strings.Builder
-		last := refused[len(refused)-1]
+		last, n := refused[len(refused)-1], 0
 		closed, since, to := "this session was closed or silent", last.StoppedAt, "it"
 		if refusedFor == "" {
 			closed, to = "no session of "+agent+" took letters", agent
-			for _, r := range refused {
+		}
+		for _, r := range refused {
+			if n += r.Times; refusedFor == "" {
 				since = earlier(since, r.StoppedAt)
 			}
 		}
 		fmt.Fprintf(&text, "While %s, from %s on, %s to %s %s refused:\n", closed, since.Local().Format(noticeTime),
-			letters(len(refused)), to, plural(len(refused), "was", "were"))
+			letters(n), to, plural(n, "was", "were"))
 		more := max(0, len(refused)-shownLines)
 		for _, r := range refused[more:] {
-			fmt.Fprintf(&text, "- %s, %s", r.At.Local().Format(noticeTime), r.sender())
+			text.WriteString("- ")
+			if r.Times == 1 {
+				text.WriteString(r.At.Local().Format(noticeTime) + ", ")
+			}
+			text.WriteString(r.sender())
 			if r.Kind != "" {
 				text.WriteString(", " + r.Kind)
 			}
-			fmt.Fprintf(&text, ": %s\n", untag.Replace(strconv.Quote(r.Subject)))
+			fmt.Fprintf(&text, ": %s", untag.Replace(strconv.Quote(r.Subject)))
+			if r.Times > 1 {
+				fmt.Fprintf(&text, ", %d times, the last at %s", r.Times, r.At.Local().Format(noticeTime))
+			}
+			text.WriteString("\n")
 		}
 		if more > 0 {
 			fmt.Fprintf(&text, "and %d more before these\n", more)
@@ -317,7 +336,6 @@ func (b *Bus) tellOutlines(ctx context.Context, agent, session, refusedFor strin
 }
 
 func earlier(x, y time.Time) time.Time { return slices.MinFunc([]time.Time{x, y}, time.Time.Compare) }
-func later(x, y time.Time) time.Time   { return slices.MaxFunc([]time.Time{x, y}, time.Time.Compare) }
 
 // notice is a p1 message from birdie to one session, in a thread of its own.
 func (b *Bus) notice(agent, session, kind, text string) Message {
@@ -415,10 +433,11 @@ func (b *Bus) closedAndWanted(ctx context.Context, roles []Role, now time.Time) 
 // refusedCase is an agent, or a name asked for there, that no session took
 // letters for.
 type refusedCase struct {
-	last  Refusal
-	n     int
-	since time.Time // when the first letter was refused that the role doesn't know of
-	news  time.Time // when the first one was that is worth telling it
+	last    Refusal
+	n       int
+	since   time.Time
+	senders []string // latest first
+	fresh   bool     // whether one of the letters is news
 }
 
 // mark names the case among the sessions a role was told about. No session has
@@ -430,45 +449,38 @@ func (r Refusal) mark() string {
 	return "/" + r.Asked
 }
 
-// refusedNews picks from refused, oldest first, the cases that are news to r's
-// holder. told is when it was last told of each.
+// refusedNews picks from refused, oldest first, the cases with a letter that
+// is news to r's holder. told is when it was last told of each. The letters it
+// knows of count too, as long as nobody has read them.
 func (b *Bus) refusedNews(ctx context.Context, r Role, refused []Refusal, told map[Writer]time.Time, after time.Duration) ([]refusedCase, error) {
+	fresh := func(f Refusal) bool {
+		known := told[Writer{f.To, f.mark()}]
+		return known.IsZero() || f.At.After(known.Add(refusedAgain))
+	}
 	var cases []refusedCase
 	for _, f := range refused {
-		if IsSystemSender(f.From) || (f.From == r.Agent && f.FromSession == r.Session) {
+		same := func(o Refusal) bool { return o.To == f.To && o.Asked == f.Asked }
+		if IsSystemSender(f.From) || (f.From == r.Agent && f.FromSession == r.Session) ||
+			!slices.ContainsFunc(refused, func(o Refusal) bool { return same(o) && fresh(o) }) { // else the look below is for nothing
 			continue
 		}
-		known := told[Writer{f.To, f.mark()}]
-		var again time.Time
-		if !known.IsZero() {
-			again = known.Add(refusedAgain)
+		through, err := b.store.GotThrough(ctx, f.ID)
+		if err != nil {
+			return nil, err
 		}
-		if !f.At.After(known) {
+		if !through.IsZero() && through.Sub(f.At) <= after {
 			continue
 		}
-		news := f.At.After(again)
-		if news {
-			through, err := b.store.GotThrough(ctx, f.ID)
-			if err != nil {
-				return nil, err
-			}
-			if !through.IsZero() && through.Sub(f.At) <= after {
-				continue
-			}
-		}
-		i := slices.IndexFunc(cases, func(c refusedCase) bool { return c.last.To == f.To && c.last.Asked == f.Asked })
+		i := slices.IndexFunc(cases, func(c refusedCase) bool { return same(c.last) })
 		if i < 0 {
 			i = len(cases)
-			cases = append(cases, refusedCase{since: f.At})
+			cases = append(cases, refusedCase{since: f.StoppedAt})
 		}
-		c := &cases[i]
-		c.last, c.n = f, c.n+1
-		c.since = earlier(c.since, later(f.StoppedAt, known))
-		if first := later(f.StoppedAt, again); news && (c.news.IsZero() || first.Before(c.news)) {
-			c.news = first
-		}
+		c, sender := &cases[i], f.sender()
+		c.last, c.n, c.since, c.fresh = f, c.n+f.Times, earlier(c.since, f.StoppedAt), c.fresh || fresh(f)
+		c.senders = slices.Insert(slices.DeleteFunc(c.senders, func(s string) bool { return s == sender }), 0, sender)
 	}
-	return slices.DeleteFunc(cases, func(c refusedCase) bool { return c.news.IsZero() }), nil
+	return slices.DeleteFunc(cases, func(c refusedCase) bool { return !c.fresh }), nil
 }
 
 // tellClosed tells each role the owner chose, after its time, about the
@@ -527,7 +539,7 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 			}
 			return now.Sub(c.StoppedAt()) >= after && stops[Writer{Agent: c.Agent, Session: c.ID}].Before(c.LastSeen)
 		}) && !slices.ContainsFunc(cases, func(c refusedCase) bool {
-			return now.Sub(listening) >= min(after, silentAfter) && now.Sub(c.news) >= after
+			return now.Sub(listening) >= min(after, silentAfter) && now.Sub(c.since) >= after
 		}) {
 			continue
 		}
@@ -535,7 +547,7 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 		for _, c := range closed {
 			sessions = append(sessions, c.Session)
 		}
-		for _, c := range cases { // marked like a session that stopped now
+		for _, c := range cases[:min(len(cases), shownLines)] { // marked like a session that stopped now
 			sessions = append(sessions, Session{Agent: c.last.To, ID: c.last.mark(), LastSeen: now})
 		}
 		m := b.notice(r.Agent, r.Session, "closed", closedText(closed, cases))
@@ -572,15 +584,22 @@ func closedText(closed []closedSession, cases []refusedCase) string {
 	return text.String()
 }
 
+// refusedText names the first shownLines cases. The others come in the next letter.
 func refusedText(cases []refusedCase) string {
 	var lines []string
 	for _, c := range cases[:min(len(cases), shownLines)] {
-		lines = append(lines, fmt.Sprintf("%s%s: %s since %s, the last from %s at %s", c.last.To, c.last.mark(), letters(c.n),
-			c.since.Local().Format(noticeTime), c.last.sender(), c.last.At.Local().Format(noticeTime)))
+		times, from := "once", strings.Join(c.senders[:min(len(c.senders), shownSenders)], ", ")
+		if c.n > 1 {
+			times = fmt.Sprintf("%d times since %s, the last", c.n, c.since.Local().Format(noticeTime))
+		}
+		if more := len(c.senders) - shownSenders; more > 0 {
+			from += fmt.Sprintf(" and %d more", more)
+		}
+		lines = append(lines, fmt.Sprintf("%s%s: %s at %s, from %s", c.last.To, c.last.mark(), times, c.last.At.Local().Format(noticeTime), from))
 	}
 	if more := len(cases) - shownLines; more > 0 {
-		lines = append(lines, fmt.Sprintf("and %d more", more))
+		lines = append(lines, fmt.Sprintf("and %d more, which the next letter names", more))
 	}
-	return "Refused, because no session took them: " + strings.Join(lines, "; ") +
-		". Birdie resent nothing. For an agent alone, open the session that takes its letters, or choose one that runs: birdie session default AGENT NAME. For a name after a slash, no session is called that: tell the sender the right address."
+	return "Refused, because no session took the letters: " + strings.Join(lines, "; ") +
+		". Birdie resent nothing. For an agent alone, open the session that takes its letters, or choose one that runs: birdie session default AGENT NAME. For a name after a slash, no running session matches that: tell the sender the right address."
 }

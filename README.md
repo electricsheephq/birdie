@@ -720,13 +720,13 @@ birdie board show 1                               # the card, decisions, latest 
 A letter to a session that has stopped is refused, and its sender is told.
 birdie keeps an outline of it: who wrote, when, and the first line (up to 160
 characters, 200 letters for a session, for 30 days). A repeat of the same first
-line from the same session within 10 minutes counts once. When that session
-comes back, it gets one notice with the last 10 of them. birdie doesn't resend
+line from the same session only raises a count, until the notice below. When that
+session comes back, it gets one notice with the last 10 of them. birdie doesn't resend
 anything: the letters were not kept.
 
 The same goes for a letter that no session of an agent takes. If it was for the
 agent alone (`session_required`), the next session that takes such letters gets
-the notice. If it asked for a name that no session has (`recipient_not_found`),
+the notice, and if it closes without reading it, the one after that. If it asked for a name that no session has (`recipient_not_found`),
 no session does. Together these are 200 letters for an agent. Letters to webhook
 and ACP agents leave no outline.
 
@@ -751,15 +751,19 @@ that went silent without closing gets another 5 minutes to report. birdie opens
 nothing and moves no role.
 
 The same message names the agents, and the names asked for there, that no
-session took letters for: how many, since when, and who wrote last. They need no
-role. The time counts from the first such letter, and after a role was told, only
-one refused more than 24 hours later is news. A letter doesn't count if its sender
+session took letters for: how often, since when, and up to 5 senders. It names at
+most 10, and the next message names the rest. They need no role. The time counts
+from the first such letter that no session has read. After a role was told, only
+a letter refused more than 24 hours later is news, or one refused after a session
+of that agent read the notice. A letter doesn't count if its sender
 got one through to the same agent within the role's time, or if the role's holder
 wrote it.
 
-While the setting is on, a sender whose letter was refused, is held, or lies
-unread for an hour also reads whom it can write to: "If it can't wait: write to
-ADDRESS (@role)." That is the first role on your list whose holder runs and is
+While the setting is on, a sender also reads whom it can write to: "If it can't
+wait: write to ADDRESS (@role)." This comes with a refusal, with the notice that a
+letter is held because its session closed, and with the one that nobody took it
+for an hour. The note on a letter that is held as you send it doesn't have it. It
+is the first role on your list whose holder runs, doesn't hold its inbox, and is
 neither the sender nor the recipient. Only a p0, a p1, a question, a decision or
 a letter with a deadline gets this sentence.
 
