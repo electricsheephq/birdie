@@ -185,7 +185,7 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	if _, err := db.Exec(boardSchema); err != nil {
+	if _, err := db.Exec(boardSchema + refusalSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -1263,6 +1263,8 @@ func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string, liveSi
 		`UPDATE messages SET taken_by = ? WHERE recipient = ? AND taken_by = ?`,
 		`UPDATE inbox_releases SET session = ? WHERE recipient = ? AND session = ?`,
 		`UPDATE messages SET from_session = ? WHERE sender = ? AND from_session = ?`,
+		`UPDATE refusals SET to_session = ? WHERE recipient = ? AND to_session = ?`,
+		`UPDATE refusals SET from_session = ? WHERE sender = ? AND from_session = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, to, agent, from); err != nil {
 			return err
