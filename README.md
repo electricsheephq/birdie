@@ -362,15 +362,16 @@ again after the queued prompt leaves. Reading early retires a deferred
 reminder without editing Codex input.
 If a turn is running, they wait for that turn to end and check again.
 Reading an inbox during this wait clears its reminder. After Escape,
-the bridges wait for a natural resume. During long turns the check
+mail waits until you go on in that chat, also for longer than an hour.
+Only a P0 is still queued at once. During long turns the check
 interval grows to 60 seconds, so reminders can arrive about a minute
 after the turn ends. The two processes coordinate
 using timestamps in a private, per-chat cache file. No messages or
 credentials go into it. No additional hooks are required.
 
 This is best effort. Separate arrivals can still produce separate
-reminders. If the bridge cannot check the turn, the wait exceeds an
-hour, or coordination fails, delivery takes priority. A reminder already
+reminders. If the bridge cannot check the turn, the wait for a running
+turn exceeds an hour, or coordination fails, delivery takes priority. A reminder already
 submitted to Codex stays in the queue even if you read the mail early.
 
 If a reminder goes missing, the bridge retries after an hour while mail
@@ -639,7 +640,7 @@ that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
 client shows `meta.proceed_at` to its model or user: without it, silence never
 counts as consent.
 
-Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
+Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox. If a p0 is among them, `newest_p0` is when the newest one was sent, in Unix milliseconds.
 
 ### The board
 

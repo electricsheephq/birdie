@@ -979,8 +979,9 @@ func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now tim
 func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (bus.InboxCounts, error) {
 	where, args := inboxWhere(f, now)
 	var counts bus.InboxCounts
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END)
-		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END),
+		COALESCE(MAX(CASE WHEN m.priority = 0 THEN m.created_at END), 0)
+		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent, &counts.NewestP0)
 	return counts, err
 }
 
@@ -1242,12 +1243,21 @@ func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until tim
 		WHERE agent = ? AND id = ? RETURNING `+sessionCols, clear, until.UnixMilli(), agent, id))
 }
 
-func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error {
+func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string, liveSince time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if !liveSince.IsZero() {
+		var live bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND last_seen >= ? AND ended_at = 0)`,
+			agent, to, liveSince.UnixMilli()).Scan(&live); err != nil {
+			return err
+		} else if !live {
+			return bus.ErrNotFound
+		}
+	}
 	for _, q := range []string{
 		`UPDATE messages SET to_session = ? WHERE recipient = ? AND to_session = ?`,
 		`UPDATE messages SET taken_by = ? WHERE recipient = ? AND taken_by = ?`,

@@ -5,8 +5,11 @@ package mcpserver
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"birdie/internal/bus"
 )
@@ -272,5 +275,110 @@ func TestTheDefaultServerIsNamedOnlyInAPair(t *testing.T) {
 				t.Error("the internal name changed")
 			}
 		}
+	}
+}
+
+// overlap runs first and second so that second starts between the first two
+// steps that first takes under h.mu, if it takes more than one. A mutex whose
+// waiters have waited for a millisecond serves them in order.
+func overlap(h *codexHost, first, second func()) {
+	h.mu.Lock()
+	var wg sync.WaitGroup
+	for _, f := range []func(){first, second} {
+		wg.Go(f)
+		time.Sleep(3 * time.Millisecond)
+	}
+	h.mu.Unlock()
+	h.mu.Lock() // the first waiter finds it taken, and asks for its turn
+	time.Sleep(3 * time.Millisecond)
+	h.mu.Unlock()
+	wg.Wait()
+}
+
+func meta(raw string) json.RawMessage {
+	return json.RawMessage(strings.TrimPrefix(raw, `"_meta":`))
+}
+
+func TestASubagentsFirstCallDoesntUnbindTheRootChatsBridge(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "")
+	for i := range 40 {
+		h := &codexHost{fallback: SessionInfo{ID: procID()}}
+		overlap(h, func() { h.Observe(meta(fromSubagent)) }, func() { h.Observe(meta(fromRoot)) })
+		if h.unbound() || h.current() != "desk" {
+			t.Fatalf("round %d: unbound %v, bound to %q", i, h.unbound(), h.current())
+		}
+	}
+}
+
+func TestAHookDoesntRebindABridgeThatAnotherCallJustBound(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	for i := range 20 {
+		c.h.Observe(meta(fromRoot))
+		c.s.syncSession(t.Context(), c.h)
+		overlap(c.h,
+			func() { c.s.registerCodex(t.Context(), callParams{Meta: meta(fromRoot)}) },
+			func() { c.h.Observe(json.RawMessage(`{"threadId":"newer"}`)) })
+		if got := c.h.current(); got != "newer" {
+			t.Fatalf("round %d: the hook bound it to %q again", i, got)
+		}
+	}
+}
+
+// The first hook call can name only the thread, and a later one the chat too.
+func TestAHookCanTellThatABridgeBelongsToASubagent(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	t.Setenv("CODEX_THREAD_ID", "")
+	own, h := c.bridge(HostOptions{})
+	if text, isErr := c.call(own, toolCall("register_session", "", `"_meta":{"threadId":"sub"}`)); isErr || !c.live("sub") {
+		t.Fatal(text)
+	}
+	early, err := c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/sub", Content: "to the subagent", Priority: "p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := `"_meta":{"threadId":"sub2","x-codex-turn-metadata":{"session_id":"desk","thread_id":"sub2"}}`
+	if _, isErr := c.call(own, toolCall("register_session", "", other)); !isErr || h.unbound() {
+		t.Fatal("another subagent's hook switched the bridge")
+	}
+	if text, isErr := c.call(own, toolCall("register_session", "", fromSubagent)); isErr || text != "{}" {
+		t.Fatal(text)
+	}
+	if !h.unbound() || c.live("sub") || !c.live("desk") {
+		t.Fatal("still a chat of its own")
+	}
+	if got, err := c.st.GetMessage(t.Context(), early.ID); err != nil || got.ToSession != "desk" {
+		t.Fatalf("its mail is for %q (%v)", got.ToSession, err)
+	}
+}
+
+// The root chat can close after the subagent's bridge saw it running.
+func TestARootChatThatStopsMeanwhileStaysStopped(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	t.Setenv("CODEX_THREAD_ID", "")
+	own, h := c.bridge(HostOptions{})
+	own.syncSession(t.Context(), h)
+	early, err := c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/" + procID(), Content: "early", Priority: "p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	c.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPut && r.URL.Path == "/v1/sessions/desk" {
+			stopped = true
+			c.s.endSession()
+		}
+		return false
+	}
+	if text, isErr := c.call(own, toolCall("register_session", "", fromSubagent)); isErr || text != "{}" {
+		t.Fatal(text)
+	}
+	if !stopped || c.live("desk") || c.live(procID()) {
+		t.Fatalf("stopped %v, root live %v, stand-in live %v", stopped, c.live("desk"), c.live(procID()))
+	}
+	if got, err := c.st.GetMessage(t.Context(), early.ID); err != nil || got.ToSession != procID() || got.Status != bus.StatusQueued {
+		t.Fatalf("its mail is %s for %q (%v)", got.Status, got.ToSession, err)
+	}
+	if own.owned.Load() != nil {
+		t.Fatal("the bridge would try again")
 	}
 }

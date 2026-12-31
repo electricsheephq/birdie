@@ -308,7 +308,7 @@ func runMCP(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	channel := fs.Bool("channel", false, "if a Claude Code session has no inbox socket, push through a development channel instead")
 	serverName := fs.String("server-name", "birdie", "MCP server name for Codex reminders or Claude Code channels")
-	neutral := fs.Bool("neutral-name", false, "Codex only: wait for thread metadata and omit the working directory and branch")
+	neutral := fs.Bool("neutral-name", false, "Codex only: wait for thread metadata and omit the working directory and branch; needs a --server-name other than birdie")
 	noPush := fs.Bool("no-push", false, "don't put incoming messages into the session; they wait for check_inbox")
 	c, name, _, err := agentClient(fs, args)
 	if err != nil {
@@ -316,7 +316,7 @@ func runMCP(ctx context.Context, args []string) error {
 	}
 	logger := log.New(os.Stderr, "birdie mcp: ", log.LstdFlags)
 	if *neutral && !bus.ValidName(*serverName) {
-		return errors.New("--neutral-name needs a valid lowercase server name")
+		return errors.New("--neutral-name needs a lowercase server name other than birdie, for example: --neutral-name --server-name shared_bus")
 	}
 	if *neutral && *channel {
 		return errors.New("--neutral-name is for Codex, without --channel")

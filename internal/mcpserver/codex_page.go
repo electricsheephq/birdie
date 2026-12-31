@@ -89,25 +89,39 @@ func (h *codexHost) fillPage(reply map[string]any, msgs []bus.Message, newest bo
 // cutMessage shows m alone, from byte from as far as it fits, and how to read
 // on. inbox adds the pointer a long pushed message has.
 func (h *codexHost) cutMessage(reply map[string]any, m bus.Message, from int, inbox bool) {
-	const long = 200 // meta this long, such as context, joins the text, to be read on too
+	// Meta that is long, such as context, joins the text, to be read on too. So
+	// does what would leave the text no room. Offsets count on every page of m
+	// making the same choice, so it looks at nothing but m.
+	const long, room = 200, 3000
+	meta, used := map[string]string{}, 0
 	for _, k := range slices.Sorted(maps.Keys(m.Meta)) {
-		if v := m.Meta[k]; len(v) > long && !shadowMeta(k) {
-			m.Content += "\n\n" + k + ":\n" + v
+		if shadowMeta(k) {
+			continue
 		}
+		v := m.Meta[k]
+		line, _ := json.MarshalIndent(map[string]string{k: v}, "      ", "  ")
+		if len(v) > long || used+len(line) > room {
+			m.Content += "\n\n" + k + ":\n" + v
+			continue
+		}
+		meta[k], used = v, used+len(line)
 	}
 	text, whole := m.Content, m.ContentBytes
 	from = min(max(from, 0), len(text))
+	for from > 0 && from < len(text) && !utf8.RuneStart(text[from]) {
+		from--
+	}
 	pointer := ""
 	if inbox {
 		pointer = pushTextLimit(m, 0, text, cmp.Or(h.serverName, "birdie")) + "\n"
 	}
 	try := func(end int) bool {
-		for end < len(text) && !utf8.RuneStart(text[end]) {
+		for end > from && end < len(text) && !utf8.RuneStart(text[end]) {
 			end--
 		}
 		m.Content = text[from:end]
 		part := toolMessages([]bus.Message{m})
-		maps.DeleteFunc(part[0].Meta, func(_, v string) bool { return len(v) > long })
+		part[0].Meta = meta
 		if end < len(text) {
 			part[0].ContentBytes = len(text)
 			part[0].Pointer = pointer + fmt.Sprintf("Bytes %d to %d of %d. To read on, call %s with thread_id %q, message_id %q, offset %d.", from, end, len(text), h.tool("get_thread"), m.ThreadID, m.ID, end)
