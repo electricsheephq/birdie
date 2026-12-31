@@ -55,20 +55,20 @@ func (s *SQLite) AddRefusal(ctx context.Context, r bus.Refusal) error {
 // addRefusal adds r to the row of the same letter that no session was told
 // about, or as a new one. after is its after_seq, nil for the last message now.
 func addRefusal(ctx context.Context, tx *sql.Tx, r bus.Refusal, after any) error {
-	res, err := tx.ExecContext(ctx, `UPDATE refusals SET times = times + ?1, after_seq = MAX(after_seq, COALESCE(?2, `+lastSeq+`)),
+	res, err := tx.ExecContext(ctx, `UPDATE refusals SET times = times + ?1, urgent = urgent + ?11, after_seq = MAX(after_seq, COALESCE(?2, `+lastSeq+`)),
 			at = CASE to_session WHEN '' THEN MAX(at, ?3) ELSE ?3 END, stopped_at = CASE to_session WHEN '' THEN MIN(stopped_at, ?4) ELSE ?4 END
 		WHERE id = (SELECT id FROM refusals WHERE recipient = ?5 AND to_session = ?6 AND asked = ?7 AND told = 0
 			AND sender = ?8 AND from_session = ?9 AND subject = ?10 ORDER BY at DESC, id DESC LIMIT 1)`,
-		max(r.Times, 1), after, r.At.UnixMilli(), r.StoppedAt.UnixMilli(), r.To, r.ToSession, r.Asked, r.From, r.FromSession, r.Subject)
+		max(r.Times, 1), after, r.At.UnixMilli(), r.StoppedAt.UnixMilli(), r.To, r.ToSession, r.Asked, r.From, r.FromSession, r.Subject, r.Urgent)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO refusals (at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject, times, after_seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, `+lastSeq+`))`, r.At.UnixMilli(), r.From, r.FromSession, r.To, r.ToSession, r.Asked, r.StoppedAt.UnixMilli(),
-		r.Kind, r.Priority, r.Subject, max(r.Times, 1), after); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO refusals (at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject, times, urgent, after_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, `+lastSeq+`))`, r.At.UnixMilli(), r.From, r.FromSession, r.To, r.ToSession, r.Asked, r.StoppedAt.UnixMilli(),
+		r.Kind, r.Priority, r.Subject, max(r.Times, 1), r.Urgent, after); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM refusals WHERE id IN (SELECT id FROM refusals WHERE recipient = ? AND to_session = ?
@@ -129,13 +129,13 @@ func (s *SQLite) Untold(ctx context.Context, agent, session string) (own, alone 
 	return own, alone, err
 }
 
-const refusalCols = `id, at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject, times,
+const refusalCols = `id, at, sender, from_session, recipient, to_session, asked, stopped_at, kind, priority, subject, times, urgent,
 	COALESCE((SELECT name FROM sessions s WHERE s.agent = refusals.sender AND s.id = refusals.from_session), '')`
 
 func scanRefusal(r scanner) (bus.Refusal, error) {
 	var f bus.Refusal
 	var at, stopped int64
-	err := r.Scan(&f.ID, &at, &f.From, &f.FromSession, &f.To, &f.ToSession, &f.Asked, &stopped, &f.Kind, &f.Priority, &f.Subject, &f.Times, &f.FromName)
+	err := r.Scan(&f.ID, &at, &f.From, &f.FromSession, &f.To, &f.ToSession, &f.Asked, &stopped, &f.Kind, &f.Priority, &f.Subject, &f.Times, &f.Urgent, &f.FromName)
 	f.At, f.StoppedAt = unixMilli(at), unixMilli(stopped)
 	return f, err
 }
@@ -186,10 +186,11 @@ func (s *SQLite) Wanted(ctx context.Context, agent, session string, since, now t
 	var at int64
 	err := s.db.QueryRowContext(ctx, `WITH w AS (
 			SELECT at, sender, from_session, times AS refused, 0 AS waiting,
-				CASE WHEN priority IN ('p0', 'p1') OR kind IN ('question', 'decision') THEN times ELSE 0 END AS urgent FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND (at >= ?3
+				CASE WHEN urgent = 0 AND (priority IN ('p0', 'p1') OR kind IN ('question', 'decision')) THEN times ELSE urgent END AS urgent -- an older birdie's row
+			FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND (at >= ?3
 				OR EXISTS (SELECT 1 FROM messages m WHERE m.id = refusals.notice AND (m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?4))))
 			UNION ALL
-			SELECT m.created_at, m.sender, m.from_session, 0, 1, `+pressing+` FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
+			SELECT m.created_at, m.sender, m.from_session, 0, 1, (`+pressing+` OR m.sender = 'me') FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
 				AND m.status IN ('queued', 'claimed') AND (m.status = 'queued' OR (m.lease_until > 0 AND m.lease_until <= ?4))
 				AND m.sender NOT IN (?5, ?6))
 		SELECT w.at, w.sender, w.from_session, COALESCE(s.name, ''), SUM(w.refused) OVER (), SUM(w.waiting) OVER (), SUM(w.urgent) OVER ()

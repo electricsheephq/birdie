@@ -438,30 +438,75 @@ func (s *shop) quietDesk(when string, sessions ...string) {
 }
 
 // Whoever hears of a closed session decides by this whether to bring it back.
-func TestTheLetterSaysWhatIsUrgentAndHowAClaudeSessionComesBack(t *testing.T) {
-	s := newRoles(t)
-	const link = "claude://resume?session=ID"
-	addAgent(t, s.st, "claude", nil)
-	s.open("claude/k1")
-	s.role("guide", "claude/k1")
-	s.write("alice/a1", "claude/k1", "p1", "waits, urgent")
-	s.write("alice/a1", "claude/k1", "p3", "waits")
-	s.end("claude/k1")
-	for _, in := range []bus.SendInput{{Priority: "p1"}, {Priority: "p3", Kind: "question"}, {Priority: "p3", Kind: "fyi"}} {
-		in.To, in.FromSession, in.Content = "claude/k1", "a1", "refused "+in.Priority+in.Kind
-		if _, err := s.b.Send(t.Context(), "alice", in); !isAddressError(err, bus.RecipientSessionEnded) {
-			t.Fatal(err)
+func TestTheLetterSaysWhatIsUrgent(t *testing.T) {
+	soon := func(s *shop) string { return s.now.Add(time.Hour).Format(time.RFC3339) }
+	for name, tc := range map[string]struct {
+		in   []bus.SendInput
+		me   bool
+		soon bool
+		want int
+	}{
+		"news":                 {in: []bus.SendInput{{Priority: "p3", Kind: "fyi"}}},
+		"no priority":          {in: []bus.SendInput{{}}},
+		"p1":                   {in: []bus.SendInput{{Priority: "p1"}}, want: 1},
+		"p0":                   {in: []bus.SendInput{{Priority: "p0"}}, want: 1},
+		"a question":           {in: []bus.SendInput{{Priority: "p3", Kind: "question"}}, want: 1},
+		"a decision":           {in: []bus.SendInput{{Priority: "p3", Kind: "decision"}}, want: 1},
+		"asks in its text":     {in: []bus.SendInput{{Priority: "p3", Content: bus.ClarifyMarker + " which one?"}}, want: 1},
+		"a deadline":           {in: []bus.SendInput{{Priority: "p3"}}, soon: true, want: 1},
+		"from the user":        {in: []bus.SendInput{{}}, me: true, want: 1},
+		"repeated, now urgent": {in: []bus.SendInput{{Priority: "p3"}, {Priority: "p0"}}, want: 1},
+		"urgent, repeated":     {in: []bus.SendInput{{Priority: "p0"}, {Priority: "p3"}}, want: 1},
+	} {
+		for _, refused := range []bool{true, false} {
+			s := newRoles(t)
+			addAgent(t, s.st, "me", nil)
+			if refused {
+				s.end("dave/d1")
+			}
+			for _, in := range tc.in {
+				in.To, in.FromSession = "dave/d1", "a1"
+				if in.Content == "" {
+					in.Content = "hello"
+				}
+				if tc.soon {
+					in.ProceedAt = soon(s)
+				}
+				from := "alice"
+				if tc.me {
+					from, in.FromSession = "me", ""
+				}
+				if _, err := s.b.Send(t.Context(), from, in); refused != isAddressError(err, bus.RecipientSessionEnded) || (!refused && err != nil) {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			if !refused {
+				s.end("dave/d1")
+			}
+			s.pass(15*time.Minute, "alice/a1", "bob/b1", "carol/c1")
+			if text, want := s.letter("bob/b1"), fmt.Sprintf("Urgent among them: %d. The last of all", tc.want); !strings.Contains(text, want) || strings.Contains(text, "claude://") {
+				t.Errorf("%s, refused %v: want %q in %q", name, refused, want, text)
+			}
 		}
 	}
+}
+
+func TestAClosedClaudeSessionComesWithItsLink(t *testing.T) {
+	s := newRoles(t)
+	const id = "0a1b2c3d-1111-2222-3333-444455556666"
+	addAgent(t, s.st, "claude", nil)
+	s.open("claude/"+id, "claude/proc-12")
+	s.role("guide", "claude/"+id)
+	s.role("other", "claude/proc-12")
+	for _, session := range []string{id, "proc-12"} {
+		s.end("claude/" + session)
+		s.refuse("alice", "a1", "claude/"+session, "hello")
+	}
 	s.pass(15*time.Minute, "alice/a1", "bob/b1", "carol/c1")
-	s.contains(s.letter("bob/b1"), "claude/desk#k1", "Refused: 3 letters. Waiting for it: 2. Urgent among them: 3.", link)
-	s.end("dave/d1")
-	s.refuse("alice", "a1", "dave/d1", "hello")
-	s.open("claude/k1")
-	s.notices("claude/k1") // takes all its mail
-	s.pass(time.Hour, "alice/a1", "bob/b1", "carol/c1", "claude/k1")
-	if text := s.letter("bob/b1"); strings.Contains(text, link) || !strings.Contains(text, "dave/desk#d1") {
-		t.Errorf("another agent's session: %s", text)
+	text := s.letter("bob/b1")
+	s.contains(text, "claude://resume?session="+id+"\n", "claude/desk#proc-12")
+	if strings.Count(text, "claude://") != 1 {
+		t.Errorf("a link for a name birdie made up: %s", text)
 	}
 }
 

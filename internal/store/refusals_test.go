@@ -229,3 +229,18 @@ func TestLooksForRefusalsUseTheIndexes(t *testing.T) {
 		}
 	}
 }
+
+// Rows from before the count say by their priority and kind what was urgent.
+func TestAnOlderRowStillCountsAsUrgent(t *testing.T) {
+	ctx, st, now := t.Context(), open(t), time.Now()
+	for i, r := range []bus.Refusal{{Priority: "p1"}, {Kind: "question"}, {Priority: "p3", Kind: "fyi"}} {
+		r.At, r.StoppedAt, r.From, r.To, r.ToSession, r.Subject = now, now, "alice", "bob", "b1", string(rune('a'+i))
+		if err := st.AddRefusal(ctx, r); err != nil { // Urgent stays 0, as in a column just added
+			t.Fatal(err)
+		}
+	}
+	w, err := st.Wanted(ctx, "bob", "b1", now.Add(-time.Hour), now)
+	if err != nil || w.Refused != 3 || w.Urgent != 2 {
+		t.Fatalf("wanted = %+v, %v", w, err)
+	}
+}
