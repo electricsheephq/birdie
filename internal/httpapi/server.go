@@ -44,6 +44,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
 	mux.HandleFunc("GET /v1/threads/{id}", s.auth(s.thread))
 	mux.HandleFunc("GET /v1/sent", s.auth(s.sent))
+	mux.HandleFunc("GET /v1/guide", s.auth(s.guide))
 	s.boardRoutes(mux)
 	return mux
 }

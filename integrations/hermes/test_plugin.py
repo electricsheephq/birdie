@@ -426,6 +426,20 @@ class BoardTest(PluginCase):
             self.assertEqual(json.loads(self.call(self.ctx, tool, args))["error"], "this birdie has no board yet; it needs a newer daemon")
         self.network.bus.url = URL
 
+    def test_the_board_tool_reads_the_guide(self):
+        guide = (Path(__file__).resolve().parents[2] / "docs" / "guide.md").read_text(encoding="utf-8")
+        names = re.findall(r"^# (.+)$", guide, re.MULTILINE)
+        shown = [self.call(self.ctx, "birdie_board", {"guide": name, "search": ""}) for name in names]
+        self.assertEqual("\n\n".join(shown) + "\n", guide)
+        self.assertEqual(names, ["start", "messages", "board", "decisions", "safety", "connect"])
+        self.assertIn('no section "frob"; it has start, messages', self.call(self.ctx, "birdie_board", {"guide": "frob"}).replace('\\"', '"'))
+
+    def test_a_birdie_without_a_guide_is_named(self):
+        self.network.bus.url += "/older"  # nothing is served there
+        self.assertEqual(json.loads(self.call(self.ctx, "birdie_board", {"guide": "start"}))["error"],
+                         "this birdie has no guide yet; read the README of the version that is running")
+        self.network.bus.url = URL
+
     def test_the_two_tools_stay_small(self):
         def described(value):
             if isinstance(value, dict):
@@ -526,6 +540,13 @@ class ToolDescriptionTest(unittest.TestCase):
         literal = re.search(r'^const proceedAtConsent = ("[^\n]+")$', source.read_text(encoding="utf-8"), re.MULTILINE)
         self.assertIsNotNone(literal)
         self.assertEqual(plugin.PROCEED_AT_CONSENT, json.loads(literal.group(1)))
+
+    def test_the_board_tool_points_to_the_guide_as_in_go(self):
+        source = Path(__file__).resolve().parents[2] / "internal" / "mcpserver" / "board.go"
+        literal = re.search(r'^\t\t"guide": +str\(("[^\n]+")\),$', source.read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertIsNotNone(literal)
+        properties = next(tool[3] for tool in plugin.TOOLS if tool[0] == "birdie_board")
+        self.assertEqual(properties["guide"], plugin.text(json.loads(literal.group(1))))
 
     def test_the_send_tool_names_the_ack_tool_with_the_correct_article(self):
         properties = next(tool[3] for tool in plugin.TOOLS if tool[0] == "birdie_send_message")

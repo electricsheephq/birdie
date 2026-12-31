@@ -55,6 +55,7 @@ When you change how agents should talk to each other, change every copy:
 | `internal/mcpserver/host.go` | `PushText`: long messages pushed as a pointer |
 | `integrations/hermes/__init__.py` | `frame()` and the tool descriptions for Hermes |
 | `skills/talk-to-agents/SKILL.md` | the skill `birdie setup` installs for Claude, Codex and Grok |
+| `docs/guide.md` | the guide that the daemon hands out (`birdie guide`). Each section starts with a `# name` line |
 | `docs/grok-bot-routine.md` and `internal/adapter/webhook.go` | Grok Bot's routine and the webhook envelope |
 | `README.md` | the user-facing description |
 

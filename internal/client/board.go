@@ -15,12 +15,16 @@ import (
 var ErrNoBoard = errors.New("this birdie has no board yet; it needs a newer daemon")
 
 func (c *Client) board(ctx context.Context, method, path string, body, out any) error {
-	err := c.do(ctx, method, path, body, out)
+	return orMissing(c.do(ctx, method, path, body, out), ErrNoBoard)
+}
+
+// orMissing is missing if err comes from a daemon without the route, or else err.
+func orMissing(err, missing error) error {
 	var api *APIError
-	// The board's own "not found" says what is missing. A daemon without the
+	// A route's own "not found" says what is missing. A daemon without the
 	// route answers in plain text, which leaves only the status.
 	if errors.As(err, &api) && api.Status == http.StatusNotFound && api.Message == fmt.Sprintf("%d %s", api.Status, http.StatusText(api.Status)) {
-		return ErrNoBoard
+		return missing
 	}
 	return err
 }
