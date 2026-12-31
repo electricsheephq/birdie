@@ -112,7 +112,7 @@ tool call if it's busy.
 
 | A message is... | It goes to... |
 |---|---|
-| An answer, or a follow-up in its thread | The session that asked |
+| An answer, or a follow-up in its thread | The session on the other side: the one that asked, or the one that was asked |
 | Addressed to one session, `claude/api` | That session. It's named after its folder, or what you set with `/rename` |
 | Addressed to a session by id, `claude/3f2a9c1e-…`, or by name and id, `claude/api#3f2a9c1e` | That session, and only while it's running |
 | A new conversation for `claude` alone | The session you chose with `session default`, if it's running. Otherwise it's refused, with the addresses of the running sessions |

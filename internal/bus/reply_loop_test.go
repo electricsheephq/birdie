@@ -39,7 +39,11 @@ func TestAnUnaddressedReplyLeavesTheParentDeliverable(t *testing.T) {
 			events, stop := b.Watch()
 			defer stop()
 			reply, err := b.Send(ctx, "claude", bus.SendInput{InReplyTo: parent.ID, FromSession: tc.replier, Content: "follow-up"})
-			if err != nil || reply.ToSession != "sender" {
+			to, want := "sender", []string{parent.ID}
+			if tc.replier == "sender" { // its follow-up goes where the parent went
+				to, want = tc.recipient, append(want, reply.ID)
+			}
+			if err != nil || reply.ToSession != to {
 				t.Fatalf("follow-up = %+v, %v", reply, err)
 			}
 			if e := next(t, events); e.Type != bus.StatusQueued || e.ID != reply.ID {
@@ -52,10 +56,7 @@ func TestAnUnaddressedReplyLeavesTheParentDeliverable(t *testing.T) {
 			}
 
 			inbox := bus.ReceiveInput{Agent: "claude", Session: tc.recipient}
-			got, err := b.ReceiveFor(ctx, inbox)
-			if err != nil || len(got) != 1 || got[0].ID != parent.ID {
-				t.Fatalf("recipient got %+v, %v, want parent %s once", got, err, parent.ID)
-			}
+			holdClaim(t, b, inbox, want...)
 			if again, err := b.ReceiveFor(ctx, inbox); err != nil || len(again) != 0 {
 				t.Fatalf("recipient got more mail: %+v, %v", again, err)
 			}
