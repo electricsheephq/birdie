@@ -756,8 +756,8 @@ session took letters for: how often, since when, and up to 5 senders. It names a
 most 10, and the next message names the rest. They need no role. The time counts
 from the first such letter that no session has read. After a role was told, only
 a letter refused more than 24 hours later is news, or one refused after a session
-of that agent read the notice. So an agent whose session keeps opening and closing
-can bring a role up to one message an hour, and while a session that takes such
+of that agent read the notice. So an agent whose sessions keep opening, reading and
+closing can bring a role up to one message an hour, and while a session that takes such
 letters runs without looking at its mail, no role hears of them. A letter doesn't count if its sender
 got one through to the same agent within the role's time, or if the role's holder
 wrote it.
