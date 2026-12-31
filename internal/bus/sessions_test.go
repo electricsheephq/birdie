@@ -1165,6 +1165,7 @@ func TestHeldMessagesExpireAndTheSenderIsTold(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b, st := newBus(t)
+	b.HeldGrace = -1
 	addAgent(t, st, "bot", nil)
 	addAgent(t, st, "claude", nil)
 	now := time.Now()
@@ -1220,6 +1221,59 @@ func TestHeldMessagesExpireAndTheSenderIsTold(t *testing.T) {
 	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
 	if got := take(t, b, "claude", "s1"); len(got) != 0 {
 		t.Fatalf("expired message taken: %+v", got)
+	}
+}
+
+// A restart worries nobody: the sender hears only when the session stays away,
+// except of a p0 or a message with a deadline.
+func TestASenderHearsOnlyOfASessionThatStaysAway(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		in    bus.SendInput
+		grace time.Duration
+		back  bool
+		want  int
+	}{
+		{"back in time", bus.SendInput{Priority: "p1"}, time.Minute, true, 0},
+		{"still in time", bus.SendInput{Priority: "p1"}, time.Minute, false, 0},
+		{"stays away", bus.SendInput{Priority: "p1"}, 100 * time.Millisecond, false, 1},
+		{"p0", bus.SendInput{Priority: "p0"}, time.Minute, false, 1},
+		{"deadline", bus.SendInput{Priority: "p1", ProceedAt: time.Now().Add(time.Hour).Format(time.RFC3339)}, time.Minute, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			b, st := newBus(t)
+			b.HeldGrace = tc.grace
+			addAgent(t, st, "bot", nil)
+			addAgent(t, st, "claude", nil)
+			report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
+			tc.in.To, tc.in.Content = "claude/api", "x"
+			if _, err := b.Send(ctx, "bot", tc.in); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.EndSession(ctx, "claude", "s1"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.back {
+				report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
+			}
+			if tc.grace < time.Second {
+				time.Sleep(2 * tc.grace)
+				// Any end of a session looks again, as the sweep does.
+				report(t, b, "claude", "s2", "web", bus.TierPush, time.Now())
+				if err := b.EndSession(ctx, "claude", "s2"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "bot"})
+			if err != nil || len(got) != tc.want {
+				t.Fatalf("notices: %+v, %v", got, err)
+			}
+			if tc.want == 1 && (!strings.HasPrefix(got[0].Content, "Not lost: your message ") || !strings.Contains(got[0].Content, "away since "+time.Now().Format("15:"))) {
+				t.Errorf("notice = %q", got[0].Content)
+			}
+		})
 	}
 }
 
@@ -1286,6 +1340,7 @@ func TestEveryHeldMessageIsNamedOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b, st := newBus(t)
+	b.HeldGrace = -1
 	addAgent(t, st, "bot", nil)
 	addAgent(t, st, "claude", nil)
 	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
@@ -1407,6 +1462,7 @@ func TestNothingExpiresBeforeSessionsReport(t *testing.T) {
 func TestAMessageGivenBackAfterItsSessionClosedIsHeld(t *testing.T) {
 	ctx := context.Background()
 	b, st := newBus(t)
+	b.HeldGrace = -1
 	addAgent(t, st, "bot", nil)
 	addAgent(t, st, "claude", nil)
 	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())

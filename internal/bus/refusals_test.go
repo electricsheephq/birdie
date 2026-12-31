@@ -53,6 +53,7 @@ func (s *shop) use(st bus.Store) {
 	s.b = bus.New(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.b.Now = func() time.Time { return s.now }
 	s.b.QuietFor = -1
+	s.b.HeldGrace = -1
 	s.b.LoopLimit = -1
 }
 

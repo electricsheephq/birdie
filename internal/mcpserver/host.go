@@ -636,7 +636,7 @@ func codexFrame(msgs []bus.Message, text []string) string {
 	held := 0
 	for i, m := range msgs {
 		if bus.IsSystemSender(m.From) && m.Meta["notice"] == "held" && m.Meta["messages"] != "" &&
-			!m.Digest && m.Priority != "p0" && strings.HasPrefix(m.Content, bus.RecipientSessionEnded+":") {
+			!m.Digest && m.Priority != "p0" && (strings.HasPrefix(m.Content, bus.HeldNotice) || strings.HasPrefix(m.Content, bus.RecipientSessionEnded+":")) {
 			held += 1 + strings.Count(m.Meta["messages"], ",")
 			continue
 		}
