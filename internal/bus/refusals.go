@@ -82,7 +82,7 @@ type RefusalStore interface {
 	// SettleRefused looks at who took the notices about letters to an agent
 	// alone. After one was taken, no role counts as told about that agent. One
 	// that lies untaken for a session that closed, or was silent since
-	// liveSince, told nobody: its letters are untold again.
+	// liveSince, told nobody: it expires, and its letters are untold again.
 	SettleRefused(ctx context.Context, now, liveSince time.Time) error
 	// Untold reports whether letters to agent's session, and to agent alone,
 	// were refused that no session has been told about.

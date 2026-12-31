@@ -78,6 +78,11 @@ func addRefusal(ctx context.Context, tx *sql.Tx, r bus.Refusal, after any) error
 
 func (s *SQLite) SettleRefused(ctx context.Context, now, liveSince time.Time) error {
 	const taken = `COALESCE((SELECT status FROM messages m WHERE m.id = r.notice), '') NOT IN ('queued', 'claimed')`
+	// Every sweep and every closed session asks, so the usual answer takes no write lock.
+	var told bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM refusals WHERE to_session = '' AND notice != '')`).Scan(&told); err != nil || !told {
+		return err
+	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		// told_at stays, for the time between two letters to a role.
 		for _, q := range []string{
@@ -89,19 +94,25 @@ func (s *SQLite) SettleRefused(ctx context.Context, now, liveSince time.Time) er
 			}
 		}
 		var after []int64
+		var notices []string
 		left, err := collect(func(r scanner) (bus.Refusal, error) {
 			var seq int64
-			f, err := scanRefusal(withMore{r, []any{&seq}})
-			after = append(after, seq)
+			var notice string
+			f, err := scanRefusal(withMore{r, []any{&seq, &notice}})
+			after, notices = append(after, seq), append(notices, notice)
 			return f, err
 		})(tx.QueryContext(ctx, `DELETE FROM refusals WHERE to_session = '' AND notice != '' AND EXISTS (SELECT 1 FROM messages m
 			LEFT JOIN sessions s ON s.agent = m.recipient AND s.id = m.to_session
-			WHERE m.id = refusals.notice AND `+waiting+` AND (s.id IS NULL OR s.ended_at > 0 OR s.last_seen < ?)) RETURNING `+refusalCols+`, after_seq`, now.UnixMilli(), liveSince.UnixMilli()))
+			WHERE m.id = refusals.notice AND `+waiting+` AND (s.id IS NULL OR s.ended_at > 0 OR s.last_seen < ?)) RETURNING `+refusalCols+`, after_seq, notice`, now.UnixMilli(), liveSince.UnixMilli()))
 		if err != nil {
 			return err
 		}
 		for i, r := range left {
 			if err := addRefusal(ctx, tx, r, after[i]); err != nil {
+				return err
+			}
+			// The next notice says the same, so this one must not wait on.
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = 'expired', lease_until = 0 WHERE id = ?`, notices[i]); err != nil {
 				return err
 			}
 		}

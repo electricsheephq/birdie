@@ -738,13 +738,24 @@ func TestANoticeThatNobodyTookToldNobody(t *testing.T) {
 		s.contains(s.letter("carol/main2"), "from "+local(first)+" on, 2 letters to carol were refused", "\"Are you there?\", 2 times")
 		s.pass(time.Hour, "bob/b1")
 		s.main()
-		if got := s.notices("carol/main1"); len(got) == 0 {
-			t.Error("the first notice no longer waits for its session")
+		s.quietDesk("the notices it never took are gone", "carol/main1")
+		if n := s.count("messages WHERE recipient = 'carol' AND status IN ('queued', 'claimed')"); n != 0 {
+			t.Errorf("%d notices still wait", n)
 		}
 		if s.count("refusals WHERE to_session = '' AND asked = ''") != 1 {
 			t.Error("the letter has more than one row")
 		}
 	}
+}
+
+// On a busy machine a session can miss its reports for a while and then go on.
+func TestASessionThatWasSilentReadsOneNotice(t *testing.T) {
+	s := newBot(t)
+	s.nobody("alice", "a1", "carol", "Are you there?")
+	s.main()
+	s.pass(5*time.Minute, "bob/b1")
+	s.main()
+	s.contains(s.letter("carol/main1"), "Are you there?")
 }
 
 func TestANoticeThatARunningSessionHasntTakenYetIsNotNews(t *testing.T) {

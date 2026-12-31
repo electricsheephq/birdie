@@ -726,7 +726,7 @@ doesn't resend anything: the letters were not kept.
 
 The same goes for a letter that no session of an agent takes. If it was for the
 agent alone (`session_required`), the next session that takes such letters gets
-the notice, and if it closes without reading it, the one after that. If it asked
+the notice, and if it closes or goes silent without reading it, the one after that. If it asked
 for a name that no session has (`recipient_not_found`), no session does. Together
 these are 200 letters for an agent. Letters to webhook and ACP agents leave no
 outline.
@@ -756,7 +756,9 @@ session took letters for: how often, since when, and up to 5 senders. It names a
 most 10, and the next message names the rest. They need no role. The time counts
 from the first such letter that no session has read. After a role was told, only
 a letter refused more than 24 hours later is news, or one refused after a session
-of that agent read the notice. A letter doesn't count if its sender
+of that agent read the notice. So an agent whose session keeps opening and closing
+can bring a role up to one message an hour, and while a session that takes such
+letters runs without looking at its mail, no role hears of them. A letter doesn't count if its sender
 got one through to the same agent within the role's time, or if the role's holder
 wrote it.
 
