@@ -128,13 +128,14 @@ func (b *Bus) unreadNote(ctx context.Context, to Agent, m Message, follows bool)
 		var others []string
 		for _, id := range takers {
 			i := slices.IndexFunc(live, func(s Session) bool { return s.ID == id })
-			if i < 0 || id == m.ToSession || (m.From == m.To && id == m.FromSession) || len(others) == shownTakers {
+			if i < 0 || id == m.ToSession || (m.From == m.To && id == m.FromSession) || live[i].HoldUntil.After(now) || len(others) == shownTakers {
 				continue
 			}
 			others = append(others, live[i].Address)
 		}
 		if len(others) > 0 {
-			text += "Running sessions that took a letter within the last hour: " + strings.Join(others, ", ") + ". "
+			text += "Running sessions that took a letter within the last hour: " + strings.Join(others, ", ") +
+				". They are other conversations: don't send this again unless one of them should do it instead. "
 		}
 	}
 	if reader >= 0 && live[reader].Tier != TierPull {
@@ -201,9 +202,9 @@ func unreadNotice(letters []HeldMessage, box Box, now time.Time) Message {
 	if first.ToSession != "" {
 		where = addressOf(Agent{Name: first.To}, Session{ID: first.ToSession, Name: first.SessionName})
 	}
-	text := fmt.Sprintf("Nobody has taken your %s %s to %s yet. %s there since %s; %s. %s there until somebody takes %s. No reply or resend needed.",
-		plural(n, "letter", fmt.Sprintf("%d letters", n)), strings.Join(ids, ", "), where, plural(n, "It has waited", "The oldest has waited"),
-		first.CreatedAt.Local().Format(noticeTime), box.taken(), plural(n, "It stays", "They stay"), plural(n, "it", "them"))
+	text := fmt.Sprintf("Your %s %s to %s %s still waiting. %s there since %s; %s. %s there. No reply or resend needed.",
+		plural(n, "letter", fmt.Sprintf("%d letters", n)), strings.Join(ids, ", "), where, plural(n, "is", "are"), plural(n, "It has waited", "The oldest has waited"),
+		first.CreatedAt.Local().Format(noticeTime), box.taken(), plural(n, "It stays", "They stay"))
 	return Message{
 		ID: "msg_" + randHex(12), ThreadID: first.ThreadID, InReplyTo: first.ID, From: SystemSender, To: first.From, ToSession: first.FromSession,
 		Priority: "p3", Content: text, Meta: map[string]string{noticeKey: noticeUnread, "messages": strings.Join(ids, ",")},

@@ -117,8 +117,8 @@ func TestASenderHearsOnceAfterAnHourThatNobodyTookItsLetter(t *testing.T) {
 		if box != "carol" {
 			where = "bob/desk#b1"
 		}
-		if want := "Nobody has taken your letter " + m.ID + " to " + where + " yet. It has waited there since " + s.at(sent) +
-			"; none was ever taken there. It stays there until somebody takes it. No reply or resend needed."; n.Content != want {
+		if want := "Your letter " + m.ID + " to " + where + " is still waiting. It has waited there since " + s.at(sent) +
+			"; none was ever taken there. It stays there. No reply or resend needed."; n.Content != want {
 			t.Errorf("got  %s\nwant %s", n.Content, want)
 		}
 		if n.Priority != "p3" || n.ThreadID != m.ThreadID || n.InReplyTo != m.ID || n.Meta["messages"] != m.ID || n.From != bus.SystemSender {
@@ -151,7 +151,7 @@ func TestOneNoticeNamesAllLettersOfASenderAndNotThoseOfAnother(t *testing.T) {
 	if got[0].Meta["messages"] != first.ID+","+second.ID || got[0].ThreadID != first.ThreadID || got[1].Meta["messages"] != elsewhere.ID {
 		t.Errorf("got %+v", got)
 	}
-	s.contains(got[0].Content, "your 2 letters "+first.ID+", "+second.ID+" to bob/desk#b1", "The oldest has waited there since", "They stay there until somebody takes them.")
+	s.contains(got[0].Content, "Your 2 letters "+first.ID+", "+second.ID+" to bob/desk#b1 are still waiting.", "The oldest has waited there since", "They stay there. ")
 	if n := s.only("dave/d1"); n.Meta["messages"] != other.ID {
 		t.Errorf("dave got %+v", n)
 	}
@@ -212,7 +212,7 @@ func TestALetterTakenBeforeTheCheckNeedsNoNotice(t *testing.T) {
 	when := s.now
 	s.minutes(61, open...)
 	n := s.only("alice/a1")
-	s.contains(n.Content, "your letter "+left.ID+" to", "; the last one was taken "+s.at(when)+". It stays")
+	s.contains(n.Content, "Your letter "+left.ID+" to", "; the last one was taken "+s.at(when)+". It stays")
 }
 
 // A session in a long turn takes one letter and leaves the next ones.
@@ -315,7 +315,7 @@ func TestASenderLearnsWhoReads(t *testing.T) {
 	s.write("alice/a1", "carol/c1", "p1", "another agent")
 	s.notices("carol/c1")
 	s.end("bob/b4")
-	const three = "Yours is stored and waits too. Running sessions that took a letter within the last hour: bob/desk#b3, bob/desk#b5, bob/desk#b1. queued"
+	const three = "Yours is stored and waits too. Running sessions that took a letter within the last hour: bob/desk#b3, bob/desk#b5, bob/desk#b1. They are other conversations: don't send this again unless one of them should do it instead. queued"
 	m := s.write("carol/c1", "bob/b0", "p3", "new")
 	s.says(m, "1 letter already waits there")
 	s.contains(m.Note, three)
@@ -332,7 +332,15 @@ func TestASenderLearnsWhoReads(t *testing.T) {
 	}
 	// Nor is the sender itself one of them.
 	m = s.write("bob/b3", "bob/b0", "p1", "to my neighbour")
-	s.contains(m.Note, "within the last hour: bob/desk#b5, bob/desk#b1, bob/desk#b2. queued")
+	s.contains(m.Note, "within the last hour: bob/desk#b5, bob/desk#b1, bob/desk#b2.")
+	// Nor one that holds its inbox.
+	if _, err := s.b.SetHold(t.Context(), "bob", "b5", s.now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	s.contains(s.write("carol/c1", "bob/b0", "p3", "new").Note, "within the last hour: bob/desk#b3, bob/desk#b1, bob/desk#b2.")
+	// And a deadline can't hold there.
+	m = s.sendAs("carol", bus.SendInput{To: "bob/b0", FromSession: "c1", Priority: "p1", Content: "I merge at the time unless you say HOLD", ProceedAt: s.now.Add(2 * time.Hour).Format(time.RFC3339)})
+	s.contains(m.Note, "; it may be read only after your deadline: move the deadline")
 }
 
 func TestALetterGivenBackWaitsAnHourForTheNextNotice(t *testing.T) {

@@ -98,7 +98,7 @@ func TestAgentsHearOverHTTPThatNobodyReads(t *testing.T) {
 		}
 		for _, n := range got {
 			if n.From != bus.SystemSender || n.Priority != "p3" || n.ThreadID != first.ThreadID || n.Meta["notice"] != "unread" ||
-				!strings.HasPrefix(n.Content, "Nobody has taken your letter "+first.ID+" to dave/desk#d1 yet.") || !strings.HasSuffix(n.Content, "No reply or resend needed.") {
+				!strings.HasPrefix(n.Content, "Your letter "+first.ID+" to dave/desk#d1 is still waiting.") || !strings.HasSuffix(n.Content, "No reply or resend needed.") {
 				t.Errorf("carol got %+v", n)
 			}
 			if err := open("carol", "c1").Ack(ctx, n.ID, n.LeaseUntil); err != nil {
