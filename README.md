@@ -720,15 +720,16 @@ birdie board show 1                               # the card, decisions, latest 
 A letter to a session that has stopped is refused, and its sender is told.
 birdie keeps an outline of it: who wrote, when, and the first line (up to 160
 characters, 200 letters for a session, for 30 days). A repeat of the same first
-line from the same session only raises a count, until the notice below. When that
-session comes back, it gets one notice with the last 10 of them. birdie doesn't resend
-anything: the letters were not kept.
+line from the same session only raises a count, until the notice below. When
+that session comes back, it gets one notice with the last 10 of them. birdie
+doesn't resend anything: the letters were not kept.
 
 The same goes for a letter that no session of an agent takes. If it was for the
 agent alone (`session_required`), the next session that takes such letters gets
-the notice, and if it closes without reading it, the one after that. If it asked for a name that no session has (`recipient_not_found`),
-no session does. Together these are 200 letters for an agent. Letters to webhook
-and ACP agents leave no outline.
+the notice, and if it closes without reading it, the one after that. If it asked
+for a name that no session has (`recipient_not_found`), no session does. Together
+these are 200 letters for an agent. Letters to webhook and ACP agents leave no
+outline.
 
 To hear about it while the session is still closed, choose who is told:
 

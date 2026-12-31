@@ -802,6 +802,18 @@ func TestANewOutageIsNews(t *testing.T) {
 	s.nobody("alice", "a1", "carol", "hello")
 	s.pass(3*time.Hour, "bob/b1")
 	s.quietDesk("the same outage", "bob/b1")
+
+	// Setting the clock back doesn't bring the old mark back.
+	s.main()
+	s.letter("carol/main1")
+	s.end("carol/main1")
+	s.pass(time.Minute, "bob/b1")
+	s.now = s.now.Add(-24 * time.Hour)
+	s.b.Woke(s.now.Add(-time.Hour), s.now.Add(-time.Hour))
+	s.pass(0, "bob/b1")
+	s.nobody("alice", "a1", "carol", "hello")
+	s.pass(time.Hour, "bob/b1")
+	s.letter("bob/b1")
 }
 
 func TestTheRoleReadsWhoWroteButNotAll(t *testing.T) {

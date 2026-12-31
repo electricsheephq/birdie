@@ -230,7 +230,7 @@ func (s *SQLite) ForgetRefusals(ctx context.Context, before, now time.Time) erro
 	// session there is no later stop to start over from, so they become now.
 	for _, q := range []string{
 		`UPDATE refusals SET at = ?1, stopped_at = MIN(stopped_at, ?1) WHERE to_session = '' AND at > ?2`,
-		`UPDATE closed_told SET told_at = ?1, stopped_at = ?1 WHERE (session = '' OR session LIKE '/%') AND told_at > ?2`,
+		`UPDATE closed_told SET told_at = ?1, stopped_at = MIN(stopped_at, ?1) WHERE (session = '' OR session LIKE '/%') AND told_at > ?2`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q, now.UnixMilli(), now.Add(time.Minute).UnixMilli()); err != nil {
 			return err
