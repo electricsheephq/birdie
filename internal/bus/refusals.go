@@ -36,6 +36,9 @@ const (
 	// closedEvery is the least time between two letters about closed sessions
 	// to one role. A role with a longer time of its own waits that long.
 	closedEvery = time.Hour
+	// silentAfter is how long a session that never said it closed must stay
+	// silent after birdie started or the machine woke: until then it couldn't report.
+	silentAfter = 5 * time.Minute
 )
 
 // Refusal is what birdie keeps of a letter it refused because the session it
@@ -71,7 +74,8 @@ type RefusalStore interface {
 	Wanted(ctx context.Context, agent, session string, since, now time.Time) (Wanted, error)
 	// ClosedTold returns the latest stop that r was told about, by session,
 	// and when it was last told of any. What r's holder was told for another
-	// role counts. A letter that still waits for an earlier holder doesn't.
+	// role counts. A letter that still waits for an earlier holder doesn't, nor
+	// one from the future: then the clock was set back since.
 	ClosedTold(ctx context.Context, r Role, now time.Time) (stops map[Writer]time.Time, last time.Time, err error)
 	// TellClosed inserts m and marks role as told about the closed sessions
 	// with it, in one transaction.
@@ -99,19 +103,21 @@ func (b *Bus) keepOutline(ctx context.Context, from string, in SendInput, err er
 		if !sessionPattern.MatchString(session) { // the sender reports it, so it can be anything
 			session = ""
 		}
-		done <- b.store.AddRefusal(ctx, Refusal{
+		err := b.store.AddRefusal(ctx, Refusal{
 			At: now, From: from, FromSession: session, To: e.ended.Agent, ToSession: e.ended.ID, StoppedAt: e.ended.StoppedAt(),
 			Kind: m.Meta["kind"], Priority: in.Priority, Subject: subjectOf(in.Content),
 		}, now.Add(-LoopWindow))
+		if err != nil {
+			b.log.Error("keep the outline of a refused letter", "to", e.ended.Agent, "session", e.ended.ID, "err", err)
+		}
+		done <- err
 	}()
-	var failed error
 	select {
-	case failed = <-done:
-	case <-time.After(outlineWait):
-		failed = errors.New("the database is busy; still trying")
-	}
-	if failed != nil {
-		b.log.Error("keep the outline of a refused letter", "to", e.ended.Agent, "session", e.ended.ID, "err", failed)
+	case failed := <-done:
+		if failed != nil {
+			return err
+		}
+	case <-time.After(outlineWait): // the database is busy; it may still be written
 		return err
 	}
 	e.Msg += ". Birdie keeps who wrote, when and the first line, and shows that to this session if it comes back"
@@ -261,7 +267,6 @@ func (b *Bus) ClosedNotices(ctx context.Context) ([]ClosedNotice, error) {
 type closedSession struct {
 	Session
 	roles  []string
-	since  time.Time // what its time counts from
 	wanted Wanted
 }
 
@@ -291,12 +296,7 @@ func (b *Bus) closedAndWanted(ctx context.Context, roles []Role, now time.Time) 
 			return nil, err
 		}
 		if w.Refused+w.Waiting > 0 {
-			since := s.StoppedAt()
-			// It can't report while the machine sleeps or birdie is stopped.
-			if l := b.listening.Load().since; s.EndedAt.IsZero() && l.After(since) {
-				since = l
-			}
-			out = append(out, closedSession{s, []string{"@" + r.Name}, since, w})
+			out = append(out, closedSession{s, []string{"@" + r.Name}, w})
 		}
 	}
 	return out, nil
@@ -326,6 +326,7 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 	for i, c := range closed {
 		sessions[i] = c.Session
 	}
+	listening := b.listening.Load().since
 	var early time.Duration // the time of an entry just skipped, which the next one takes over
 	for _, entry := range list {
 		after := entry.After
@@ -343,12 +344,14 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		// A letter from the future means that the clock was set back: don't wait for it to catch up.
-		if passed := now.Sub(last); passed >= 0 && passed < max(closedEvery, entry.After) {
+		if now.Sub(last) < max(closedEvery, after) {
 			continue
 		}
 		if !slices.ContainsFunc(closed, func(c closedSession) bool {
-			return now.Sub(c.since) >= after && stops[Writer{Agent: c.Agent, Session: c.ID}].Before(c.LastSeen)
+			if c.EndedAt.IsZero() && now.Sub(listening) < min(after, silentAfter) {
+				return false
+			}
+			return now.Sub(c.StoppedAt()) >= after && stops[Writer{Agent: c.Agent, Session: c.ID}].Before(c.LastSeen)
 		}) {
 			continue
 		}

@@ -128,7 +128,8 @@ func (s *SQLite) ClosedTold(ctx context.Context, r bus.Role, now time.Time) (map
 		}
 		return struct{}{}, err
 	})(s.db.QueryContext(ctx, `SELECT t.agent, t.session, t.stopped_at, t.told_at FROM closed_told t LEFT JOIN messages m ON m.id = t.message_id
-		WHERE (m.recipient = ? AND m.to_session = ?) OR (t.role = ? AND NOT COALESCE(`+waiting+`, 0))`, r.Agent, r.Session, r.Name, now.UnixMilli()))
+		WHERE ((m.recipient = ? AND m.to_session = ?) OR (t.role = ? AND NOT COALESCE(`+waiting+`, 0))) AND t.told_at <= ?`,
+		r.Agent, r.Session, r.Name, now.UnixMilli(), now.Add(time.Minute).UnixMilli()))
 	return stops, last, err
 }
 

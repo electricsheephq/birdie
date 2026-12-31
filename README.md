@@ -607,12 +607,12 @@ wrote to it, the holder of `@rm` gets one p1 message that names every such
 session, how many letters were refused and how many messages wait. If they are
 still closed after an hour, `@coordinator` is told too. Each role hears once
 about each time a session stops, and gets at most one such message an hour (or
-in its own time, if that is longer); what comes up in between waits for the next
+in the time it was told after, if that is longer); what comes up in between waits for the next
 one. If a role's holder isn't running, the next role is told at the earlier time
 instead. **While all the holders you chose are closed, nobody is told**, so
-choose at least two roles. If a session went silent without closing, its time
-starts again when birdie starts or the machine wakes. birdie opens nothing and
-moves no role.
+choose at least two roles. After birdie starts or the machine wakes, a session
+that went silent without closing gets another 5 minutes to report. birdie opens
+nothing and moves no role.
 
 ### Weekly inbox report
 

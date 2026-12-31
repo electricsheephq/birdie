@@ -732,11 +732,11 @@ func TestSleepDoesntCountForASilentSession(t *testing.T) {
 	s.now = s.now.Add(8 * time.Hour)
 	s.b.Woke(slept, s.now)
 	open := []string{"alice/a1", "bob/b1", "carol/c1"}
-	s.pass(14*time.Minute, open...)
-	s.quietDesk("14 minutes after the wake", "bob/b1", "carol/c1")
+	s.pass(4*time.Minute, open...)
+	s.quietDesk("4 minutes after the wake", "bob/b1", "carol/c1")
 	s.pass(time.Minute, open...)
 	if got := s.notices("bob/b1"); len(got) != 1 {
-		t.Fatalf("15 minutes after the wake: %+v", got)
+		t.Fatalf("5 minutes after the wake: %+v", got)
 	}
 	// One that said it closed was closed all the while.
 	s.open("dave/d1")
@@ -747,6 +747,64 @@ func TestSleepDoesntCountForASilentSession(t *testing.T) {
 	s.pass(time.Minute, open...)
 	if got := s.notices("bob/b1"); len(got) != 1 {
 		t.Fatalf("closed before the sleep: %+v", got)
+	}
+}
+
+func TestASilentSessionIsToldAboutAlthoughTheMachineSleepsEveryNight(t *testing.T) {
+	s := newRoles(t)
+	s.setting("lead=20h")
+	if err := s.st.InsertMessage(t.Context(), bus.Message{ID: "msg_1", ThreadID: "thr_1", From: "alice", To: "dave", ToSession: "d1", Content: "x", Status: bus.StatusQueued, CreatedAt: s.now}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s.pass(12*time.Hour, "alice/a1", "bob/b1")
+		slept := s.now
+		s.now = s.now.Add(6 * time.Hour)
+		s.b.Woke(slept, s.now)
+		s.pass(5*time.Minute, "alice/a1", "bob/b1")
+	}
+	if got := s.notices("bob/b1"); len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestARoleThatStepsInWaitsAnHourNotItsOwnTime(t *testing.T) {
+	s := newRoles(t)
+	s.open("dave/d2")
+	s.role("site", "dave/d2")
+	s.setting("lead=15m second=12h")
+	s.end("bob/b1", "dave/d1")
+	s.refuse("alice", "a1", "dave/d1", "hello")
+	open := []string{"alice/a1", "carol/c1", "dave/d2"}
+	s.pass(15*time.Minute, open...)
+	if got := s.notices("carol/c1"); len(got) != 1 {
+		t.Fatalf("the first letter: %+v", got)
+	}
+	s.end("dave/d2")
+	s.refuse("alice", "a1", "dave/d2", "hello")
+	s.pass(time.Hour, "alice/a1", "carol/c1")
+	if got := s.notices("carol/c1"); len(got) != 1 {
+		t.Fatalf("an hour later: %+v", got)
+	}
+}
+
+func TestAStopIsToldAfterTheClockWasSetBack(t *testing.T) {
+	s := newRoles(t)
+	s.setting("lead=15m")
+	open := []string{"alice/a1", "bob/b1", "carol/c1"}
+	s.end("dave/d1")
+	s.refuse("alice", "a1", "dave/d1", "hello")
+	s.pass(15*time.Minute, open...)
+	if got := s.notices("bob/b1"); len(got) != 1 {
+		t.Fatalf("the first stop: %+v", got)
+	}
+	s.now = s.now.Add(-6 * time.Hour)
+	s.open("dave/d1")
+	s.end("dave/d1")
+	s.refuse("alice", "a1", "dave/d1", "again")
+	s.pass(15*time.Minute, open...)
+	if got := s.notices("bob/b1"); len(got) != 1 {
+		t.Fatalf("the second stop: %+v", got)
 	}
 }
 
