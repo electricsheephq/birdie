@@ -128,7 +128,7 @@ func (b *Bus) unreadNote(ctx context.Context, to Agent, m Message, follows bool)
 		var others []string
 		for _, id := range takers {
 			i := slices.IndexFunc(live, func(s Session) bool { return s.ID == id })
-			if i < 0 || id == m.ToSession || (m.From == m.To && id == m.FromSession) || live[i].HoldUntil.After(now) || len(others) == shownTakers {
+			if i < 0 || i == reader || (m.From == m.To && id == m.FromSession) || live[i].HoldUntil.After(now) || len(others) == shownTakers {
 				continue
 			}
 			others = append(others, live[i].Address)
@@ -137,6 +137,9 @@ func (b *Bus) unreadNote(ctx context.Context, to Agent, m Message, follows bool)
 			text += "Running sessions that took a letter within the last hour: " + strings.Join(others, ", ") +
 				". They are other conversations: don't send this again unless one of them should do it instead. "
 		}
+	}
+	if m.Meta["proceed_at"] != "" && m.Cost != "waits" { // else the usual note says so
+		text += "It may be read only after your deadline: move the deadline. "
 	}
 	if reader >= 0 && live[reader].Tier != TierPull {
 		text += "Usually: " // what the session that runs there would do with it otherwise

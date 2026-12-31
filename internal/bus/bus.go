@@ -852,9 +852,6 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		m.Note += "\n" + formNote
 	}
 	if unread := b.unreadNote(ctx, to, m, joins); unread != "" {
-		if !proceed.IsZero() && m.Cost != "waits" {
-			m.Note += "; it may be read only after your deadline: move the deadline"
-		}
 		m.Note, m.Cost = unread+m.Note, "waits"
 	}
 	if to.Delivery == DeliveryPull {

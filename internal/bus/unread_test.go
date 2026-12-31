@@ -340,7 +340,29 @@ func TestASenderLearnsWhoReads(t *testing.T) {
 	s.contains(s.write("carol/c1", "bob/b0", "p3", "new").Note, "within the last hour: bob/desk#b3, bob/desk#b1, bob/desk#b2.")
 	// And a deadline can't hold there.
 	m = s.sendAs("carol", bus.SendInput{To: "bob/b0", FromSession: "c1", Priority: "p1", Content: "I merge at the time unless you say HOLD", ProceedAt: s.now.Add(2 * time.Hour).Format(time.RFC3339)})
-	s.contains(m.Note, "; it may be read only after your deadline: move the deadline")
+	s.contains(m.Note, " instead. It may be read only after your deadline: move the deadline. queued")
+}
+
+// The session that would take the letters for no session is no way around them,
+// also when it takes others.
+func TestTheReaderOfABoxIsNotNamedAsAnother(t *testing.T) {
+	s := newShop(t)
+	s.open("alice/a1", "bob/b1", "bob/b2")
+	s.write("alice/a1", "bob", "p1", "lies there")
+	s.now = s.now.Add(61 * time.Minute)
+	s.open("alice/a1", "bob/b2")
+	s.now = s.now.Add(time.Second)
+	s.open("bob/b1") // the latest is the default
+	for _, id := range []string{"b2", "b1"} {
+		m := s.write("alice/a1", "bob/"+id, "p1", "hi")
+		got, err := s.b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: id, Thread: m.ThreadID})
+		if err != nil || len(got) != 1 || got[0].ID != m.ID {
+			t.Fatalf("%s took %v, %v", id, got, err)
+		}
+	}
+	m := s.write("dave/d1", "bob", "p1", "new")
+	s.says(m, "1 letter already waits there")
+	s.contains(m.Note, "within the last hour: bob/desk#b2. They are other")
 }
 
 func TestALetterGivenBackWaitsAnHourForTheNextNotice(t *testing.T) {
