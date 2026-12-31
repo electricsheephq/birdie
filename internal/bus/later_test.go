@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -103,7 +104,7 @@ func (s *shop) refused(id string, in bus.LaterInput, kind error, want string) {
 func (s *shop) back(d time.Duration) []bus.Message {
 	s.Helper()
 	s.pass(d, "alice/a1", "bob/b1")
-	return s.notices("bob/b1")
+	return slices.DeleteFunc(s.notices("bob/b1"), func(m bus.Message) bool { return m.Meta["notice"] != "slept" })
 }
 
 func (s *shop) clock(d time.Duration) string { return s.now.Add(d).Local().Format("15:04") }
@@ -356,14 +357,18 @@ func TestAnAnswerTakesBackAReminderThatNobodyHasTaken(t *testing.T) {
 			if n := waiting(); n != 0 {
 				t.Errorf("direct=%v %+v: the reminder still waits", direct, in)
 			}
-			if got := s.back(3 * time.Hour); slices.ContainsFunc(got, func(n bus.Message) bool { return n.Meta["notice"] == "slept" }) {
+			if got := s.back(3 * time.Hour); len(got) != 0 {
 				t.Errorf("direct=%v %+v: got %+v", direct, in, got)
 			}
 			s.open("alice/a1", "bob/b1", "bob/b2")
 		}
 	}
-	// Another letter's reminder stays.
+	// Another letter's reminder stays, and a word to somebody else in the thread is no answer.
+	s.open("carol/c1")
 	s.sleep(other.ID, bus.LaterInput{Until: bus.NextPause}, "")
+	if _, err := s.b.Send(t.Context(), "bob", bus.SendInput{To: "carol/c1", ThreadID: other.ThreadID, FromSession: "b1", Content: "can you?"}); err != nil {
+		t.Fatal(err)
+	}
 	m := s.letterKeeping(bus.SendInput{})
 	if _, err := s.b.Send(t.Context(), "bob", bus.SendInput{InReplyTo: m.ID, FromSession: "b1", Content: "done"}); err != nil {
 		t.Fatal(err)
@@ -685,5 +690,45 @@ func TestWithTheSettingOffNothingIsWritten(t *testing.T) {
 	}
 	if n := s.count("sleeps"); n != 0 {
 		t.Errorf("%d sleeps", n)
+	}
+}
+
+// slowWaker lets something happen between finding the letters to wake and
+// waking them.
+type slowWaker struct {
+	bus.Store
+	meanwhile func()
+}
+
+func (w slowWaker) DueSleeps(ctx context.Context, now, future time.Time) ([]string, error) {
+	ids, err := w.Store.DueSleeps(ctx, now, future)
+	w.meanwhile()
+	return ids, err
+}
+
+func TestWhatHappensJustBeforeALetterIsWokenCounts(t *testing.T) {
+	s := newDesk(t)
+	quick := s.b
+	var meanwhile func()
+	s.use(slowWaker{s.st, func() { meanwhile() }})
+	due := func(do func(bus.Message)) []bus.Message {
+		t.Helper()
+		m := s.letter(bus.SendInput{})
+		s.sleep(m.ID, bus.LaterInput{}, "")
+		meanwhile = func() { do(m) }
+		return s.back(20 * time.Minute)
+	}
+	if got := due(func(m bus.Message) { s.sleep(m.ID, forMinutes(60), "sleep 1 of 2") }); len(got) != 0 {
+		t.Errorf("its reader has just changed the time: %+v", got)
+	}
+	if got := due(func(bus.Message) {
+		if err := quick.WakeLetters(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if got := s.notices("bob/b1"); len(got) != 1 {
+			t.Errorf("woken and taken already: %+v", got)
+		}
+	}); len(got) != 0 {
+		t.Errorf("woken twice: %+v", got)
 	}
 }
