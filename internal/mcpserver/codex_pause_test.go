@@ -804,6 +804,30 @@ func TestTheNextLetterIsRemindedAtOnceAfterWaitForReplyReadTheMail(t *testing.T)
 	}
 }
 
+// The pump can take the answer first and hand it to the wait.
+func TestAWaitThatGetsItsAnswerFromThePumpEndsThePause(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.send("p1", "on another thread")
+	c.longPause()
+	m := bus.Message{ID: "msg_a", ThreadID: "thr", Content: "the answer"}
+	done := make(chan []bus.Message, 1)
+	go func() {
+		_, took, _ := c.s.waitForReply(t.Context(), m.ThreadID, 10*time.Second, true, c.s.convNow())
+		done <- took
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !c.s.route(m); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no wait")
+		}
+	}
+	if took := <-done; len(took) != 1 || took[0].ID != m.ID {
+		t.Fatalf("took %+v", took)
+	}
+	if c.h.paused() {
+		t.Fatal("still paused")
+	}
+}
+
 func TestAWaitThatReadNoMailLeavesThePause(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

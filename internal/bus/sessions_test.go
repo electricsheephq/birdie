@@ -937,6 +937,11 @@ func TestMailIsHandedOverOnlyToASessionThatStillRuns(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			for _, same := range []string{"", "root"} { // nothing to move, so nothing would say whether it runs
+				if err := b.ReportSession(ctx, "codex", "root", bus.SessionInput{Replaces: same, IfRunning: true}); !errors.Is(err, bus.ErrInvalid) {
+					t.Fatalf("replaces %q: %v", same, err)
+				}
+			}
 			before, _ := st.GetSession(ctx, "codex", "root")
 			err = b.ReportSession(ctx, "codex", "root", bus.SessionInput{Name: "stale", Replaces: "proc-1", IfRunning: true})
 			after, _ := st.GetSession(ctx, "codex", "root")

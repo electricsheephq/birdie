@@ -1112,17 +1112,12 @@ func (s *Server) removeWaiter(thread string, ch chan bus.Message) {
 func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.Duration, pushing bool, conv uint64) (msgs, took []bus.Message, err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// A read that brings mail ends a Codex bridge's pause, once and only at the
-	// end: the pump goes on meanwhile, and what fails there still counts. An empty
-	// one doesn't, or a chat that waits again and again would undo the pause.
-	worked := false
-	poll := func(wait time.Duration) ([]bus.Message, error) {
-		msgs, err := s.pollInbox(ctx, thread, wait)
-		worked = worked || err == nil && len(msgs) > 0
-		return msgs, err
-	}
+	// Taking mail ends a Codex bridge's pause, also mail that the pump took for
+	// this call, but only at the end: the pump goes on meanwhile, and what fails
+	// there still counts. A wait without mail doesn't, or a chat that waits again
+	// and again would undo the pause.
 	defer func() {
-		if h, codex := s.currentHost().(*codexHost); codex && worked && err == nil {
+		if h, codex := s.currentHost().(*codexHost); codex && len(took) > 0 && err == nil {
 			h.recovered()
 		}
 	}()
@@ -1133,7 +1128,7 @@ func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.D
 			if remaining <= 0 {
 				return nil, nil, nil
 			}
-			msgs, err := poll(min(remaining, bus.MaxWait-5*time.Second))
+			msgs, err := s.pollInbox(ctx, thread, min(remaining, bus.MaxWait-5*time.Second))
 			// What was shown before is confirmed, and the wait goes on.
 			msgs = s.confirmSeen(seen, msgs, conv)
 			if err != nil || len(msgs) > 0 {
@@ -1179,7 +1174,7 @@ func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.D
 	defer tick.Stop()
 	seen := s.newBatch(ctx)
 	for {
-		msgs, err := poll(0)
+		msgs, err := s.pollInbox(ctx, thread, 0)
 		// What was shown before is confirmed, and the wait goes on.
 		msgs = s.confirmSeen(seen, msgs, conv)
 		if err == nil && len(msgs) > 0 {
