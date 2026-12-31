@@ -803,6 +803,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if err != nil {
 		return Message{}, err
 	}
+	b.dropReminders(ctx, m) // not in saveSend, whose lock other answers wait for
 	var due time.Time
 	m.Note, m.Cost, due = b.deliveryNote(ctx, to, m, b.sessionLabel)
 	if !proceed.IsZero() {
@@ -907,7 +908,6 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	if err := b.store.InsertMessage(ctx, *m); err != nil {
 		return "", false, err
 	}
-	b.dropReminders(ctx, *m)
 	select {
 	case b.decisionKick <- struct{}{}:
 	default:

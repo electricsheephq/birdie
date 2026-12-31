@@ -282,7 +282,6 @@ func TestAnAnsweredLetterStaysAway(t *testing.T) {
 	}
 }
 
-// An answer needs no in_reply_to, but it goes to the letter's sender, in its thread.
 // Only an answer to the letter itself, or to its reminder, ends its sleep. Two
 // letters of one thread must not silence each other.
 func TestAnotherLettersAnswerDoesNotEndASleep(t *testing.T) {
