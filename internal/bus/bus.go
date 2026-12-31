@@ -498,9 +498,9 @@ func (b *Bus) stoppedBefore(now time.Time) time.Time {
 	case b.HeldGrace < 0:
 		return time.Time{}
 	case b.HeldGrace > 0:
-		return now.Add(-b.HeldGrace)
+		return b.awakeSince(now.Add(-b.HeldGrace))
 	}
-	return now.Add(-RestartGrace)
+	return b.awakeSince(now.Add(-RestartGrace))
 }
 
 // noticeHeld tells the senders of messages held for a session that isn't

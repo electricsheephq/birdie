@@ -132,7 +132,7 @@ func TestCodexCombinesHeldNoticesButKeepsFailuresAndRealMail(t *testing.T) {
 	h := &codexHost{thread: "desk", fallback: SessionInfo{Cwd: dir}}
 	notices := []bus.Message{
 		{ID: "notice1", From: bus.SystemSender, ThreadID: "first", Meta: map[string]string{"notice": "held", "messages": "msg_1,msg_2"}, Content: "recipient_session_ended: held long text"},
-		{ID: "notice2", From: bus.SystemSender, ThreadID: "second", Meta: map[string]string{"notice": "held", "messages": "msg_3"}, Content: "recipient_session_ended: held long text"},
+		{ID: "notice2", From: bus.SystemSender, ThreadID: "second", Meta: map[string]string{"notice": "held", "messages": "msg_3"}, Content: bus.HeldNotice + "held long text"},
 	}
 	result := bus.Message{ID: "reply", From: "peer", Content: "QUEUE TASK · No reply needed. Finished.", Meta: map[string]string{"kind": "result"}}
 	expired := bus.Message{ID: "gone", From: bus.SystemSender, Meta: map[string]string{"notice": "expired"}, Content: "recipient_session_ended: expired permanently"}

@@ -1234,7 +1234,7 @@ func TestASenderHearsOnlyOfASessionThatStaysAway(t *testing.T) {
 		back  bool
 		want  int
 	}{
-		{"back in time", bus.SendInput{Priority: "p1"}, time.Minute, true, 0},
+		{"back in time", bus.SendInput{Priority: "p1"}, 100 * time.Millisecond, true, 0},
 		{"still in time", bus.SendInput{Priority: "p1"}, time.Minute, false, 0},
 		{"stays away", bus.SendInput{Priority: "p1"}, 100 * time.Millisecond, false, 1},
 		{"p0", bus.SendInput{Priority: "p0"}, time.Minute, false, 1},
@@ -1259,7 +1259,7 @@ func TestASenderHearsOnlyOfASessionThatStaysAway(t *testing.T) {
 				report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
 			}
 			if tc.grace < time.Second {
-				time.Sleep(2 * tc.grace)
+				time.Sleep(3 * tc.grace)
 				// Any end of a session looks again, as the sweep does.
 				report(t, b, "claude", "s2", "web", bus.TierPush, time.Now())
 				if err := b.EndSession(ctx, "claude", "s2"); err != nil {
@@ -1274,6 +1274,49 @@ func TestASenderHearsOnlyOfASessionThatStaysAway(t *testing.T) {
 				t.Errorf("notice = %q", got[0].Content)
 			}
 		})
+	}
+}
+
+// A machine that sleeps for the night doesn't use up the time a session has to come back.
+func TestSleepDoesNotCountAsBeingAway(t *testing.T) {
+	ctx := context.Background()
+	b, st := newBus(t)
+	b.HeldGrace = 400 * time.Millisecond
+	addAgent(t, st, "bot", nil)
+	addAgent(t, st, "claude", nil)
+	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
+	if _, err := b.Send(ctx, "bot", bus.SendInput{To: "claude/api", Content: "x", Priority: "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	end := func(id string) {
+		t.Helper()
+		report(t, b, "claude", id, id, bus.TierPush, time.Now())
+		if err := b.EndSession(ctx, "claude", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func() int {
+		t.Helper()
+		got, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "bot"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
+	}
+	if err := b.EndSession(ctx, "claude", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	asleep := time.Now()
+	time.Sleep(600 * time.Millisecond)
+	b.Woke(asleep, time.Now())
+	end("s2")
+	if n := told(); n != 0 {
+		t.Fatalf("%d notices right after waking", n)
+	}
+	time.Sleep(600 * time.Millisecond)
+	end("s3")
+	if n := told(); n != 1 {
+		t.Fatalf("%d notices once it stayed away", n)
 	}
 }
 

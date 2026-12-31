@@ -919,9 +919,10 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	} else {
 		where += ` AND m.held_at = 0`
 		if !q.StoppedBefore.IsZero() {
+			// A stop in the future means that the clock was set back since.
 			where += ` AND (m.to_session = '' OR s.id IS NULL OR m.priority = 0 OR COALESCE(json_extract(m.meta, '$.proceed_at'), '') != ''
-				OR CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END <= ?)`
-			args = append(args, q.StoppedBefore.UnixMilli())
+				OR CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END NOT BETWEEN ? AND ?)`
+			args = append(args, q.StoppedBefore.UnixMilli()+1, q.Now.Add(time.Minute).UnixMilli())
 		}
 	}
 	args = append(args, q.Limit)

@@ -74,10 +74,11 @@ type UnreadStore interface {
 }
 
 // unreadBefore is when a letter must have come to have lain for UnreadAfter.
-// Nobody could take it while the machine slept or birdie was stopped, so the
-// latest such gap doesn't count.
-func (b *Bus) unreadBefore(now time.Time) time.Time {
-	before := now.Add(-UnreadAfter)
+func (b *Bus) unreadBefore(now time.Time) time.Time { return b.awakeSince(now.Add(-UnreadAfter)) }
+
+// awakeSince moves before back over the latest gap in which the machine slept
+// or birdie was stopped: nobody could take a letter or come back in it.
+func (b *Bus) awakeSince(before time.Time) time.Time {
 	if l := b.listening.Load(); !l.heard.IsZero() && l.since.After(before) && l.heard.Before(l.since) {
 		before = before.Add(l.heard.Sub(l.since))
 	}

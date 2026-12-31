@@ -113,6 +113,7 @@ type rpcError struct {
 }
 
 func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
+	signal := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pumpCtx, stopPump := context.WithCancel(ctx)
@@ -213,7 +214,7 @@ func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		cancel()
 		<-done
 	}
-	if ctx.Err() != nil {
+	if signal.Err() != nil {
 		return nil // stopped; the reader may still be waiting for a line
 	}
 	return sc.Err()
