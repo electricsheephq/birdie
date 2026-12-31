@@ -390,13 +390,20 @@ func TestALetterThatGotThroughInTimeIsNoNews(t *testing.T) {
 
 func TestAHolderIsntToldOfItsOwnLetters(t *testing.T) {
 	s := newBot(t)
+	if err := s.st.AddRefusal(t.Context(), bus.Refusal{At: s.now, StoppedAt: s.now, From: bus.SystemSender, To: "carol", Asked: "own"}, s.now); err != nil {
+		t.Fatal(err)
+	}
 	s.open("dave/d1")
 	s.role("second", "dave/d1")
 	s.setting("lead=15m second=60m")
 	s.nobody("bob", "b1", "carol", "hello")
 	s.pass(time.Hour, "bob/b1", "dave/d1")
 	s.quietDesk("its own letter", "bob/b1")
-	s.contains(s.letter("dave/d1"), "carol: 1 letter")
+	text := s.letter("dave/d1")
+	s.contains(text, "carol: 1 letter")
+	if strings.Contains(text, "carol/own") {
+		t.Errorf("tells of birdie's own letter:\n%s", text)
+	}
 	s.nobody("bob", "b2", "carol/api", "from another session of bob")
 	s.pass(15*time.Minute, "bob/b1")
 	s.contains(s.letter("bob/b1"), "carol/api: 1 letter", "the last from bob/b2 at")
