@@ -542,13 +542,20 @@ func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 // positionGate runs in the claim transaction so overlapping polls cannot
 // both reserve the same digest window. The age checks use the same inbox
 // predicate as the claim, including leases that have run out.
-func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where string, args []any, now time.Time) (gate string, carry bool, err error) {
+func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where string, args []any, now time.Time, waiting waitingMail) (gate string, carry bool, err error) {
 	var oldestHeld, oldestP3 sql.NullInt64
 	var ready, p0 bool
-	err = tx.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (1, 3) THEN m.created_at END),
-		MIN(CASE WHEN m.priority = 3 THEN m.created_at END),
+	// Waiting mail starts the clock for the others until the digest it would have gone with, sent or skipped.
+	held, heldArgs := `m.priority IN (1, 3)`, args
+	if waiting.seqs != "" {
+		held += ` AND NOT (m.seq IN (` + waiting.seqs + `) AND m.created_at <= (SELECT COALESCE(MAX(released_at), 0)
+			FROM inbox_releases WHERE recipient = ? AND session = ? AND digest IN (1, 2)))`
+		heldArgs = append([]any{f.Agent, f.Session, f.Agent, f.Session}, args...)
+	}
+	err = tx.QueryRowContext(ctx, `SELECT MIN(CASE WHEN `+held+` THEN m.created_at END),
+		MIN(CASE WHEN `+held+` AND m.priority = 3 THEN m.created_at END),
 		COALESCE(MAX(m.priority IN (-1, 0, 1)), 0),
-		COALESCE(MAX(m.priority = 0), 0) FROM messages m WHERE`+where, args...).Scan(&oldestHeld, &oldestP3, &ready, &p0)
+		COALESCE(MAX(m.priority = 0), 0) FROM messages m WHERE`+where, heldArgs...).Scan(&oldestHeld, &oldestP3, &ready, &p0)
 	if err != nil {
 		return "", false, err
 	}
@@ -558,37 +565,55 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 	if p0 && f.Thread == "" {
 		return "", true, nil
 	}
+	const holdP3 = " AND m.priority != 3"
 	if (f.At == bus.Boundary || f.At == bus.Turn) && (ready || !oldestP3.Valid) {
+		if !ready && waiting.seqs != "" {
+			return holdP3, false, nil
+		}
 		return "", false, nil
 	}
 	// A turn host shouldn't keep overdue mail behind the digest clock or an idle cache.
 	if f.At == bus.Turn && oldestP3.Int64 <= now.Add(-bus.HoldCeiling).UnixMilli() {
 		return "", false, nil
 	}
-	if f.At == bus.Midturn && (!oldestHeld.Valid || oldestHeld.Int64 > now.Add(-bus.Valve).UnixMilli()) {
+	valve := now.Add(-bus.Valve).UnixMilli()
+	heldLong := oldestHeld.Valid && oldestHeld.Int64 <= valve
+	waitedLong := waiting.seqs != "" && waiting.oldest <= valve
+	if f.At == bus.Midturn && !heldLong && !waitedLong {
 		return " AND m.priority IN (-1, 0)", false, nil
 	}
 
-	var lastRelease, lastDigest int64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(released_at), 0),
-		COALESCE(MAX(CASE WHEN digest THEN released_at END), 0)
-		FROM inbox_releases WHERE recipient = ? AND session = ?`, f.Agent, f.Session).Scan(&lastRelease, &lastDigest)
+	// Mail past its limit doesn't wait for a digest that was only skipped.
+	countSkipped := f.FYIWait > 0 && !waiting.expired
+	var lastRelease, lastDigest, lastSkipped, lastAny int64
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CASE WHEN digest < 2 OR (digest = 2 AND ?1) THEN released_at END), 0),
+		COALESCE(MAX(CASE WHEN digest = 1 OR (digest = 2 AND ?1) THEN released_at END), 0),
+		COALESCE(MAX(CASE WHEN digest = 2 AND ?1 THEN released_at END), 0),
+		COALESCE(MAX(released_at), 0)
+		FROM inbox_releases WHERE recipient = ?2 AND session = ?3`, countSkipped, f.Agent, f.Session).Scan(&lastRelease, &lastDigest, &lastSkipped, &lastAny)
 	if err != nil {
 		return "", false, err
 	}
 	if f.At == bus.Midturn {
-		if lastRelease == 0 || lastRelease <= now.Add(-bus.Valve).UnixMilli() {
+		if heldLong && lastRelease <= valve {
 			return "", false, nil
+		}
+		if waitedLong && lastAny <= valve {
+			// Old waiting mail joins the turn, and p1 keeps the time it has without it.
+			return fmt.Sprintf(" AND (m.priority IN (-1, 0) OR (m.seq IN (%s) AND m.created_at <= %d))", waiting.seqs, valve), false, nil
 		}
 		return " AND m.priority IN (-1, 0)", false, nil
 	}
-	const holdP3 = " AND m.priority != 3"
 	if f.At == bus.Turn {
 		var activeAt sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT MAX(active_at) FROM sessions
 			WHERE agent = ? AND id = ?`, f.Agent, f.Session).Scan(&activeAt)
 		if err != nil {
 			return "", false, err
+		}
+		if lastSkipped > activeAt.Int64 {
+			// The skipped digest would have started a turn.
+			activeAt = sql.NullInt64{Int64: lastSkipped, Valid: true}
 		}
 		warm := activeAt.Valid && activeAt.Int64 >= now.Add(-bus.CacheIdle).UnixMilli()
 		ownerAge := now.Sub(f.OwnerAt)
@@ -625,8 +650,12 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 			return "", false, nil
 		}
 		var idle bool
+		idleSince := now.Add(-bus.CacheIdle).UnixMilli()
+		if lastSkipped > idleSince {
+			return holdP3, false, nil // the skipped digest would have started a turn
+		}
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions
-			WHERE agent = ? AND id = ? AND active_at <= ?)`, f.Agent, f.Session, now.Add(-bus.CacheIdle).UnixMilli()).Scan(&idle)
+			WHERE agent = ? AND id = ? AND active_at <= ?)`, f.Agent, f.Session, idleSince).Scan(&idle)
 		if err != nil || idle {
 			return "", false, err
 		}
@@ -708,14 +737,26 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 	order, cols := "m.seq", msgCols
 	positioned := f.At != ""
 	limit := f.Limit
+	var waiting waitingMail
+	aside := false // only waiting mail goes, into a running turn
 	if positioned {
+		if waiting, err = findWaiting(ctx, tx, f, where, args, now); err != nil {
+			return nil, 0, err
+		}
 		gate, carry := "", release
 		if !release {
-			gate, carry, err = positionGate(ctx, tx, f, where, args, now)
+			gate, carry, err = positionGate(ctx, tx, f, where, args, now, waiting)
 			if err != nil {
 				return nil, 0, err
 			}
 		}
+		skip := false
+		if gate == "" && f.At != bus.Midturn {
+			if skip, err = waiting.alone(ctx, tx, where, args); err != nil {
+				return nil, 0, err
+			}
+		}
+		aside = f.At == bus.Midturn && gate != ""
 		where += gate
 		if !release && f.Thread == "" {
 			delay, err := s.settleDelay(ctx, tx, f, where, args, now)
@@ -725,6 +766,12 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 				}
 				return nil, delay, err
 			}
+		}
+		if skip {
+			if _, err := reserveRelease(ctx, tx, f, skippedDigest, now); err != nil {
+				return nil, 0, err
+			}
+			return []bus.Message{}, wake, tx.Commit()
 		}
 		if carry {
 			// A carry can exceed the normal batch size, but even tiny
@@ -737,6 +784,10 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 				WHEN json_extract(m.meta, '$.kind') = 'status'
 				 AND json_extract(m.meta, '$.state') IN ('blocked', 'failing') THEN 2
 				ELSE 3 END, m.seq`
+		}
+		if waiting.seqs != "" {
+			// It takes only the room that other mail leaves.
+			order = "m.seq IN (" + waiting.seqs + "), " + order
 		}
 		cols = strings.Replace(msgCols, "m.content", digestContent, 1)
 	}
@@ -814,12 +865,14 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		if ((positioned || release) && m.Priority == "p3") || (f.At == bus.Midturn && m.Priority == "p1") {
 			// Keep earlier reservations even when an expired member rides
 			// with another claim. Returning that claim cancels only its own.
-			result, err := tx.ExecContext(ctx, `INSERT INTO inbox_releases (recipient, session, digest, released_at)
-				VALUES (?, ?, ?, ?)`, f.Agent, f.Session, m.Priority == "p3", now.UnixMilli())
-			if err != nil {
-				return nil, 0, err
+			kind := 0
+			switch {
+			case aside && m.Priority == "p3":
+				kind = asideRelease
+			case m.Priority == "p3":
+				kind = 1
 			}
-			releaseID, err = result.LastInsertId()
+			releaseID, err = reserveRelease(ctx, tx, f, kind, now)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -832,11 +885,22 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		}
 	}
 	if reserved {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_releases WHERE released_at <= ?`, now.Add(-max(bus.Valve, bus.MaxDigest)).UnixMilli()); err != nil {
+		// Waiting mail needs the digest it was left out of for as long as it can wait. Every other
+		// rule ignores rows older than MaxDigest.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_releases WHERE released_at <= ?`, now.Add(-bus.HoldCeiling).UnixMilli()); err != nil {
 			return nil, 0, err
 		}
 	}
 	return out, 0, tx.Commit()
+}
+
+func reserveRelease(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, kind int, now time.Time) (int64, error) {
+	result, err := tx.ExecContext(ctx, `INSERT INTO inbox_releases (recipient, session, digest, released_at)
+		VALUES (?, ?, ?, ?)`, f.Agent, f.Session, kind, now.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
 }
 
 const contentSize = `length(CAST(m.content AS BLOB))`
@@ -972,8 +1036,16 @@ func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now tim
 	}
 	defer tx.Rollback()
 	where, args := inboxWhere(f, now)
-	gate, _, err := positionGate(ctx, tx, f, where, args, now)
-	return gate == "", err
+	waiting, err := findWaiting(ctx, tx, f, where, args, now)
+	if err != nil {
+		return false, err
+	}
+	gate, _, err := positionGate(ctx, tx, f, where, args, now, waiting)
+	if err != nil || gate != "" || f.At == bus.Midturn {
+		return err == nil && gate == "", err
+	}
+	alone, err := waiting.alone(ctx, tx, where, args)
+	return !alone, err
 }
 
 func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (bus.InboxCounts, error) {

@@ -375,6 +375,9 @@ type ClaimFilter struct {
 	DeadlineShown          bool
 	// RespectHold applies the session's focus hold.
 	RespectHold bool
+	// FYIWait is the session's fyi_wait, or zero, and Owners are the agents whose mail it never holds.
+	FYIWait time.Duration
+	Owners  []string
 	// Unpinned also takes messages not pinned to any session.
 	Unpinned bool
 	// Orphans, with Unpinned, also takes messages pinned to a session that is
