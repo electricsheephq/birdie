@@ -287,6 +287,14 @@ func TestAStoppedSessionKeepsItsOwnNote(t *testing.T) {
 	s.quietDesk("and nothing more when it is back", "alice/a1", "dave/d1")
 }
 
+func TestASilentSessionIsLeftToTheHeldNotice(t *testing.T) {
+	s := newShop(t)
+	s.open("alice/a1", "bob/b1")
+	s.write("alice/a1", "bob/b1", "p1", "one")
+	s.minutes(70, "alice/a1") // bob's session no longer reports
+	s.quietDesk("a silent session", "alice/a1")
+}
+
 func TestASenderLearnsWhoReads(t *testing.T) {
 	s := newShop(t)
 	open := []string{"alice/a1", "bob/b0", "bob/b1", "bob/b2", "bob/b3", "bob/b4", "bob/b5", "bob/b6", "carol/c1"}
