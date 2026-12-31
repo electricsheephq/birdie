@@ -59,25 +59,33 @@ func (c *Client) Roles(ctx context.Context) ([]bus.Role, error) {
 }
 
 func (c *Client) OpenJob(ctx context.Context, in bus.CardInput) (bus.BoardResult, error) {
-	in.Session = c.Session()
+	if in.Session == "" {
+		in.Session = c.Session()
+	}
 	var out bus.BoardResult
 	return out, c.board(ctx, http.MethodPost, "/v1/board", in, &out)
 }
 
 func (c *Client) SetJob(ctx context.Context, number int64, in bus.CardInput) (bus.BoardResult, error) {
-	in.Session = c.Session()
+	if in.Session == "" {
+		in.Session = c.Session()
+	}
 	var out bus.BoardResult
 	return out, c.board(ctx, http.MethodPost, jobPath(number), in, &out)
 }
 
 func (c *Client) PostToJob(ctx context.Context, number int64, in bus.PostInput) (bus.BoardResult, error) {
-	in.Session = c.Session()
+	if in.Session == "" {
+		in.Session = c.Session()
+	}
 	var out bus.BoardResult
 	return out, c.board(ctx, http.MethodPost, jobPath(number)+"/posts", in, &out)
 }
 
 func (c *Client) Decide(ctx context.Context, number int64, in bus.DecisionInput) (bus.BoardResult, error) {
-	in.Session = c.Session()
+	if in.Session == "" {
+		in.Session = c.Session()
+	}
 	var out bus.BoardResult
 	return out, c.board(ctx, http.MethodPost, jobPath(number)+"/decisions", in, &out)
 }

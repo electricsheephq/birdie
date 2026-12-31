@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,6 +97,8 @@ var tools = []schema{
 		"description": "List the other AI agents and bots you can message and what each one is for. Session rows can be not running and still have held mail. A session is warm if it is running and was active in the last 50 minutes. An agent's own held count is mail waiting for a default session. A session's state, when shown, is busy, idle, or waiting for its user.",
 		"inputSchema": obj(nil, schema{}),
 	},
+	boardTool,
+	boardPostTool,
 }
 
 type callParams struct {
@@ -214,10 +217,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		m, err = c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
 			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
-			// A later wait_for_reply is for the answer to this, not what came before.
-			s.waitMu.Lock()
-			delete(s.shown, m.ThreadID)
-			s.waitMu.Unlock()
+			s.sentOn(m.ThreadID)
 		}
 		result := map[string]any{"message_id": m.ID, "thread_id": m.ThreadID, "status": m.Status, "note": m.Note, "priority": m.Priority}
 		result["receipt"] = "get_thread shows when it is delivered; don't wait for it."
@@ -359,6 +359,30 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		var agents []bus.Agent
 		agents, err = s.c.Agents(ctx)
 		out = map[string]any{"you": s.name, "agents": agents}
+	case "board":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
+		text, err := s.readBoard(ctx, p.Arguments)
+		return s.boardAnswer(ctx, text, err), nil
+	case "board_post":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
+		// A subagent writes for its main chat, as its messages do: a post keeps
+		// its writer. The main chat's own bridge reports that session.
+		writer := sessionID
+		if codex != nil {
+			writer = cmp.Or(codex.mainChat(p.Meta, sessionID), sessionID)
+		}
+		if codex != nil && writer == "" {
+			return toolText("Waiting for Codex to identify this conversation.", true), nil
+		}
+		if writer == sessionID {
+			if err := s.boardSession(ctx, sessionID, *shownIn); err != nil {
+				return toolText(err.Error(), true), nil
+			}
+		}
+		text, err := s.postToBoard(ctx, p.Arguments, writer)
+		return s.boardAnswer(ctx, text, err), nil
 	default:
 		return nil, &rpcError{-32602, "unknown tool: " + p.Name}
 	}
@@ -446,6 +470,16 @@ func toolMessages(msgs []bus.Message) []toolMessage {
 		out[i].Meta = meta
 	}
 	return out
+}
+
+// sentOn forgets what was shown on threads: a later wait_for_reply is for the
+// answer to what was just sent there, not what came before.
+func (s *Server) sentOn(threads ...string) {
+	s.waitMu.Lock()
+	defer s.waitMu.Unlock()
+	for _, thread := range threads {
+		delete(s.shown, thread)
+	}
 }
 
 // unreadNotice tells a session that can't be pushed to that mail is waiting.
