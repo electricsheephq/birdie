@@ -207,7 +207,9 @@ an hour. The notice names all of its letters there, and there is at most one an
 hour for each sending session and place. A p3 letter never causes either. The
 hour starts after a focus hold, and leaves out the last time the machine slept or
 birdie was stopped. Birdie sends nothing again and moves nothing. A session that
-has stopped has its own note and notice (see above).
+has stopped has its own note and notice (see above). The notice needs a sender
+with a session, so `birdie send` gets none, and both are only for recipients that
+fetch their mail, not for webhook and ACP agents.
 
 **Waiting limits.** A message sent as `kind=question` goes at least as p1,
 because someone is waiting on the answer. A p3 for a Hermes conversation goes
