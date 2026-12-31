@@ -54,7 +54,7 @@ const (
 	// What a session is doing, when its agent says. Most agents don't, and
 	// their sessions have no state.
 	StateBusy    = "busy"    // working on a turn
-	StateIdle    = "idle"    // finished, until its user types again
+	StateIdle    = "idle"    // finished, until its user types again; a background subagent may still work
 	StateWaiting = "waiting" // stopped mid-turn until its user answers, as at a permission prompt
 )
 
