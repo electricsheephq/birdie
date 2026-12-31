@@ -520,16 +520,21 @@ type codexHost struct {
 	mu     sync.Mutex
 	thread string
 
-	root   string             // unbound: the chat whose subagent made the last call
-	mains  map[string]string  // the main chat of each subagent that made a call
-	retry  backoff            // after a failed queue or read, until a read works
-	urgent map[string]backoff // p0s whose push failed, by message id
-	seen   int                // urgent mail that isn't news (see news)
+	root     string             // unbound: the chat whose subagent made the last call
+	mains    map[string]string  // the main chat of each subagent that made a call
+	retry    backoff            // after a failed queue or read, until a read works
+	urgent   map[string]backoff // p0s whose push failed, by message id
+	seen     int                // urgent mail that isn't news (see news)
+	newestP0 int64              // when the newest p0 claimed was sent
 }
 
 func (h *codexHost) current() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.currentLocked()
+}
+
+func (h *codexHost) currentLocked() string {
 	if h.neutral || h.thread != "" {
 		return h.thread
 	}
@@ -665,19 +670,27 @@ func (h *codexHost) queue(ctx context.Context, session, text string) error {
 	return nil
 }
 
-func (h *codexHost) Observe(meta json.RawMessage) {
-	id, sub := codexConversation(meta)
+func (h *codexHost) Observe(meta json.RawMessage) { h.bind(meta, false) }
+
+// bind makes the bridge serve the conversation that made a call. A hook can be
+// late, so it doesn't switch a bridge that a call has bound to another one, and
+// bind returns false. It can still tell that the bridge is a subagent's, if that
+// was bound by its own thread id. Calls overlap, so all of this is one step.
+func (h *codexHost) bind(meta json.RawMessage, hook bool) bool {
+	id, thread, sub := codexCaller(meta)
 	if id == "" {
-		return
+		return false
 	}
-	cur := h.current()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if hook && h.thread != "" && h.thread != id && !(sub && h.thread == thread) {
+		return false
+	}
 	// A subagent can use its root chat's bridge. On a bridge of its own it must
 	// not bind, also when a call named only its own thread before: two bridges
 	// would remind one chat, and the first to exit end it.
 	h.root = ""
-	switch session, thread := codexIDs(meta); {
+	switch session, _ := codexIDs(meta); {
 	case sub && h.mains == nil:
 		h.mains = map[string]string{thread: id}
 	case sub:
@@ -685,11 +698,12 @@ func (h *codexHost) Observe(meta json.RawMessage) {
 	case session != "":
 		delete(h.mains, id) // it says that it is a main chat
 	}
-	if sub && cur != id {
+	if sub && h.currentLocked() != id {
 		h.root = id
 	} else {
 		h.thread = id
 	}
+	return true
 }
 
 // mainChat is the main chat a call belongs to: the one it names, else that of
@@ -708,10 +722,17 @@ func (h *codexHost) mainChat(meta json.RawMessage, session string) string {
 // codexConversation is the root conversation that made a call, and whether the
 // call came from one of its subagents, whose thread id differs.
 func codexConversation(meta json.RawMessage) (id string, sub bool) {
-	session, thread := codexIDs(meta)
-	return cmp.Or(session, thread), session != "" && thread != "" && session != thread
+	id, _, sub = codexCaller(meta)
+	return id, sub
 }
 
+// codexCaller is codexConversation with the thread that made the call.
+func codexCaller(meta json.RawMessage) (id, thread string, sub bool) {
+	session, thread := codexIDs(meta)
+	return cmp.Or(session, thread), thread, session != "" && thread != "" && session != thread
+}
+
+// codexIDs is what a call says about itself; either can be missing.
 func codexIDs(meta json.RawMessage) (session, thread string) {
 	var m struct {
 		Turn struct {

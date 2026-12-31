@@ -5,10 +5,12 @@ package mcpserver
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"birdie/internal/bus"
@@ -432,3 +434,60 @@ func TestOtherHostsGetLongMailAndThreadsWhole(t *testing.T) {
 type pinnedHost struct{ Host }
 
 func (pinnedHost) Session() SessionInfo { return SessionInfo{ID: "desk"} }
+
+// Any HTTP sender can add metadata. Much of it, each value short, must not
+// leave a page without room for the text.
+func TestShortMetadataThatFillsAPageIsReadOnWithTheText(t *testing.T) {
+	for name, content := range map[string]string{"long": dense("big", 30_000), "short": "a short text"} {
+		t.Run(name, func(t *testing.T) {
+			c := newCodexChat(t, HostOptions{})
+			want := map[string]string{}
+			for i := range 60 {
+				want[fmt.Sprintf("key%02d", i)] = dense(fmt.Sprint("v", i), 200)
+			}
+			want["escaped"] = strings.Repeat("\x01", 200) // six times as long in JSON
+			want[strings.Repeat("k", 12_000)] = "a long key"
+			m, err := c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/desk", Content: content, Priority: "p1", Meta: want})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.advance(bus.Coalesce + time.Second)
+			part := c.page(readInbox).Messages[0]
+			c.want(m, bus.StatusDelivered)
+			whole, kept := part.Content, part.Meta
+			for reads := 0; part.Pointer != ""; reads++ {
+				if reads == 30 {
+					t.Fatal("no end")
+				}
+				part = c.page(readOn(m.ThreadID, m.ID, len(whole))).Messages[0]
+				if part.Content == "" {
+					t.Fatal("no progress")
+				}
+				if !maps.Equal(part.Meta, kept) {
+					t.Fatal("the pages don't agree on what joined the text")
+				}
+				whole += part.Content
+			}
+			if !strings.HasPrefix(whole, content) {
+				t.Fatal("the parts don't add up to the message")
+			}
+			for k, v := range want {
+				in := kept[k]
+				if joined := strings.Contains(whole, k+":\n"+v); joined == (in == v) {
+					t.Fatalf("%.20s: in the text %v, in the metadata %v", k, joined, in == v)
+				}
+			}
+		})
+	}
+}
+
+func TestAnOffsetInsideACharacterStartsWithThatCharacter(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	m := c.send("p1", "🐦"+strings.Repeat("a", 15_000)+"é")
+	for offset, want := range map[int]string{0: "🐦", 1: "🐦", 3: "🐦", 4: "a", 15_004: "é", 15_005: "é", 15_006: "", 20_000: ""} {
+		got := c.page(readOn(m.ThreadID, m.ID, offset)).Messages[0].Content
+		if !strings.HasPrefix(got, want) || want == "" && got != "" || strings.ContainsRune(got, utf8.RuneError) {
+			t.Fatalf("offset %d starts with %.12q, want %q", offset, got, want)
+		}
+	}
+}

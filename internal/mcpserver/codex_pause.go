@@ -82,12 +82,14 @@ func (h *codexHost) urgentState(id string) (failed, due bool) {
 
 // news reports whether a claim during the pause can find a p0 to show, new or
 // due again. Any other would take mail only to give it back. n counts urgent
-// mail. An old daemon doesn't (-1), so there each claim is worth a try.
+// mail. An old daemon doesn't (-1), so there each claim is worth a try. The
+// count stays the same when a new p0 takes the place of a letter read by
+// someone else, so the time of the newest one tells too.
 func (s *Server) news(ctx context.Context, h *codexHost) (n int, ok bool, err error) {
-	n, err = s.c.Urgent(ctx)
+	n, newest, err := s.c.Urgent(ctx)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	ok = n < 0 || n > h.seen
+	ok = n < 0 || n > h.seen || newest > h.newestP0
 	h.seen = min(h.seen, n)
 	for _, b := range h.urgent {
 		ok = ok || b.over()
@@ -96,7 +98,9 @@ func (s *Server) news(ctx context.Context, h *codexHost) (n int, ok bool, err er
 }
 
 // looked notes for news what a claim left waiting: what it gave back, and what
-// of n it didn't take. A due p0 that wasn't there was read some other way.
+// of n it didn't take. A due p0 that wasn't there was read some other way,
+// unless the claim was cut. P0s come first, so a claim with other mail has them
+// all, and so has one with all n.
 func (h *codexHost) looked(msgs, given []bus.Message, n int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -105,8 +109,16 @@ func (h *codexHost) looked(msgs, given []bus.Message, n int) {
 	if len(msgs) > 0 || n == 0 {
 		h.seen = max(urgent, n-len(msgs)+len(given))
 	}
+	whole := n > 0 && len(msgs) >= n
+	for _, m := range msgs {
+		if m.Priority == "p0" {
+			h.newestP0 = max(h.newestP0, m.CreatedAt.UnixMilli())
+		} else {
+			whole = true
+		}
+	}
 	maps.DeleteFunc(h.urgent, func(id string, b backoff) bool {
-		return len(msgs) > 0 && b.over() && !slices.ContainsFunc(msgs, func(m bus.Message) bool { return m.ID == id })
+		return whole && len(msgs) > 0 && b.over() && !slices.ContainsFunc(msgs, func(m bus.Message) bool { return m.ID == id })
 	})
 }
 

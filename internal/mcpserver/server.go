@@ -507,7 +507,11 @@ func (s *Server) giveToRoot(ctx context.Context, id, root string) error {
 	for _, a := range agents {
 		for _, r := range a.Sessions {
 			if a.Name == s.name && r.ID == root && r.Running {
-				_, err = s.c.ReportSessionState(ctx, root, bus.SessionInput{Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Tier: r.Tier, State: r.State, ActiveAt: r.ActiveAt, Replaces: id})
+				_, err = s.c.ReportSessionState(ctx, root, bus.SessionInput{Name: r.Name, Cwd: r.Cwd, Branch: r.Branch, Tier: r.Tier, State: r.State, ActiveAt: r.ActiveAt, Replaces: id, IfRunning: true})
+				var refused *client.APIError
+				if errors.As(err, &refused) && refused.Code == bus.RecipientSessionEnded {
+					return s.c.EndSession(ctx, id) // root stopped meanwhile
+				}
 				return err
 			}
 		}
@@ -1108,6 +1112,15 @@ func (s *Server) removeWaiter(thread string, ch chan bus.Message) {
 func (s *Server) waitForReply(ctx context.Context, thread string, timeout time.Duration, pushing bool, conv uint64) (msgs, took []bus.Message, err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// Taking mail ends a Codex bridge's pause, also mail that the pump took for
+	// this call, but only at the end: the pump goes on meanwhile, and what fails
+	// there still counts. A wait without mail doesn't, or a chat that waits again
+	// and again would undo the pause.
+	defer func() {
+		if h, codex := s.currentHost().(*codexHost); codex && len(took) > 0 && err == nil {
+			h.recovered()
+		}
+	}()
 	if !pushing {
 		seen := s.newBatch(ctx)
 		for {

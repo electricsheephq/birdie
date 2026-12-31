@@ -244,7 +244,9 @@ func TestUrgentUnreadCountsOnlyClaimablePriorityMailForTheSession(t *testing.T) 
 		t.Fatal(err)
 	}
 	claim(send("bob/desk", "p1"))
+	sentAt := int(now.UnixMilli())
 	send("bob/desk", "p0")
+	now = now.Add(time.Second)
 	send("bob/desk", "p1")
 	send("bob/desk", "p3")
 	send("bob/desk", "")
@@ -261,10 +263,10 @@ func TestUrgentUnreadCountsOnlyClaimablePriorityMailForTheSession(t *testing.T) 
 		}
 	}
 	check("", map[string]int{"unread": 4})
-	check("&urgent=1", map[string]int{"unread": 4, "urgent": 3})
+	check("&urgent=1", map[string]int{"unread": 4, "urgent": 3, "newest_p0": sentAt})
 	now = now.Add(time.Minute)
-	check("&urgent=1", map[string]int{"unread": 5, "urgent": 4})
-	check("&urgent=1", map[string]int{"unread": 5, "urgent": 4})
+	check("&urgent=1", map[string]int{"unread": 5, "urgent": 4, "newest_p0": sentAt})
+	check("&urgent=1", map[string]int{"unread": 5, "urgent": 4, "newest_p0": sentAt})
 }
 
 type failedInboxWriter struct {

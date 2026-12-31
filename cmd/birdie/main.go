@@ -74,6 +74,7 @@ Usage:
   birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--replaces D]
   birdie board decide N --message MSG_ID [--replaces D]
   birdie role set NAME ADDRESS | rm NAME [--db PATH]
+  birdie closed-notice [ROLE=15m ... | off] [--db PATH]
   birdie version
 
 Each agent's token is stored in %s/<name> (mode 0600).
@@ -136,6 +137,8 @@ func main() {
 		err = boardCmd(ctx, args, os.Stdout)
 	case "role":
 		err = roleCmd(ctx, args, os.Stdout)
+	case "closed-notice":
+		err = closedNoticeCmd(ctx, args, os.Stdout)
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -308,7 +311,7 @@ func runMCP(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	channel := fs.Bool("channel", false, "if a Claude Code session has no inbox socket, push through a development channel instead")
 	serverName := fs.String("server-name", "birdie", "MCP server name for Codex reminders or Claude Code channels")
-	neutral := fs.Bool("neutral-name", false, "Codex only: wait for thread metadata and omit the working directory and branch")
+	neutral := fs.Bool("neutral-name", false, "Codex only: wait for thread metadata and omit the working directory and branch; needs a --server-name other than birdie")
 	noPush := fs.Bool("no-push", false, "don't put incoming messages into the session; they wait for check_inbox")
 	c, name, _, err := agentClient(fs, args)
 	if err != nil {
@@ -316,7 +319,7 @@ func runMCP(ctx context.Context, args []string) error {
 	}
 	logger := log.New(os.Stderr, "birdie mcp: ", log.LstdFlags)
 	if *neutral && !bus.ValidName(*serverName) {
-		return errors.New("--neutral-name needs a valid lowercase server name")
+		return errors.New("--neutral-name needs a lowercase server name other than birdie, for example: --neutral-name --server-name shared_bus")
 	}
 	if *neutral && *channel {
 		return errors.New("--neutral-name is for Codex, without --channel")

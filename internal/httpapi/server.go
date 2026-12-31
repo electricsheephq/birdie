@@ -159,9 +159,12 @@ func (s *server) unread(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		s.fail(w, err)
 		return
 	}
-	reply := map[string]int{"unread": counts.Unread}
+	reply := map[string]int64{"unread": int64(counts.Unread)}
 	if query.Get("urgent") == "1" {
-		reply["urgent"] = counts.Urgent
+		reply["urgent"] = int64(counts.Urgent)
+		if counts.NewestP0 > 0 {
+			reply["newest_p0"] = counts.NewestP0
+		}
 	}
 	writeJSON(w, http.StatusOK, reply)
 }
