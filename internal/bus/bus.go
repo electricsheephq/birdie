@@ -384,6 +384,9 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	}
 	var liveSince time.Time
 	if in.IfRunning {
+		if in.Replaces == "" || in.Replaces == id {
+			return fmt.Errorf("%w: if_running only goes with replaces, naming another session", ErrInvalid)
+		}
 		liveSince = now.Add(-SessionTTL)
 	} else if err := b.store.UpsertSession(ctx, s); err != nil {
 		return err
