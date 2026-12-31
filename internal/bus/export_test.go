@@ -19,6 +19,9 @@ func (b *Bus) Sweep(ctx context.Context) error {
 	return errors.Join(b.wakeLetters(ctx), b.tellClosed(ctx), b.tellUnread(ctx), b.tellSlept(ctx))
 }
 
+// WakeLetters runs what the bus does every few seconds for letters that sleep.
+func (b *Bus) WakeLetters(ctx context.Context) error { return b.wakeLetters(ctx) }
+
 // WatchWakeups lets a test detect a wake even when there's no mail to take.
 func (b *Bus) WatchWakeups(agent string) (<-chan struct{}, func()) {
 	ch := b.subscribe(agent)

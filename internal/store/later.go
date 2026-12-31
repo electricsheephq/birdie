@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS sleeps (
 	woke_at    INTEGER NOT NULL, -- 0 while it sleeps
 	notice_id  TEXT NOT NULL,    -- '' after it woke: its reader had answered
 	told       INTEGER NOT NULL, -- the sender knows that the reader closed before taking the notice
+	refused    INTEGER NOT NULL, -- calls after the last sleep it may have
 	PRIMARY KEY (message_id, number)
 );
 CREATE INDEX IF NOT EXISTS sleeps_due ON sleeps(woke_at, wake_at);
@@ -41,9 +42,9 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, forget time.Time, c
 		var slept, wake, woke int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT name FROM sessions WHERE agent = m.sender AND id = m.from_session), ''),
 				EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.in_reply_to = m.id AND r.sender = m.recipient AND r.from_session = m.taken_by),
-				COALESCE(z.number, 0), COALESCE(z.slept_at, 0), COALESCE(z.wake_at, 0), COALESCE(z.woke_at, 0), COALESCE(z.notice_id, ''), COALESCE(z.told, 0)
+				COALESCE(z.number, 0), COALESCE(z.slept_at, 0), COALESCE(z.wake_at, 0), COALESCE(z.woke_at, 0), COALESCE(z.notice_id, ''), COALESCE(z.told, 0), COALESCE(z.refused, 0)
 			FROM messages m LEFT JOIN sleeps z ON z.message_id = m.id WHERE m.id = ? ORDER BY z.number DESC LIMIT 1`, id).
-			Scan(&l.FromName, &l.Answered, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told); err != nil {
+			Scan(&l.FromName, &l.Answered, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told, &l.Refused); err != nil {
 			return err
 		}
 		l.SleptAt, l.WakeAt, l.WokeAt = unixMilli(slept), unixMilli(wake), unixMilli(woke)
@@ -60,8 +61,8 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, forget time.Time, c
 		if !l.WokeAt.IsZero() {
 			woke = l.WokeAt.UnixMilli()
 		}
-		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO sleeps (message_id, number, slept_at, wake_at, woke_at, notice_id, told) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			id, l.Number, l.SleptAt.UnixMilli(), l.WakeAt.UnixMilli(), woke, l.Notice, l.Told)
+		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO sleeps (message_id, number, slept_at, wake_at, woke_at, notice_id, told, refused) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, l.Number, l.SleptAt.UnixMilli(), l.WakeAt.UnixMilli(), woke, l.Notice, l.Told, l.Refused)
 		return err
 	})
 }

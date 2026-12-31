@@ -1,0 +1,506 @@
+package bus_test
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"birdie/internal/bus"
+)
+
+// newDesk is a shop where alice writes to bob, whose session b1 holds the role
+// lead and may put letters to sleep.
+func newDesk(t *testing.T) *shop {
+	t.Helper()
+	s := newShop(t)
+	addAgent(t, s.st, "me", nil)
+	s.open("alice/a1", "bob/b1")
+	s.role("lead", "bob/b1")
+	s.allow("lead")
+	return s
+}
+
+func (s *shop) allow(roles string) {
+	s.Helper()
+	if err := s.st.SetState(s.Context(), bus.LaterKey, roles); err != nil {
+		s.Fatal(err)
+	}
+}
+
+// letter sends one from alice to bob/b1, who reads it.
+func (s *shop) letter(in bus.SendInput) bus.Message {
+	s.Helper()
+	in.To, in.FromSession = "bob/b1", "a1"
+	if in.Content == "" {
+		in.Content = "Please look at the guide\nsecond line"
+	}
+	m, err := s.b.Send(s.Context(), "alice", in)
+	if err != nil {
+		s.Fatal(err)
+	}
+	s.take("bob/b1")
+	return m
+}
+
+func (s *shop) take(session string) []bus.Message {
+	s.Helper()
+	agent, id, _ := strings.Cut(session, "/")
+	got := take(s.T, s.b, agent, id)
+	for _, m := range got {
+		if err := s.b.Ack(s.Context(), agent, m.ID, m.LeaseUntil); err != nil {
+			s.Fatal(err)
+		}
+	}
+	return got
+}
+
+func forMinutes(n float64) bus.LaterInput { return bus.LaterInput{Minutes: &n} }
+
+func (s *shop) sleep(id string, in bus.LaterInput, want string) {
+	s.Helper()
+	if text, err := s.b.Later(s.Context(), "bob", "b1", id, in); err != nil || !strings.Contains(text, want) {
+		s.Fatalf("later = %q, %v; want %q", text, err, want)
+	}
+}
+
+func (s *shop) refused(id string, in bus.LaterInput, kind error, want string) {
+	s.Helper()
+	before := s.count("sleeps")
+	if text, err := s.b.Later(s.Context(), "bob", "b1", id, in); !errors.Is(err, kind) || !strings.Contains(err.Error(), want) {
+		s.Fatalf("later = %q, %v; want %q", text, err, want)
+	}
+	if n := s.count("sleeps"); n != before {
+		s.Errorf("%q: a refusal left %d sleeps, from %d", want, n, before)
+	}
+}
+
+// back lets time go by and returns what came back to bob.
+func (s *shop) back(d time.Duration) []bus.Message {
+	s.Helper()
+	s.pass(d, "alice/a1", "bob/b1")
+	return s.notices("bob/b1")
+}
+
+func (s *shop) clock(d time.Duration) string { return s.now.Add(d).Local().Format("15:04") }
+
+func TestOnlyASessionWithAChosenRoleMayPutLettersToSleep(t *testing.T) {
+	s := newDesk(t)
+	m := s.letter(bus.SendInput{})
+	const off = "later isn't switched on for this session"
+	for name, change := range map[string]func(){
+		"never set":     func() { s.allow("") },
+		"another role":  func() { s.allow("second") },
+		"role moved on": func() { s.role("lead", "alice/a1") },
+	} {
+		change()
+		s.refused(m.ID, bus.LaterInput{}, bus.ErrForbidden, off)
+		// It says nothing about the letter either.
+		s.refused("msg_none", bus.LaterInput{}, bus.ErrForbidden, off)
+		s.allow("lead")
+		s.role("lead", "bob/b1")
+		t.Log(name)
+	}
+	s.open("bob/b2")
+	if _, err := s.b.Later(t.Context(), "bob", "b2", m.ID, bus.LaterInput{}); !errors.Is(err, bus.ErrForbidden) {
+		t.Errorf("another session of the agent: %v", err)
+	}
+	if _, err := s.b.Later(t.Context(), "bob", "", m.ID, bus.LaterInput{}); !errors.Is(err, bus.ErrForbidden) {
+		t.Errorf("no session: %v", err)
+	}
+	s.sleep(m.ID, bus.LaterInput{}, "until "+s.clock(20*time.Minute))
+}
+
+func TestSomeLettersCantSleep(t *testing.T) {
+	s := newDesk(t)
+	in := func(d time.Duration) string { return s.now.Add(d).Format(time.RFC3339) }
+	pause := bus.LaterInput{Until: bus.NextPause}
+	for _, tc := range []struct {
+		letter bus.SendInput
+		in     bus.LaterInput
+		want   string // "" if it may
+	}{
+		{bus.SendInput{Priority: "p0"}, bus.LaterInput{}, "a p0 can't sleep"},
+		{bus.SendInput{Kind: "incident", Priority: "p1"}, bus.LaterInput{}, "an incident can't sleep"},
+		{bus.SendInput{Meta: map[string]string{bus.BoardRingKey: "7"}}, bus.LaterInput{}, "a ring from the board can't sleep"},
+		{bus.SendInput{ProceedAt: in(15 * time.Minute)}, bus.LaterInput{}, "its sender goes ahead at "},
+		{bus.SendInput{ProceedAt: in(15 * time.Minute)}, forMinutes(5), ""},
+		{bus.SendInput{ProceedAt: in(3 * time.Hour)}, bus.LaterInput{}, ""},
+		{bus.SendInput{ProceedAt: in(3 * time.Hour)}, pause, "its sender goes ahead at "},
+	} {
+		m := s.letter(tc.letter)
+		if tc.want == "" {
+			s.sleep(m.ID, tc.in, "It sleeps until ")
+		} else {
+			s.refused(m.ID, tc.in, bus.ErrInvalid, tc.want)
+		}
+	}
+	mine, err := s.b.Send(t.Context(), "me", bus.SendInput{To: "bob/b1", Content: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.take("bob/b1")
+	s.refused(mine.ID, bus.LaterInput{}, bus.ErrInvalid, "your user wrote it")
+	s.sleep(s.letter(bus.SendInput{}).ID, pause, "It comes back with your next digest")
+	notice := s.notices("bob/b1")
+	if len(notice) != 1 {
+		t.Fatalf("got %+v", notice)
+	}
+	s.refused(notice[0].ID, bus.LaterInput{}, bus.ErrInvalid, "a notice from birdie can't sleep")
+
+	m := s.letter(bus.SendInput{})
+	for _, bad := range []bus.LaterInput{forMinutes(0), forMinutes(4.9), forMinutes(121), forMinutes(-5)} {
+		s.refused(m.ID, bad, bus.ErrInvalid, "minutes must be from 5 to 120")
+	}
+	both := forMinutes(5)
+	both.Until = bus.NextPause
+	s.refused(m.ID, both, bus.ErrInvalid, "give minutes, or until")
+	s.refused(m.ID, bus.LaterInput{Until: "15:30"}, bus.ErrInvalid, "give minutes, or until")
+}
+
+func TestAnUnknownLetterAndSomebodyElsesGetTheSameAnswer(t *testing.T) {
+	s := newDesk(t)
+	s.open("bob/b2", "carol/c1")
+	foreign := map[string]string{"unknown": "msg_none"}
+	for name, to := range map[string]string{"another agent's": "carol/c1", "another session's": "bob/b2", "not delivered yet": "bob/b1"} {
+		m, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: to, FromSession: "a1", Priority: "p0", Content: "secret"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if to != "bob/b1" {
+			s.take(to)
+		}
+		foreign[name] = m.ID
+	}
+	for name, id := range foreign {
+		_, err := s.b.Later(t.Context(), "bob", "b1", id, bus.LaterInput{})
+		if want := fmt.Sprintf("not found: no letter %q was delivered to this session", id); err == nil || err.Error() != want {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestALetterSleepsTwiceAndTheThirdCallsAreCounted(t *testing.T) {
+	s := newDesk(t)
+	m := s.letter(bus.SendInput{Priority: "p1"})
+	for n := 1; n <= 2; n++ {
+		s.sleep(m.ID, bus.LaterInput{}, fmt.Sprintf("until %s and then comes back by itself, unless you answer it before. This is sleep %d of 2.", s.clock(20*time.Minute), n))
+		if got := s.back(19 * time.Minute); len(got) != 0 {
+			t.Fatalf("too early: %+v", got)
+		}
+		got := s.back(time.Minute)
+		if len(got) != 1 || got[0].Priority != "p1" || got[0].ThreadID != m.ThreadID || got[0].InReplyTo != m.ID || got[0].ToSession != "b1" || got[0].Meta["notice"] != "slept" {
+			t.Fatalf("sleep %d: %+v", n, got)
+		}
+		s.contains(got[0].Content, fmt.Sprintf("Back from sleep %d of 2", n), "from alice/desk#a1", `"Please look at the guide"`, "in_reply_to "+m.ID, "get_thread with thread_id "+m.ThreadID)
+		if strings.Contains(got[0].Content, "second line") || strings.Contains(got[0].Content, "or say no") != (n == 2) {
+			t.Errorf("sleep %d: %s", n, got[0].Content)
+		}
+		if got := s.back(3 * time.Hour); len(got) != 0 {
+			t.Fatalf("it came back again: %+v", got)
+		}
+	}
+	s.refused(m.ID, bus.LaterInput{}, bus.ErrInvalid, "this letter has slept twice: answer it, hand it to somebody by name, or say no")
+	s.refused(m.ID, bus.LaterInput{Until: bus.NextPause}, bus.ErrInvalid, "slept twice")
+	var refused, woke int
+	if err := s.query(`SELECT SUM(refused), SUM(woke_at > 0) FROM sleeps`, &refused, &woke); err != nil || refused != 2 || woke != 2 {
+		t.Errorf("refused %d times, woke %d times, %v", refused, woke, err)
+	}
+}
+
+func TestCallingAgainWhileItSleepsOnlyChangesTheTime(t *testing.T) {
+	s := newDesk(t)
+	m := s.letter(bus.SendInput{})
+	first := s.now
+	s.sleep(m.ID, forMinutes(120), "until "+s.clock(2*time.Hour))
+	s.sleep(m.ID, forMinutes(30), "until "+s.clock(30*time.Minute))
+	s.now = s.now.Add(20 * time.Minute)
+	last := "until " + first.Add(2*time.Hour).Local().Format("15:04")
+	s.sleep(m.ID, forMinutes(110), last)
+	s.sleep(m.ID, forMinutes(5), "This is sleep 1 of 2.")
+	if got := s.back(5 * time.Minute); len(got) != 1 {
+		t.Fatalf("at the last time given: %+v", got)
+	}
+	if got := s.back(3 * time.Hour); len(got) != 0 {
+		t.Fatalf("at the earlier ones too: %+v", got)
+	}
+	s.sleep(m.ID, bus.LaterInput{}, "This is sleep 2 of 2.")
+	s.sleep(m.ID, forMinutes(40), "This is sleep 2 of 2.")
+}
+
+func TestAnAnsweredLetterStaysAway(t *testing.T) {
+	s := newDesk(t)
+	reply := func(session, id string) {
+		t.Helper()
+		if _, err := s.b.Send(t.Context(), "bob", bus.SendInput{InReplyTo: id, FromSession: session, Content: "done"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, other := s.letter(bus.SendInput{}), s.letter(bus.SendInput{Content: "another"})
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	s.sleep(other.ID, bus.LaterInput{}, "")
+	s.open("bob/b2")
+	reply("b1", m.ID)
+	reply("b2", other.ID) // by another session, so its reader still has to see it
+	s.refused(m.ID, bus.LaterInput{}, bus.ErrInvalid, "answered this letter already")
+	if got := s.back(20 * time.Minute); len(got) != 1 || got[0].InReplyTo != other.ID {
+		t.Fatalf("got %+v", got)
+	}
+	var woke, notice string
+	if err := s.query(`SELECT woke_at > 0, notice_id FROM sleeps WHERE message_id = '`+m.ID+`'`, &woke, &notice); err != nil || woke != "1" || notice != "" {
+		t.Errorf("the answered one: woke %s, notice %q, %v", woke, notice, err)
+	}
+}
+
+// Whichever comes first wins, and the letter never comes back twice.
+func TestAnAnswerAtTheMomentOfWaking(t *testing.T) {
+	s := newDesk(t)
+	for range 25 {
+		s.open("alice/a1", "bob/b1")
+		m := s.letter(bus.SendInput{})
+		s.sleep(m.ID, bus.LaterInput{}, "")
+		s.now = s.now.Add(20 * time.Minute)
+		var at sync.WaitGroup
+		for range 3 {
+			at.Go(func() {
+				if err := s.b.WakeLetters(t.Context()); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		at.Go(func() {
+			if _, err := s.b.Send(t.Context(), "bob", bus.SendInput{InReplyTo: m.ID, FromSession: "b1", Content: "done"}); err != nil {
+				t.Error(err)
+			}
+		})
+		at.Wait()
+		got := s.back(time.Hour)
+		var notice string
+		if err := s.query(`SELECT notice_id FROM sleeps WHERE woke_at > 0 AND message_id = '`+m.ID+`'`, &notice); err != nil {
+			t.Fatal(err)
+		}
+		if (notice == "" && len(got) != 0) || (notice != "" && (len(got) != 1 || got[0].ID != notice)) {
+			t.Fatalf("notice %q, and bob got %+v", notice, got)
+		}
+		s.now = s.now.Add(time.Hour)
+	}
+}
+
+func TestTwoCallsAtTheSameMomentAreOneSleep(t *testing.T) {
+	s := newDesk(t)
+	for range 10 {
+		m := s.letter(bus.SendInput{})
+		var calls sync.WaitGroup
+		for range 8 {
+			calls.Go(func() {
+				if text, err := s.b.Later(t.Context(), "bob", "b1", m.ID, bus.LaterInput{}); err != nil || !strings.Contains(text, "sleep 1 of 2") {
+					t.Errorf("%q, %v", text, err)
+				}
+			})
+		}
+		calls.Wait()
+	}
+	if n := s.count("sleeps"); n != 10 {
+		t.Errorf("%d sleeps for 10 letters", n)
+	}
+	if got := s.back(20 * time.Minute); len(got) != 10 {
+		t.Errorf("%d came back", len(got))
+	}
+}
+
+func TestAClockStepBringsALetterBackOnce(t *testing.T) {
+	for name, step := range map[string]time.Duration{"a day forward": 24 * time.Hour, "a day back": -24 * time.Hour, "half an hour back": -30 * time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			s := newDesk(t)
+			m := s.letter(bus.SendInput{})
+			s.sleep(m.ID, forMinutes(60), "")
+			if got := s.back(-30 * time.Second); len(got) != 0 {
+				t.Fatalf("a clock that is put right by seconds: %+v", got)
+			}
+			if got := s.back(step); len(got) != 1 {
+				t.Fatalf("after the step: %+v", got)
+			}
+			if got := s.back(-step + 2*time.Hour); len(got) != 0 {
+				t.Fatalf("put right again: %+v", got)
+			}
+			s.sleep(m.ID, bus.LaterInput{}, "sleep 2 of 2")
+		})
+	}
+}
+
+func TestASleepOutlivesTheSettingTheRoleAndARestart(t *testing.T) {
+	s := newDesk(t)
+	m := s.letter(bus.SendInput{})
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	s.allow("")
+	if err := s.b.RemoveRole(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	s.st.Close()
+	s.start()
+	s.b.QuietFor = time.Hour // it doesn't wait until the sessions have reported
+	if got := s.back(20 * time.Minute); len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// As held mail: it follows a stand-in to the real id, and after /clear it waits
+// for the old conversation.
+func TestALetterComesBackToTheConversationThatPutItAside(t *testing.T) {
+	s := newDesk(t)
+	moved, cleared := s.letter(bus.SendInput{}), s.letter(bus.SendInput{Content: "second"})
+	s.sleep(moved.ID, forMinutes(10), "")
+	if err := s.b.ReportSession(t.Context(), "bob", "real", bus.SessionInput{Name: "desk", Replaces: "b1"}); err != nil {
+		t.Fatal(err)
+	}
+	s.pass(10*time.Minute, "alice/a1", "bob/real")
+	if got := s.notices("bob/real"); len(got) != 1 || got[0].InReplyTo != moved.ID {
+		t.Fatalf("under its real id: %+v", got)
+	}
+	s.role("lead", "bob/real")
+	if _, err := s.b.Later(t.Context(), "bob", "real", cleared.ID, bus.LaterInput{}); err != nil {
+		t.Fatal(err)
+	}
+	s.end("bob/real")
+	s.open("bob/next")
+	s.pass(time.Hour, "alice/a1", "bob/next")
+	s.quietDesk("after /clear", "bob/next")
+	s.open("bob/real")
+	if got := s.notices("bob/real"); len(got) != 1 || got[0].InReplyTo != cleared.ID {
+		t.Fatalf("back again: %+v", got)
+	}
+}
+
+func TestTheSenderHearsOnceThatTheReaderClosed(t *testing.T) {
+	s := newDesk(t)
+	m := s.letter(bus.SendInput{Priority: "p1"})
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	s.end("bob/b1")
+	s.pass(10*time.Minute, "alice/a1")
+	s.quietDesk("it still sleeps", "alice/a1")
+	s.b.QuietFor = time.Hour // birdie has just started, so nobody has reported yet
+	s.pass(10*time.Minute, "alice/a1")
+	s.quietDesk("birdie can't tell yet", "alice/a1")
+	s.b.QuietFor = -1
+	s.pass(time.Minute, "alice/a1")
+	got := s.notices("alice/a1")
+	if len(got) != 1 || got[0].Priority != "p3" || got[0].ThreadID != m.ThreadID || got[0].InReplyTo != m.ID {
+		t.Fatalf("alice got %+v", got)
+	}
+	s.contains(got[0].Content, m.ID+" to bob/b1 was put to sleep, and its reader has closed since")
+	s.pass(8*24*time.Hour, "alice/a1") // longer than an ordinary letter is held
+	s.quietDesk("told already", "alice/a1")
+	s.open("bob/b1")
+	if got := s.notices("bob/b1"); len(got) != 1 || got[0].Priority != "p1" {
+		t.Fatalf("back again, bob got %+v", got)
+	}
+
+	// A reader that took it and then closed is no news.
+	other := s.letter(bus.SendInput{})
+	s.sleep(other.ID, bus.LaterInput{}, "")
+	if got := s.back(20 * time.Minute); len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	s.end("bob/b1")
+	s.pass(time.Hour, "alice/a1")
+	s.quietDesk("it was taken", "alice/a1")
+}
+
+func TestTheNextPauseBringsALetterBackWithTheDigest(t *testing.T) {
+	s := newDesk(t)
+	m := s.letter(bus.SendInput{Priority: "p1"})
+	s.sleep(m.ID, bus.LaterInput{Until: bus.NextPause}, "It comes back with your next digest. This is sleep 1 of 2.")
+	got := s.notices("bob/b1")
+	if len(got) != 1 || got[0].Priority != "p3" || got[0].InReplyTo != m.ID {
+		t.Fatalf("at once: %+v", got)
+	}
+	if got := s.back(3 * time.Hour); len(got) != 0 {
+		t.Fatalf("and once more: %+v", got)
+	}
+	// It ends a sleep that has begun, and doesn't count as another.
+	s.sleep(m.ID, bus.LaterInput{}, "sleep 2 of 2")
+	s.sleep(m.ID, bus.LaterInput{Until: bus.NextPause}, "This is sleep 2 of 2.")
+	if got := s.notices("bob/b1"); len(got) != 1 || !strings.Contains(got[0].Content, "or say no") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestTheSenderSeesUntilWhenItsLetterSleeps(t *testing.T) {
+	s := newDesk(t)
+	m := s.letter(bus.SendInput{})
+	want := func(state, note string) {
+		t.Helper()
+		thread, err := s.b.ThreadWithReceipts(t.Context(), m.ThreadID, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent, err := s.b.Sent(t.Context(), "alice", "a1", s.now.Add(-24*time.Hour), false, 9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []*bus.Receipt{thread[0].Receipt, sent[0].Receipt} {
+			if r.State != state || r.Note != note {
+				t.Errorf("receipt %q %q, want %q %q", r.State, r.Note, state, note)
+			}
+		}
+	}
+	want("delivered", "")
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	want("sleeping", "read, sleeping until "+s.clock(20*time.Minute))
+	s.quietDesk("nobody wakes the sender", "alice/a1")
+	s.back(20 * time.Minute)
+	want("delivered", "")
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	if _, err := s.b.Send(t.Context(), "bob", bus.SendInput{InReplyTo: m.ID, FromSession: "b1", Content: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	want("replied", "")
+}
+
+func TestOnlyLettersThatCanSleepOfferIt(t *testing.T) {
+	s := newDesk(t)
+	letters := func() []bus.Message {
+		return []bus.Message{{From: "alice"}, {From: "alice", Priority: "p0"}, {From: "me"}, {From: bus.SystemSender},
+			{From: "alice", Meta: map[string]string{bus.BoardRingKey: "7"}}}
+	}
+	offers := func(session string) (out []bool) {
+		msgs := letters()
+		s.b.OfferLater(t.Context(), "bob", session, msgs)
+		for _, m := range msgs {
+			out = append(out, m.Later)
+		}
+		return out
+	}
+	if got := offers("b1"); !slices.Equal(got, []bool{true, false, false, false, false}) {
+		t.Errorf("offers %v", got)
+	}
+	if got := offers("b2"); slices.Contains(got, true) {
+		t.Errorf("in a session without the role: %v", got)
+	}
+}
+
+func TestOldSleepsAreForgottenButNotOnesThatLast(t *testing.T) {
+	s := newDesk(t)
+	old, late := s.letter(bus.SendInput{}), s.letter(bus.SendInput{Content: "second"})
+	s.sleep(old.ID, bus.LaterInput{}, "")
+	s.back(20 * time.Minute)
+	s.sleep(late.ID, bus.LaterInput{}, "") // birdie is stopped for a month
+	s.now = s.now.Add(29 * 24 * time.Hour)
+	s.open("bob/b1", "alice/a1")
+	s.sleep(s.letter(bus.SendInput{}).ID, bus.LaterInput{}, "")
+	if n := s.count("sleeps"); n != 3 {
+		t.Errorf("%d sleeps within the month", n)
+	}
+	s.now = s.now.Add(2 * 24 * time.Hour)
+	s.open("bob/b1", "alice/a1")
+	s.sleep(s.letter(bus.SendInput{}).ID, bus.LaterInput{}, "")
+	if n := s.count("sleeps"); n != 3 {
+		t.Errorf("%d sleeps after it", n)
+	}
+	if got := s.back(0); len(got) != 2 {
+		t.Errorf("%d came back late", len(got))
+	}
+}

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ type Sleep struct {
 	SleptAt, WakeAt, WokeAt time.Time
 	Notice                  string // the id of the notice that brought it back
 	Told                    bool   // its sender knows that the reader closed without taking Notice
+	Refused                 int    // calls after the last sleep it may have
 }
 
 // SleepStore keeps which letters sleep.
@@ -137,6 +139,7 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 		wake = now.Add(time.Duration(*m * float64(time.Minute)))
 	}
 	var text string
+	var refused error // stored, unlike the other refusals
 	err := b.changeSleep(ctx, id, func(l *Sleep) (*Message, error) {
 		// Hermes keeps a letter claimed during the turn that shows it.
 		shown := slices.Contains([]string{StatusClaimed, StatusDelivered, StatusReplied}, l.state(now))
@@ -152,7 +155,9 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 				wake = last
 			}
 		case l.Number >= maxSleeps:
-			return nil, fmt.Errorf("%w: this letter has slept twice: answer it, hand it to somebody by name, or say no", ErrInvalid)
+			l.Refused++
+			refused = fmt.Errorf("%w: this letter has slept twice: answer it, hand it to somebody by name, or say no", ErrInvalid)
+			return nil, nil
 		default:
 			l.Number, l.SleptAt, l.WokeAt, l.Notice, l.Told = l.Number+1, now, time.Time{}, "", false
 		}
@@ -176,7 +181,7 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 		// One answer for both, so it doesn't tell whether somebody else's letter exists.
 		return "", fmt.Errorf("%w: no letter %q was delivered to this session", ErrNotFound, id)
 	}
-	return text, err
+	return text, cmp.Or(err, refused)
 }
 
 // changeSleep changes a letter's sleep and sends the notice change returns.
