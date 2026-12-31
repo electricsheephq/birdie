@@ -752,13 +752,15 @@ holds `@lead` put a letter aside with the tool `later`, for 5 to 120 minutes (20
 if it doesn't say) or until its next digest. The letter comes back as a notice
 with its sender and first line, at most twice, and not if that session has
 answered it. The sender's receipt says `read, sleeping until 02:50`. A p0, an
-incident, your own letters, a ring from the board and a letter with an earlier
-deadline can't sleep. Over HTTP, post `{"minutes": 20}` or `{"until": "next pause"}`
+incident, your own letters, a ring from the board and a letter with a deadline
+still to come can't sleep. Over HTTP, post `{"minutes": 20}` or `{"until": "next pause"}`
 to the letter's `later` route, with `?session=`. `birdie later off` turns it off;
 letters that sleep already still come back.
 
-**A session that gets the role while it runs sees the tool only after it
-reconnects birdie or starts again.**
+**The tool is for Claude Code sessions for now.** A Codex bridge learns too late
+which conversation it serves to list it. A session that gets the role while it
+runs, or that started while birdie was being replaced, sees the tool only after
+it reconnects birdie or starts again.
 
 ### Weekly inbox report
 

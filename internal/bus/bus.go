@@ -907,6 +907,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	if err := b.store.InsertMessage(ctx, *m); err != nil {
 		return "", false, err
 	}
+	b.dropReminders(ctx, *m)
 	select {
 	case b.decisionKick <- struct{}{}:
 	default:

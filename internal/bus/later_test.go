@@ -47,6 +47,26 @@ func (s *shop) letter(in bus.SendInput) bus.Message {
 	return m
 }
 
+// letterKeeping is letter, but birdie's own notices stay in bob's inbox.
+func (s *shop) letterKeeping(in bus.SendInput) bus.Message {
+	s.Helper()
+	in.To, in.FromSession, in.Content = "bob/b1", "a1", "one more"
+	m, err := s.b.Send(s.Context(), "alice", in)
+	if err != nil {
+		s.Fatal(err)
+	}
+	for _, got := range take(s.T, s.b, "bob", "b1") {
+		settle := s.b.Nack
+		if got.ID == m.ID {
+			settle = s.b.Ack
+		}
+		if err := settle(s.Context(), "bob", got.ID, got.LeaseUntil); err != nil {
+			s.Fatal(err)
+		}
+	}
+	return m
+}
+
 func (s *shop) take(session string) []bus.Message {
 	s.Helper()
 	agent, id, _ := strings.Cut(session, "/")
@@ -122,23 +142,21 @@ func TestSomeLettersCantSleep(t *testing.T) {
 	for _, tc := range []struct {
 		letter bus.SendInput
 		in     bus.LaterInput
-		want   string // "" if it may
+		want   string
 	}{
 		{bus.SendInput{Priority: "p0"}, bus.LaterInput{}, "a p0 can't sleep"},
 		{bus.SendInput{Kind: "incident", Priority: "p1"}, bus.LaterInput{}, "an incident can't sleep"},
 		{bus.SendInput{Meta: map[string]string{bus.BoardRingKey: "7"}}, bus.LaterInput{}, "a ring from the board can't sleep"},
-		{bus.SendInput{ProceedAt: in(15 * time.Minute)}, bus.LaterInput{}, "its sender goes ahead at "},
-		{bus.SendInput{ProceedAt: in(15 * time.Minute)}, forMinutes(5), ""},
-		{bus.SendInput{ProceedAt: in(3 * time.Hour)}, bus.LaterInput{}, ""},
-		{bus.SendInput{ProceedAt: in(3 * time.Hour)}, pause, "its sender goes ahead at "},
+		{bus.SendInput{ProceedAt: in(15 * time.Minute)}, bus.LaterInput{}, "its sender acts at " + s.now.Add(15*time.Minute).Local().Format("Jan 2 15:04") + " unless you answer, so it can't sleep"},
+		{bus.SendInput{ProceedAt: in(3 * time.Hour)}, forMinutes(5), "its sender acts at "},
+		{bus.SendInput{ProceedAt: in(3 * time.Hour)}, pause, "its sender acts at "},
 	} {
-		m := s.letter(tc.letter)
-		if tc.want == "" {
-			s.sleep(m.ID, tc.in, "It sleeps until ")
-		} else {
-			s.refused(m.ID, tc.in, bus.ErrInvalid, tc.want)
-		}
+		s.refused(s.letter(tc.letter).ID, tc.in, bus.ErrInvalid, tc.want)
 	}
+	passed := s.letter(bus.SendInput{ProceedAt: in(time.Minute)})
+	s.now = s.now.Add(2 * time.Minute)
+	s.open("alice/a1", "bob/b1")
+	s.sleep(passed.ID, bus.LaterInput{}, "It sleeps until ")
 	mine, err := s.b.Send(t.Context(), "me", bus.SendInput{To: "bob/b1", Content: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -261,6 +279,124 @@ func TestAnAnsweredLetterStaysAway(t *testing.T) {
 	if err := s.query(`SELECT woke_at > 0, notice_id FROM sleeps WHERE message_id = '`+m.ID+`'`, &woke, &notice); err != nil || woke != "1" || notice != "" {
 		t.Errorf("the answered one: woke %s, notice %q, %v", woke, notice, err)
 	}
+}
+
+// An answer needs no in_reply_to, but it goes to the letter's sender, in its thread.
+func TestALaterMessageInTheThreadIsAnAnswer(t *testing.T) {
+	s := newDesk(t)
+	s.open("alice/a2", "carol/c1")
+	early, err := s.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/a1", FromSession: "b1", Content: "before the letter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		in     bus.SendInput
+		answer bool
+	}{
+		"in the thread":            {bus.SendInput{To: "alice"}, true},
+		"to its sender's address":  {bus.SendInput{To: "alice/a1"}, true},
+		"to another session of it": {bus.SendInput{To: "alice/a2"}, false},
+		"to somebody else":         {bus.SendInput{To: "carol/c1"}, false},
+		"in another thread":        {bus.SendInput{To: "alice/a1", ThreadID: early.ThreadID}, false},
+		"nothing after it":         {},
+	} {
+		m := s.letter(bus.SendInput{ThreadID: early.ThreadID, Content: name})
+		if name == "in another thread" {
+			m = s.letter(bus.SendInput{Content: name})
+		}
+		s.sleep(m.ID, bus.LaterInput{}, "")
+		if tc.in.To != "" {
+			if tc.in.ThreadID == "" {
+				tc.in.ThreadID = m.ThreadID
+			}
+			tc.in.FromSession, tc.in.Content = "b1", "done"
+			if _, err := s.b.Send(t.Context(), "bob", tc.in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := s.back(20 * time.Minute); (len(got) == 0) != tc.answer {
+			t.Errorf("%s: %d came back", name, len(got))
+		}
+		s.open("alice/a2", "carol/c1")
+	}
+}
+
+func TestAnAnswerTakesBackAReminderThatNobodyHasTaken(t *testing.T) {
+	s := newDesk(t)
+	s.open("bob/b2")
+	other := s.letter(bus.SendInput{Content: "another"})
+	for _, direct := range []bool{true, false} {
+		for _, in := range []bus.LaterInput{{Until: bus.NextPause}, {}} {
+			m := s.letter(bus.SendInput{})
+			s.sleep(m.ID, in, "")
+			s.pass(20*time.Minute, "alice/a1", "bob/b1", "bob/b2") // a long turn: nobody takes the reminder
+			answer := func(session string) {
+				t.Helper()
+				in := bus.SendInput{To: "alice/a1", ThreadID: m.ThreadID, FromSession: session, Content: "done"}
+				if direct {
+					in = bus.SendInput{InReplyTo: m.ID, FromSession: session, Content: "done"}
+				}
+				if _, err := s.b.Send(t.Context(), "bob", in); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waiting := func() (n int) {
+				t.Helper()
+				n, err := s.b.Unread(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "b1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			answer("b2")
+			if n := waiting(); n != 1 {
+				t.Fatalf("direct=%v %+v: after another session's answer %d wait", direct, in, n)
+			}
+			answer("b1")
+			if n := waiting(); n != 0 {
+				t.Errorf("direct=%v %+v: the reminder still waits", direct, in)
+			}
+			if got := s.back(3 * time.Hour); slices.ContainsFunc(got, func(n bus.Message) bool { return n.Meta["notice"] == "slept" }) {
+				t.Errorf("direct=%v %+v: got %+v", direct, in, got)
+			}
+			s.open("alice/a1", "bob/b1", "bob/b2")
+		}
+	}
+	// Another letter's reminder stays.
+	s.sleep(other.ID, bus.LaterInput{Until: bus.NextPause}, "")
+	m := s.letterKeeping(bus.SendInput{})
+	if _, err := s.b.Send(t.Context(), "bob", bus.SendInput{InReplyTo: m.ID, FromSession: "b1", Content: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.notices("bob/b1"); len(got) != 1 || got[0].InReplyTo != other.ID {
+		t.Errorf("another letter's reminder: %+v", got)
+	}
+}
+
+func TestACallWhileTheReminderStillWaitsIsTheSameSleep(t *testing.T) {
+	s := newDesk(t)
+	pause := bus.LaterInput{Until: bus.NextPause}
+	m := s.letter(bus.SendInput{})
+	first := s.now
+	s.sleep(m.ID, pause, "sleep 1 of 2")
+	s.pass(10*time.Minute, "alice/a1", "bob/b1")
+	s.sleep(m.ID, forMinutes(20), "until "+s.clock(20*time.Minute)+" and then comes back by itself, unless you answer it before. This is sleep 1 of 2.")
+	s.quietDesk("the first reminder is replaced", "bob/b1")
+	s.pass(20*time.Minute, "alice/a1", "bob/b1") // the timed one waits as well
+	s.sleep(m.ID, forMinutes(120), "until "+first.Add(2*time.Hour).Local().Format("15:04"))
+	s.quietDesk("and that one too", "bob/b1")
+	s.pass(90*time.Minute, "alice/a1", "bob/b1")
+	s.refused(m.ID, bus.LaterInput{}, bus.ErrInvalid, "its 120 minutes are over and its reminder is on the way")
+	s.refused(m.ID, pause, bus.ErrInvalid, "its 120 minutes are over")
+	if got := s.notices("bob/b1"); len(got) != 1 || !strings.Contains(got[0].Content, "sleep 1 of 2") {
+		t.Fatalf("got %+v", got)
+	}
+	s.sleep(m.ID, pause, "sleep 2 of 2") // taken, so this is the next one
+	s.sleep(m.ID, pause, "sleep 2 of 2")
+	if got := s.notices("bob/b1"); len(got) != 1 || !strings.Contains(got[0].Content, "sleep 2 of 2") {
+		t.Fatalf("got %+v", got)
+	}
+	s.refused(m.ID, pause, bus.ErrInvalid, "slept twice")
 }
 
 // Whichever comes first wins, and the letter never comes back twice.
@@ -476,7 +612,7 @@ func TestOnlyLettersThatCanSleepOfferIt(t *testing.T) {
 	s := newDesk(t)
 	letters := func() []bus.Message {
 		return []bus.Message{{From: "alice"}, {From: "alice", Priority: "p0"}, {From: "me"}, {From: bus.SystemSender},
-			{From: "alice", Meta: map[string]string{bus.BoardRingKey: "7"}}}
+			{From: "alice", Meta: map[string]string{bus.BoardRingKey: "7"}}, {From: "alice", Meta: map[string]string{"proceed_at": s.now.Add(3 * time.Hour).UTC().Format(time.RFC3339)}}}
 	}
 	offers := func(session string) (out []bool) {
 		msgs := letters()
@@ -486,7 +622,7 @@ func TestOnlyLettersThatCanSleepOfferIt(t *testing.T) {
 		}
 		return out
 	}
-	if got := offers("b1"); !slices.Equal(got, []bool{true, false, false, false, false}) {
+	if got := offers("b1"); !slices.Equal(got, []bool{true, false, false, false, false, false}) {
 		t.Errorf("offers %v", got)
 	}
 	if got := offers("b2"); slices.Contains(got, true) {

@@ -28,9 +28,9 @@ const (
 	defaultSleep = 20 * time.Minute
 	maxSleep     = 120 * time.Minute
 	sleepKeep    = 30 * 24 * time.Hour // how long birdie remembers a sleep that is over
-	// wakeWithin is how late a letter can come back, and how far the clock may
-	// be set back before a sleep counts as one from the future.
-	wakeWithin = time.Minute
+	// clockSlack is how far the clock may be set back before a sleep counts as
+	// one from the future.
+	clockSlack = time.Minute
 )
 
 // LaterInput says when a letter comes back: after Minutes, or Until NextPause.
@@ -44,11 +44,12 @@ type LaterInput struct {
 type Sleep struct {
 	Message
 	FromName string // the sender's session name now
-	Answered bool   // the reader has replied to it
+	Answered bool   // the reader has written to its sender in the thread since
 	Number   int    // 1 or 2, or 0 if it never slept
 	// SleptAt is the first call of this sleep. WokeAt is zero until it ends.
 	SleptAt, WakeAt, WokeAt time.Time
-	Notice                  string // the id of the notice that brought it back
+	Notice                  string // the id of the notice that brought it back; one that is Queued goes if this changes
+	Queued                  bool   // nobody has taken Notice yet
 	Told                    bool   // its sender knows that the reader closed without taking Notice
 	Refused                 int    // calls after the last sleep it may have
 }
@@ -62,6 +63,9 @@ type SleepStore interface {
 	// DueSleeps lists the letters to wake at now. Those put to sleep after
 	// future are due as well: the clock was set back since.
 	DueSleeps(ctx context.Context, now, future time.Time) ([]string, error)
+	// QueuedReminders lists the letters whose notice waits for session in
+	// thread.
+	QueuedReminders(ctx context.Context, thread, agent, session string) ([]string, error)
 	// StrandedSleeps lists the letters whose notice waits for a stopped
 	// session, unknown to their sender.
 	StrandedSleeps(ctx context.Context, now, liveSince time.Time) ([]string, error)
@@ -95,15 +99,13 @@ func (b *Bus) OfferLater(ctx context.Context, agent, session string, msgs []Mess
 	}
 	now := b.now()
 	for i, m := range msgs {
-		msgs[i].Later = sleepless(m, now, now.Add(defaultSleep)) == ""
+		msgs[i].Later = sleepless(m, now) == ""
 	}
 }
 
-// sleepless says why m can't sleep until wake, where zero means the next
-// pause. It is empty if m can.
-func sleepless(m Message, now, wake time.Time) string {
-	at := m.ProceedAt()
-	switch {
+// sleepless says why m can't sleep. It is empty if m can.
+func sleepless(m Message, now time.Time) string {
+	switch at := m.ProceedAt(); {
 	case IsSystemSender(m.From):
 		return "a notice from birdie can't sleep"
 	case m.From == "me":
@@ -114,8 +116,8 @@ func sleepless(m Message, now, wake time.Time) string {
 		return "an incident can't sleep: see to it now"
 	case m.Meta[BoardRingKey] != "":
 		return "a ring from the board can't sleep: answer it there"
-	case !at.IsZero() && (wake.IsZero() && at.After(now) || at.Before(wake.Add(wakeWithin))):
-		return fmt.Sprintf("its sender goes ahead at %s, before it would be back: see to it now", at.Local().Format(noticeTime))
+	case at.After(now): // its reminder could wait past that, and silence would pass as consent
+		return fmt.Sprintf("its sender acts at %s unless you answer, so it can't sleep", at.Local().Format(noticeTime))
 	}
 	return ""
 }
@@ -150,10 +152,15 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 			return nil, fmt.Errorf("%w: you have answered this letter already", ErrInvalid)
 		}
 		switch {
-		case l.Number > 0 && l.WokeAt.IsZero(): // it sleeps, so only the time changes
-			if last := l.SleptAt.Add(maxSleep); wake.After(last) {
+		case l.Number > 0 && (l.WokeAt.IsZero() || l.Queued): // still the same sleep, so only the time changes
+			last := l.SleptAt.Add(maxSleep)
+			if !last.After(now) {
+				return nil, fmt.Errorf("%w: its 120 minutes are over and its reminder is on the way: answer it, hand it to somebody by name, or say no", ErrInvalid)
+			}
+			if wake.After(last) {
 				wake = last
 			}
+			l.WokeAt, l.Notice = time.Time{}, ""
 		case l.Number >= maxSleeps:
 			l.Refused++
 			refused = fmt.Errorf("%w: this letter has slept twice: answer it, hand it to somebody by name, or say no", ErrInvalid)
@@ -161,10 +168,7 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 		default:
 			l.Number, l.SleptAt, l.WokeAt, l.Notice, l.Told = l.Number+1, now, time.Time{}, "", false
 		}
-		if pause {
-			wake = time.Time{}
-		}
-		if why := sleepless(l.Message, now, wake); why != "" {
+		if why := sleepless(l.Message, now); why != "" {
 			return nil, fmt.Errorf("%w: %s", ErrInvalid, why)
 		}
 		count := fmt.Sprintf("This is sleep %d of %d.", l.Number, maxSleeps)
@@ -198,6 +202,23 @@ func (b *Bus) changeSleep(ctx context.Context, id string, change func(*Sleep) (*
 	return err
 }
 
+// dropReminders takes back the notices that nobody has taken yet, for letters
+// that m, just stored, answers.
+func (b *Bus) dropReminders(ctx context.Context, m Message) {
+	ids, err := b.store.QueuedReminders(ctx, m.ThreadID, m.From, m.FromSession)
+	for _, id := range ids {
+		err = errors.Join(err, b.changeSleep(ctx, id, func(l *Sleep) (*Message, error) {
+			if l.Answered && l.Queued {
+				l.Notice = ""
+			}
+			return nil, nil
+		}))
+	}
+	if err != nil { // the reminder comes all the same
+		b.log.Error("take back a reminder", "thread", m.ThreadID, "err", err)
+	}
+}
+
 // wake ends l's sleep and returns the notice that brings it back.
 func (b *Bus) wake(l *Sleep, now time.Time, priority string) *Message {
 	from := Refusal{From: l.From, FromSession: l.FromSession, FromName: l.FromName}.sender()
@@ -228,7 +249,7 @@ func (b *Bus) runSleeps(ctx context.Context) {
 
 func (b *Bus) wakeLetters(ctx context.Context) error {
 	now := b.now().UTC()
-	future := now.Add(wakeWithin)
+	future := now.Add(clockSlack)
 	ids, err := b.store.DueSleeps(ctx, now, future)
 	for _, id := range ids { // each on its own, so one that fails doesn't keep the others asleep
 		err = errors.Join(err, b.changeSleep(ctx, id, func(l *Sleep) (*Message, error) {

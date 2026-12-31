@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS sleeps (
 	slept_at   INTEGER NOT NULL, -- the first call of this sleep
 	wake_at    INTEGER NOT NULL,
 	woke_at    INTEGER NOT NULL, -- 0 while it sleeps
-	notice_id  TEXT NOT NULL,    -- '' after it woke: its reader had answered
+	notice_id  TEXT NOT NULL,    -- '' after it woke: its reader answered before taking one
 	told       INTEGER NOT NULL, -- the sender knows that the reader closed before taking the notice
 	refused    INTEGER NOT NULL, -- calls after the last sleep it may have
 	PRIMARY KEY (message_id, number)
@@ -41,16 +41,24 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, forget time.Time, c
 		l := bus.Sleep{Message: msgs[0]}
 		var slept, wake, woke int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT name FROM sessions WHERE agent = m.sender AND id = m.from_session), ''),
-				EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.in_reply_to = m.id AND r.sender = m.recipient AND r.from_session = m.taken_by),
+				EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.from_session = m.taken_by AND (r.in_reply_to = m.id
+					OR (r.seq > m.seq AND r.recipient = m.sender AND (m.from_session = '' OR r.to_session = m.from_session)))),
+				EXISTS (SELECT 1 FROM messages n WHERE n.id = z.notice_id AND n.status = 'queued'),
 				COALESCE(z.number, 0), COALESCE(z.slept_at, 0), COALESCE(z.wake_at, 0), COALESCE(z.woke_at, 0), COALESCE(z.notice_id, ''), COALESCE(z.told, 0), COALESCE(z.refused, 0)
 			FROM messages m LEFT JOIN sleeps z ON z.message_id = m.id WHERE m.id = ? ORDER BY z.number DESC LIMIT 1`, id).
-			Scan(&l.FromName, &l.Answered, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told, &l.Refused); err != nil {
+			Scan(&l.FromName, &l.Answered, &l.Queued, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told, &l.Refused); err != nil {
 			return err
 		}
 		l.SleptAt, l.WakeAt, l.WokeAt = unixMilli(slept), unixMilli(wake), unixMilli(woke)
+		before := l.Notice
 		notice, err := change(&l)
 		if err != nil {
 			return err
+		}
+		if l.Queued && l.Notice != before { // expired, since any other end says that somebody took it
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = 'expired' WHERE id = ?`, before); err != nil {
+				return err
+			}
 		}
 		if notice != nil {
 			if err := insertMessage(ctx, tx, *notice); err != nil {
@@ -70,6 +78,11 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, forget time.Time, c
 func (s *SQLite) DueSleeps(ctx context.Context, now, future time.Time) ([]string, error) {
 	return settledIDs(s.db.QueryContext(ctx, `SELECT message_id FROM sleeps WHERE woke_at = 0 AND (wake_at <= ? OR slept_at > ?) ORDER BY wake_at`,
 		now.UnixMilli(), future.UnixMilli()))
+}
+
+func (s *SQLite) QueuedReminders(ctx context.Context, thread, agent, session string) ([]string, error) {
+	return settledIDs(s.db.QueryContext(ctx, `SELECT z.message_id FROM sleeps z CROSS JOIN messages n ON n.id = z.notice_id
+		WHERE n.status = 'queued' AND n.thread_id = ? AND n.recipient = ? AND n.to_session = ?`, thread, agent, session))
 }
 
 func (s *SQLite) StrandedSleeps(ctx context.Context, now, liveSince time.Time) ([]string, error) {

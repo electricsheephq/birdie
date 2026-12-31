@@ -104,7 +104,7 @@ var tools = []schema{
 // laterTool is listed only for a session that may use it.
 var laterTool = schema{
 	"name":        "later",
-	"description": "Put one letter to sleep that isn't about what you're on. It comes back by itself as a reminder, unless you answer it before. At most twice for each letter; calling again while it sleeps changes the time. Its sender sees on the receipt until when. Not for p0, incidents, your user's letters, board rings, or a letter whose proceed_at comes first.",
+	"description": "Put one letter to sleep that isn't about what you're on. It comes back by itself as a reminder, unless you answer it before. At most twice for each letter; calling again while it sleeps changes the time. Its sender sees on the receipt until when. Not for p0, incidents, your user's letters, board rings, or a letter whose proceed_at is still to come.",
 	"inputSchema": obj([]string{"message_id"}, schema{
 		"message_id": str("The letter you received."),
 		"minutes":    schema{"type": "number", "description": "5 to 120. Default 20."},
