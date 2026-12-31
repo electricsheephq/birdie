@@ -188,7 +188,7 @@ func TestTheWholeWayOfALetterThatNoSessionTakes(t *testing.T) {
 	m.run(nil, "closed-notice", "lead=1m")
 
 	began := time.Now()
-	for range 2 { // it tries again, which is the same letter
+	for range 2 { // it tries again, which is the same letter once more
 		_, err := bot.Send(t.Context(), bus.SendInput{To: "codex", Kind: "question", Content: "Is the index ready?\nmore about it"})
 		var api *client.APIError
 		if !errors.As(err, &api) || api.Code != bus.SessionRequired || api.Status != http.StatusBadRequest {
@@ -225,12 +225,17 @@ func TestTheWholeWayOfALetterThatNoSessionTakes(t *testing.T) {
 		if len(letters) != 1 || letters[0].From != bus.SystemSender || letters[0].Priority != "p1" {
 			t.Fatalf("the role got %+v", letters)
 		}
-		wantText(t, letters[0].Content, "Refused, because no session took them: codex: 1 letter since ", ", the last from search-bot at ")
+		wantText(t, letters[0].Content, "Refused, because no session took the letters: codex: 2 times since ", ", the last at ", ", from search-bot.")
 	}
 
 	other := m.client("codex", "x1") // named x1-desk, so it takes no letters for codex alone
 	if got := m.inbox(other); len(got) != 0 {
 		t.Errorf("another session got %+v", got)
+	}
+	job := m.client("codex", "job") // takes them, but is gone before it reads anything
+	m.report(job, "job", "main")
+	if err := job.EndSession(t.Context(), "job"); err != nil {
+		t.Fatal(err)
 	}
 	codex := m.client("codex", "x2")
 	m.report(codex, "x2", "main")
@@ -240,7 +245,7 @@ func TestTheWholeWayOfALetterThatNoSessionTakes(t *testing.T) {
 		t.Fatalf("codex got %+v", got)
 	}
 	t.Logf("the session reads:\n%s", got[0].Content)
-	wantText(t, got[0].Content, "While no session of codex took letters, from ", "1 letter to codex was refused", `search-bot, question: "Is the index ready?"`)
+	wantText(t, got[0].Content, "While no session of codex took letters, from ", "2 letters to codex were refused", `search-bot, question: "Is the index ready?", 2 times, the last at `)
 	if strings.Contains(got[0].Content, "more about it") {
 		t.Errorf("more than the first line: %s", got[0].Content)
 	}
