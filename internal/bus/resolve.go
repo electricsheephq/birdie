@@ -72,6 +72,8 @@ type AddressError struct {
 	Msg  string
 	Live []SessionRef
 	kind error
+	// ended is the session it names, for RecipientSessionEnded.
+	ended Session
 }
 
 func (e *AddressError) Error() string {
@@ -182,7 +184,8 @@ func (b *Bus) findSession(ctx context.Context, to Agent, addr Address) (Session,
 		return Session{}, nil, &AddressError{Code: code, Msg: msg, Live: refs(to, live), kind: ErrNotFound}
 	}
 	ended := func(s Session) (Session, []SessionRef, error) {
-		return fail(RecipientSessionEnded, fmt.Sprintf("%s's session %s stopped %s; send to a running one", to.DisplayName(), addressOf(to, s), ago(s.StoppedAt(), now)))
+		msg := fmt.Sprintf("%s's session %s stopped %s; send to a running one", to.DisplayName(), addressOf(to, s), ago(s.StoppedAt(), now))
+		return Session{}, nil, &AddressError{Code: RecipientSessionEnded, Msg: msg, Live: refs(to, live), kind: ErrNotFound, ended: s}
 	}
 	matches := func(s Session) bool {
 		if addr.ID != "" {
