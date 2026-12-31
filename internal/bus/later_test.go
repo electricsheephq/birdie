@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -163,9 +164,9 @@ func TestSomeLettersCantSleep(t *testing.T) {
 
 func TestAnUnknownLetterAndSomebodyElsesGetTheSameAnswer(t *testing.T) {
 	s := newDesk(t)
-	s.open("bob/b2", "carol/c1")
+	s.open("bob/b2", "carol/b1") // sessions of two agents can have one id
 	foreign := map[string]string{"unknown": "msg_none"}
-	for name, to := range map[string]string{"another agent's": "carol/c1", "another session's": "bob/b2", "not delivered yet": "bob/b1"} {
+	for name, to := range map[string]string{"another agent's": "carol/b1", "another session's": "bob/b2", "not delivered yet": "bob/b1"} {
 		m, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: to, FromSession: "a1", Priority: "p0", Content: "secret"})
 		if err != nil {
 			t.Fatal(err)
@@ -174,6 +175,13 @@ func TestAnUnknownLetterAndSomebodyElsesGetTheSameAnswer(t *testing.T) {
 			s.take(to)
 		}
 		foreign[name] = m.ID
+	}
+	// One that a turn took and gave back is shown again.
+	for _, m := range take(t, s.b, "bob", "b1") {
+		if err := s.b.Nack(t.Context(), "bob", m.ID, m.LeaseUntil); err != nil {
+			t.Fatal(err)
+		}
+		foreign["given back"] = m.ID
 	}
 	for name, id := range foreign {
 		_, err := s.b.Later(t.Context(), "bob", "b1", id, bus.LaterInput{})
@@ -289,14 +297,18 @@ func TestAnAnswerAtTheMomentOfWaking(t *testing.T) {
 	}
 }
 
+// Also when they come from two programs.
 func TestTwoCallsAtTheSameMomentAreOneSleep(t *testing.T) {
 	s := newDesk(t)
+	first := s.b
+	s.start()
+	defer s.st.Close()
 	for range 10 {
 		m := s.letter(bus.SendInput{})
 		var calls sync.WaitGroup
-		for range 8 {
+		for i := range 8 {
 			calls.Go(func() {
-				if text, err := s.b.Later(t.Context(), "bob", "b1", m.ID, bus.LaterInput{}); err != nil || !strings.Contains(text, "sleep 1 of 2") {
+				if text, err := []*bus.Bus{first, s.b}[i%2].Later(t.Context(), "bob", "b1", m.ID, bus.LaterInput{}); err != nil || !strings.Contains(text, "sleep 1 of 2") {
 					t.Errorf("%q, %v", text, err)
 				}
 			})
@@ -502,5 +514,40 @@ func TestOldSleepsAreForgottenButNotOnesThatLast(t *testing.T) {
 	}
 	if got := s.back(0); len(got) != 2 {
 		t.Errorf("%d came back late", len(got))
+	}
+}
+
+// Another program holds the database for writing, so any write would wait for
+// seconds and then fail.
+func TestWithTheSettingOffNothingIsWritten(t *testing.T) {
+	s := newDesk(t)
+	s.allow("")
+	m := s.letter(bus.SendInput{})
+	raw, err := sql.Open("sqlite", "file:"+s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	if _, err := raw.Exec(`BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	s.refused(m.ID, bus.LaterInput{}, bus.ErrForbidden, "isn't switched on")
+	s.b.OfferLater(t.Context(), "bob", "b1", []bus.Message{m})
+	if err := s.b.WakeLetters(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if err := s.b.TellSlept(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("something waited for the database: %v", took)
+	}
+	if _, err := raw.Exec(`ROLLBACK`); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.count("sleeps"); n != 0 {
+		t.Errorf("%d sleeps", n)
 	}
 }

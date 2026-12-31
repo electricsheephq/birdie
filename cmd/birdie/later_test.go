@@ -311,3 +311,51 @@ func TestALetterSleepsThroughAnOlderDaemon(t *testing.T) {
 		stop()
 	}
 }
+
+// At the daemon's own pace: it listens for 90 seconds before it takes a session
+// as closed, so this runs by hand:
+//
+//	BIRDIE_SLOW_TESTS=1 go test ./cmd/birdie -run ReaderCloses
+func TestTheWholeWayOfALetterWhoseReaderCloses(t *testing.T) {
+	if os.Getenv("BIRDIE_SLOW_TESTS") == "" {
+		t.Skip("set BIRDIE_SLOW_TESTS=1 for a test of two minutes")
+	}
+	m := newMachine(t)
+	m.run(nil, "agent", "add", "alice")
+	m.run(nil, "agent", "add", "bob")
+	stop := m.serve("")
+	alice, bob := m.client("alice", "a1"), m.client("bob", "b1")
+	m.run(nil, "role", "set", "lead", "bob/b1")
+	m.run(nil, "later", "lead")
+	sent, err := alice.Send(t.Context(), bus.SendInput{To: "bob/b1", Content: "Please look"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.inbox(bob)
+	if _, err := bob.Sleep(t.Context(), sent.ID, bus.LaterInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.EndSession(t.Context(), "b1"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	m.hasten(0)
+	m.serve("")
+	began := time.Now()
+	var got []bus.Message
+	for time.Since(began) < 230*time.Second { // two checks after the first
+		m.report(alice, "a1", "a1-desk")
+		if msgs := m.inbox(alice); len(msgs) > 0 {
+			t.Logf("after %v: %s", time.Since(began).Round(time.Second), msgs[0].Content)
+			got = append(got, msgs...)
+		}
+		time.Sleep(5 * time.Second)
+	}
+	if len(got) != 1 || got[0].Priority != "p3" {
+		t.Fatalf("alice got %+v", got)
+	}
+	m.report(bob, "b1", "b1-desk")
+	if got := m.inbox(bob); len(got) != 1 || got[0].InReplyTo != sent.ID {
+		t.Fatalf("back again, bob got %+v", got)
+	}
+}

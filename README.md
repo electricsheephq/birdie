@@ -558,6 +558,7 @@ birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
 birdie board open|set|post|decide|show|search|roles ...
 birdie role set NAME ADDRESS | rm NAME
 birdie closed-notice [ROLE=15m ... | off]
+birdie later [ROLE ... | off]
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
 birdie hook  claude pre-tool-use
@@ -646,7 +647,7 @@ turn recording back on. Shadow is the default.
 
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
-`POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,
+`POST /v1/messages/{id}/acknowledge`, `POST /v1/messages/{id}/later`, `GET /v1/threads/{id}`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
 `PUT /v1/sessions/{id}/hold`, and for the board `GET|POST /v1/board`,
 `GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
@@ -742,6 +743,21 @@ instead. **While all the holders you chose are closed, nobody is told**, so
 choose at least two roles. After birdie starts or the machine wakes, a session
 that went silent without closing gets another 5 minutes to report. birdie opens
 nothing and moves no role.
+
+### Putting one letter to sleep
+
+`birdie later lead` (on this machine only; off by default) lets the session that
+holds `@lead` put a letter aside with the tool `later`, for 5 to 120 minutes (20
+if it doesn't say) or until its next digest. The letter comes back as a notice
+with its sender and first line, at most twice, and not if that session has
+answered it. The sender's receipt says `read, sleeping until 02:50`. A p0, an
+incident, your own letters, a ring from the board and a letter with an earlier
+deadline can't sleep. Over HTTP, post `{"minutes": 20}` or `{"until": "next pause"}`
+to the letter's `later` route, with `?session=`. `birdie later off` turns it off;
+letters that sleep already still come back.
+
+**A session that gets the role while it runs sees the tool only after it
+reconnects birdie or starts again.**
 
 ### Weekly inbox report
 

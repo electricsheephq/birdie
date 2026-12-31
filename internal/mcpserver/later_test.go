@@ -24,6 +24,12 @@ func TestTheOfferToSleepMakesTheTextUnderALetterNoLonger(t *testing.T) {
 		if !strings.HasSuffix(after, "\nNot what you're on? later(message_id)") || len(after) > len(before) {
 			t.Errorf("%s: %d, then %d", name, len(before), len(after))
 		}
+		// A digest's line leaves no room, so it stays as it is.
+		m.Later, m.Digest, m.Meta = false, true, map[string]string{"kind": "fyi"}
+		plain := MessageText(m)
+		if m.Later = true; name != "question" && MessageText(m) != plain {
+			t.Errorf("%s in a digest: %s", name, MessageText(m))
+		}
 		t.Logf("%s\nBEFORE (%d) %s\nAFTER (%d) %s", name, len(before), before, len(after), after)
 	}
 }
