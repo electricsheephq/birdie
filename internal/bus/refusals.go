@@ -67,10 +67,11 @@ type Refusal struct {
 }
 
 // Wanted says who wrote to a session that isn't running: letters refused, and
-// messages that wait for it. Only the sender and the time of Last are set.
+// messages that wait for it. Urgent counts those of both that may not be able
+// to wait. Only the sender and the time of Last are set.
 type Wanted struct {
-	Refused, Waiting int
-	Last             Refusal
+	Refused, Waiting, Urgent int
+	Last                     Refusal
 }
 
 // RefusalStore keeps what birdie knows about letters to closed sessions.
@@ -577,11 +578,14 @@ func closedText(closed []closedSession, cases []refusedCase) string {
 		if c.EndedAt.IsZero() {
 			how = "silent"
 		}
-		fmt.Fprintf(&text, "- %s: %s, %s since %s. Refused: %s. Waiting for it: %d. The last one came from %s, %s.\n",
+		fmt.Fprintf(&text, "- %s: %s, %s since %s. Refused: %s. Waiting for it: %d. Urgent among them: %d. The last one came from %s, %s.\n",
 			strings.Join(c.roles, ", "), addressOf(Agent{Name: c.Agent}, c.Session), how, c.StoppedAt().Local().Format(noticeTime),
-			letters(c.wanted.Refused), c.wanted.Waiting, c.wanted.Last.sender(), c.wanted.Last.At.Local().Format(noticeTime))
+			letters(c.wanted.Refused), c.wanted.Waiting, c.wanted.Urgent, c.wanted.Last.sender(), c.wanted.Last.At.Local().Format(noticeTime))
 	}
 	text.WriteString("Birdie opened nothing and resent nothing. Open a session if it should run, or bind its role to another one: birdie role set NAME ADDRESS.")
+	if slices.ContainsFunc(closed, func(c closedSession) bool { return c.Agent == "claude" }) {
+		text.WriteString(" A Claude Code session of the desktop app comes back with the link claude://resume?session=ID; its ID stands after the # in the address.")
+	}
 	if len(cases) > 0 {
 		text.WriteString("\n\n" + refusedText(cases))
 	}

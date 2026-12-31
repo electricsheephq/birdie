@@ -185,16 +185,17 @@ func (s *SQLite) Wanted(ctx context.Context, agent, session string, since, now t
 	var w bus.Wanted
 	var at int64
 	err := s.db.QueryRowContext(ctx, `WITH w AS (
-			SELECT at, sender, from_session, times AS refused, 0 AS waiting FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND (at >= ?3
+			SELECT at, sender, from_session, times AS refused, 0 AS waiting,
+				CASE WHEN priority IN ('p0', 'p1') OR kind IN ('question', 'decision') THEN times ELSE 0 END AS urgent FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND (at >= ?3
 				OR EXISTS (SELECT 1 FROM messages m WHERE m.id = refusals.notice AND (m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?4))))
 			UNION ALL
-			SELECT m.created_at, m.sender, m.from_session, 0, 1 FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
+			SELECT m.created_at, m.sender, m.from_session, 0, 1, `+pressing+` FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
 				AND m.status IN ('queued', 'claimed') AND (m.status = 'queued' OR (m.lease_until > 0 AND m.lease_until <= ?4))
 				AND m.sender NOT IN (?5, ?6))
-		SELECT w.at, w.sender, w.from_session, COALESCE(s.name, ''), SUM(w.refused) OVER (), SUM(w.waiting) OVER ()
+		SELECT w.at, w.sender, w.from_session, COALESCE(s.name, ''), SUM(w.refused) OVER (), SUM(w.waiting) OVER (), SUM(w.urgent) OVER ()
 		FROM w LEFT JOIN sessions s ON s.agent = w.sender AND s.id = w.from_session ORDER BY w.at DESC LIMIT 1`,
 		agent, session, since.UnixMilli(), now.UnixMilli(), bus.SystemSender, bus.LegacySystemSender).
-		Scan(&at, &w.Last.From, &w.Last.FromSession, &w.Last.FromName, &w.Refused, &w.Waiting)
+		Scan(&at, &w.Last.From, &w.Last.FromSession, &w.Last.FromName, &w.Refused, &w.Waiting, &w.Urgent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, nil
 	}
