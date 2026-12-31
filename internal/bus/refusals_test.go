@@ -482,6 +482,17 @@ func TestSessionsClosedTogetherMakeOneLetter(t *testing.T) {
 	s.quietDesk("before its time", "carol/c1")
 }
 
+func TestNobodyIsToldUntilTheOwnerChoosesARole(t *testing.T) {
+	s := newShop(t)
+	s.open("alice/a1", "bob/b1", "dave/d1")
+	s.role("lead", "bob/b1")
+	s.role("docs", "dave/d1")
+	s.end("dave/d1")
+	s.refuse("alice", "a1", "dave/d1", "hello")
+	s.pass(2*time.Hour, "alice/a1", "bob/b1")
+	s.quietDesk("never set", "bob/b1")
+}
+
 func TestNobodyIsToldWithoutTheSettingAWishOrARole(t *testing.T) {
 	s := newRoles(t)
 	open := []string{"alice/a1", "bob/b1", "carol/c1"}
