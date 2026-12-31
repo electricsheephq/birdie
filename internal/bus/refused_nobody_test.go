@@ -607,8 +607,12 @@ func TestTheHeldAndTheUnreadNoticeEndWithTheSameSentence(t *testing.T) {
 		send("dave/d2")
 		s.end("dave/d2")
 		// d1's letter is held now, too, and its sender hears of both.
-		for _, m := range s.notices("alice/a1") {
-			if strings.HasSuffix(m.Content, "."+hint) != tc.want {
+		both := s.notices("alice/a1")
+		if len(both) != 2 {
+			t.Errorf("%+v: %d held notices, want 2", tc.in, len(both))
+		}
+		for _, m := range both {
+			if m.Meta["notice"] != "held" || strings.HasSuffix(m.Content, "."+hint) != tc.want {
 				t.Errorf("%+v: %s", tc.in, m.Content)
 			}
 		}
