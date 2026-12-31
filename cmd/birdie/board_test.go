@@ -15,6 +15,7 @@ import (
 
 	"birdie/internal/bus"
 	"birdie/internal/client"
+	"birdie/internal/show"
 )
 
 // TestMain lets the tests start this test binary as birdie itself.
@@ -181,15 +182,29 @@ func TestAJobGoesFromOpenToDoneOnARealDaemon(t *testing.T) {
 	if got := m.inbox(alice); len(got) != 1 || got[0].From != "claude" || got[0].FromSession != "c1" {
 		t.Fatalf("the answer should ring alice once: %+v", got)
 	}
+	if _, err := alice.PostToJob(t.Context(), 1, bus.PostInput{Text: "@maintainer-docs is it ready?", Ask: true}); err != nil {
+		t.Fatal(err)
+	}
+	question := m.inbox(claude)[0].ID
+	wantText(t, m.run(asClaude, "board", "post", "1", "A note."), "still open: a question to you from alice/a1; to answer it, post with --answers "+question)
+	out, err := m.try(asAlice, "board", "post", "1", "--session", "a1", "It is.", "--answers", question)
+	if err == nil {
+		t.Errorf("the asker answered itself:\n%s", out)
+	}
+	wantText(t, out, "came to you, alice/a1")
+	wantText(t, m.run(asClaude, "board", "post", "1", "It is.", "--answers", question), "posted on job 1\nanswered alice/a1 (msg_")
+	if got := m.inbox(alice); len(got) != 1 || got[0].InReplyTo != question {
+		t.Fatalf("the reply to the question: %+v", got)
+	}
 
-	out, err := m.try(asAlice, "board", "set", "1", "--session", "a1", "--state", "done")
+	out, err = m.try(asAlice, "board", "set", "1", "--session", "a1", "--state", "done")
 	if err == nil {
 		t.Fatalf("closing without a result link worked:\n%s", out)
 	}
 	wantText(t, out, "needs a link of kind result")
 	m.run(asAlice, "board", "set", "1", "--session", "a1", "--state", "done", "--link", "result=https://example.com/guide")
 	wantText(t, m.run(asAlice, "board"), "No jobs match")
-	wantText(t, m.run(asAlice, "board", "--all"), boardData, "1 · done · owner/name · @lead (alice/a1-desk, here) · Write the guide · ")
+	wantText(t, m.run(asAlice, "board", "--all"), show.Data, "1 · done · owner/name · @lead (alice/a1-desk, here) · Write the guide · ")
 	card := m.run(asClaude, "board", "show", "1")
 	wantText(t, card, "State: done", "Link result: https://example.com/guide", "state ready -> done", "@maintainer-docs please check the outline.")
 }
@@ -306,16 +321,6 @@ func TestASendersSessionIdIsMadePrintable(t *testing.T) {
 	out := m.run(asAlice, "board", "decide", "1", "--message", msg.ID) + m.run(asAlice, "board", "show", "1")
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("a control character got through: %q", out)
-	}
-}
-
-func TestAWordFromTheUserIsNotShownAsYou(t *testing.T) {
-	labels := labelSessions([]bus.Agent{{Name: "me"}, {Name: "claude"}})
-	if got := labels.writer(bus.Writer{Agent: "me"}); got != "the user (me)" {
-		t.Errorf("the user is shown as %q", got)
-	}
-	if got := labels.writer(bus.Writer{Agent: "claude"}); got != "claude" {
-		t.Errorf("claude is shown as %q", got)
 	}
 }
 

@@ -6,6 +6,8 @@ Agents could message each other, but a new session couldn't see what was running
 
 There is one bell. A post that tags a role becomes an ordinary message through `Bus.Send`, from the author's agent and session, so priorities, holds, digests and the loop limit work unchanged. The post is stored first and is the record: a refused ring leaves it standing, and the author is told why. A post without a tag sends nothing.
 
+A post can ask the roles it tags. The ring is then a question. An answer names its question: a post with `answers` is sent through `Bus.Send` as the reply to that message, so reply marks, `wait_for_reply` and "Shown, not answered" work as for any message. The bus first checks that the message is a ring about that job and has reached the writer, so nobody answers a question they haven't got; while it is on its way, the result says so without its id. A post without `answers` answers nothing. Birdie doesn't guess: it can't know whether the writer had seen the question, or which of two a post is about. It only names the open ones in the result, read from the messages, so the board stores nothing for it.
+
 A role is bound to one agent and one session id, looked up when it is set. A session that merely has the same name later never gets its mail. Only the machine's own command sets a role, because the sessions of one agent share a token and could otherwise take one.
 
 A decision names whoever recorded it. One taken from a message names the message's sender, so it holds the whole message and nothing else, and is shown with the message's own time, its id and who recorded it. A decision can only be replaced by its decider or an owner, with something said later.
