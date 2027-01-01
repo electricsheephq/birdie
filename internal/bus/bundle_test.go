@@ -383,6 +383,18 @@ func TestAP3ReadsOfItsDigestWhenThatComesBeforeTheBundle(t *testing.T) {
 	}
 }
 
+func TestAP3ReadsOfAShorterDigestToo(t *testing.T) {
+	p := newBundled(t, "bob#desk=15m")
+	if _, err := p.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "desk", Push: true, At: bus.Turn, Digest: 10 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	p.sendToDesk(t, "alice", "p1", "answer")
+	want := "held until digest, about " + p.now.Add(10*time.Minute).Local().Format("15:04")
+	if m := p.sendToDesk(t, "carol", "p3", "update"); !strings.HasPrefix(m.Note, want) {
+		t.Errorf("%q, want %q", m.Note, want)
+	}
+}
+
 func TestInATurnTheSenderReadsThatTheTurnMustEndFirst(t *testing.T) {
 	p := newBundled(t, "bob#desk=10m")
 	p.claim(t, bus.Midturn)

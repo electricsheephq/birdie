@@ -1583,8 +1583,12 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 			if err != nil {
 				return "queued", "", due
 			}
+			digest := DigestEvery
+			if at == Turn {
+				digest = position.digest
+			}
 			// A p3 goes with the bundle or in its digest, whichever comes first.
-			if !until.IsZero() && (m.Priority != "p3" || until.Before(anchor.Add(max(DigestEvery, position.digest)))) {
+			if !until.IsZero() && (m.Priority != "p3" || until.Before(anchor.Add(digest))) {
 				until = until.Add(time.Minute - time.Millisecond).Truncate(time.Minute) // never a minute too early
 				if at == Midturn {
 					return fmt.Sprintf("held: %s takes its letters together, when its turn ends but not before about %s, or during a long turn after about 40 minutes; p0 goes through", name, until.Local().Format("15:04")), "held", due
