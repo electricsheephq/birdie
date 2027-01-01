@@ -2848,6 +2848,7 @@ class PluginTest(PluginCase):
         ctx, _ = self.load()
         self.turn(ctx, user_message="hello")
         first = peer("POST", "/v1/messages", {"to": "hermes", "content": "first"})
+        self.assertTrue(wait_until(lambda: ctx.injected))
         second = peer("POST", "/v1/messages", {"to": "hermes", "content": f"following up on {first['id']}"})
         self.assertTrue(wait_until(lambda: len(ctx.injected) == 2))
         shown = next(text for _, text in ctx.injected if "following up" in text)
@@ -3262,6 +3263,7 @@ class PluginTest(PluginCase):
         ctx.session_key = lambda: "route-1"
         ctx.session_surface = lambda: "telegram"
         self.turn(ctx, platform="telegram")
+        ctx.hooks["on_session_end"](session_id="s1")
         peer("POST", "/v1/messages", {"to": "hermes", "content": "x"})
         self.assertTrue(wait_until(lambda: ctx.injected))
         self.assertEqual(ctx.injected[0][0], "route-1", "must inject into the conversation's own route")
