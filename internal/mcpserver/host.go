@@ -396,7 +396,7 @@ func claimFrame(shown []bus.Message, text []string, limit int) []string {
 	// Keep the claim in order. The first member always goes through,
 	// and PushText already replaces individually oversized bodies.
 	first := slices.IndexFunc(shown, func(m bus.Message) bool { return m.Digest })
-	size := len(text[0])
+	size := len(text[0]) + len(asksLine(shown))
 	if first >= 0 {
 		size += len(fmt.Sprintf(digestHeader+digestNoReply+".\n", digestCount(shown[first:])))
 	}
@@ -414,7 +414,29 @@ func claimFrame(shown []bus.Message, text []string, limit int) []string {
 		}
 		text[first] = header + ".\n" + text[first]
 	}
+	text[len(text)-1] += asksLine(shown)
 	return text
+}
+
+// asksLine names the letters of one delivery that ask their reader something: in big deliveries
+// questions got a direct answer less often than alone. It stands at the end, where the reader goes on.
+func asksLine(shown []bus.Message) string {
+	const fewest, most = 3, 10
+	var asks []string
+	for _, m := range shown {
+		// A decision can be an answer to the reader. The bridge can't tell, so it doesn't count one.
+		if m.Meta["wanted"] != "" || bus.WantsAnswer(m, []string{m.From}) {
+			asks = append(asks, m.ID+" from "+m.From)
+		}
+	}
+	if len(shown) < fewest || len(asks) == 0 {
+		return ""
+	}
+	n, more := len(asks), ""
+	if n > most {
+		asks, more = asks[:most], fmt.Sprintf(" and %d more", n-most)
+	}
+	return fmt.Sprintf("\n\n%d of these %d letters ask you something, so answer each, even with a short no: %s%s.", n, len(shown), strings.Join(asks, ", "), more)
 }
 
 func digestCount(msgs []bus.Message) (count int) {
