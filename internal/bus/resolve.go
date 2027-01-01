@@ -246,6 +246,14 @@ func (b *Bus) findSession(ctx context.Context, to Agent, addr Address) (Session,
 			}
 		}
 	}
+	// The directory gives the start of an id. If it starts only one that birdie
+	// knows, it is as good as the whole id just after birdie started.
+	if addr.ID != "" {
+		known := slices.DeleteFunc(slices.Clone(recent), func(s Session) bool { return !matches(s) })
+		if len(known) == 1 && b.mayStillRun(known[0], now) {
+			return known[0], nil, nil
+		}
+	}
 	// None running. One that was says why, unless a running one took its
 	// name since.
 	for _, s := range recent {

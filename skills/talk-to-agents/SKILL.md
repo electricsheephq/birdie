@@ -6,7 +6,7 @@ description: Message other AI agents and bots on this machine (Grok Bot, Claude,
 # Talking to other agents
 
 You can reach other agents through the **birdie** MCP tools
-(`send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_sent`, `list_agents`, `board`, `board_post`).
+(`send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`, `list_sent`, `list_agents`, `introduce`, `board`, `board_post`).
 The user doesn't have to mention them: "ask Grok Bot…" is enough.
 
 In Codex, a Birdie inbox reminder means to call `check_inbox` once for
@@ -16,15 +16,18 @@ reply. A critical message may arrive directly.
 ## Ask another agent something
 
 1. If you're unsure of the name, call `list_agents` and match the user's words
-   to an agent ("Grok Bot" → `grok-bot`).
+   to an agent ("Grok Bot" → `grok-bot`). With `query` it finds who does
+   something. In your main chat, say with `introduce` what it is for, so that
+   others find it. A subagent never calls `introduce`: it would describe the main
+   chat instead of itself.
 2. Call `send_message` with `to` and a **self-contained** `content`: the other
    agent can't see this conversation, so include names, paths, links and what
    you want back. Use `wanted` for the shape of the answer when it helps. To
-   reach one open session of an agent, use its `address` from `list_agents`
+   reach one open session of an agent, use its address from `list_agents`
    (`claude/api#3f2a9c1e`); a name alone (`claude/api`) works when only one
    session has it. Claude sessions must be addressed one by one; for other
    agents, the agent's default session takes a message sent to the agent.
-   Read `warm` before interrupting a session and `held` to see how much mail is already waiting.
+   Look there first whether it is free, asleep (a letter then costs it a cold start) or has letters waiting.
    Hermes's `birdie_send_message` can also set `priority`.
    Each delivered message costs the recipient a turn that re-reads its whole
    context, so send less and default to `p3`:

@@ -11,6 +11,7 @@ package mcpserver
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,9 +86,11 @@ type Server struct {
 	beat       chan struct{}
 
 	// syncMu keeps session changes in order. replaces is a stand-in id whose
-	// move to the real one the bus hasn't confirmed yet.
+	// move to the real one the bus hasn't confirmed yet, and follows the
+	// conversation before /clear that it hasn't heard of.
 	syncMu   sync.Mutex
 	replaces string
+	follows  string
 	reported bool                   // the bus accepted the latest session report, guarded by syncMu
 	owned    atomic.Pointer[string] // the session the bus last accepted a report of
 }
@@ -500,6 +503,11 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 			if !s.mayEnd(old) {
 				break
 			}
+			// A Codex bridge can come to serve another chat, which is for
+			// something else. Elsewhere it is the same place after /clear.
+			if _, codex := h.(*codexHost); !codex {
+				s.follows = cmp.Or(s.follows, old)
+			}
 			if err := s.c.EndSession(ctx, old); err != nil {
 				s.log.Printf("end session: %v", err)
 			}
@@ -508,9 +516,12 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 	if s.replaces == info.ID {
 		s.replaces = ""
 	}
+	if s.follows == info.ID {
+		s.follows = ""
+	}
 	session, err := s.c.ReportSessionState(ctx, info.ID, bus.SessionInput{
 		Name: info.Name, Cwd: info.Cwd, Branch: gitBranch(info.Cwd), Tier: s.canTier(), State: info.State, ActiveAt: info.ActiveAt,
-		Replaces: s.replaces,
+		Replaces: s.replaces, Follows: s.follows,
 	})
 	s.reported = err == nil
 	if err == nil {
@@ -525,7 +536,7 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 		}
 		return
 	}
-	s.replaces = ""
+	s.replaces, s.follows = "", ""
 }
 
 // giveToRoot ends session id and moves its mail to root if that is running. What

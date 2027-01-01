@@ -25,7 +25,7 @@ func TestAWholeIdIsntRefusedJustAfterARestart(t *testing.T) {
 	addAgent(t, st, "bot", nil)
 	addAgent(t, st, "claude", nil)
 	stale := time.Now().Add(-10 * time.Minute) // the daemon was down
-	for _, id := range []string{"s1", "s2", "closed"} {
+	for _, id := range []string{"s1", "s2", "closed", "long-1a", "twin-1a", "twin-1b"} {
 		if err := st.UpsertSession(ctx, bus.Session{Agent: "claude", ID: id, Name: "api", Tier: bus.TierPush, ActiveAt: stale, LastSeen: stale}); err != nil {
 			t.Fatal(err)
 		}
@@ -46,6 +46,15 @@ func TestAWholeIdIsntRefusedJustAfterARestart(t *testing.T) {
 			t.Fatalf("%s while listening: %+v, %v", to, m, err)
 		}
 	}
+	// So does the start of an id, as the directory gives it, if it starts only one.
+	if m, err := b.Send(ctx, "bot", bus.SendInput{To: "claude/api#long", Content: "hi"}); err != nil || m.ToSession != "long-1a" {
+		t.Fatalf("the start of an id while listening: %+v, %v", m, err)
+	}
+	for _, to := range []string{"claude/api#twin-1", "claude/api#clo"} {
+		if _, err := b.Send(ctx, "bot", bus.SendInput{To: to, Content: "hi"}); !isAddressError(err, bus.RecipientSessionEnded) {
+			t.Fatalf("%s, which starts two ids or one that said it closed: %v", to, err)
+		}
+	}
 	if _, err := b.Send(ctx, "bot", bus.SendInput{To: "claude/closed", Content: "hi"}); !isAddressError(err, bus.RecipientSessionEnded) {
 		t.Fatalf("a session that said it closed: %v", err)
 	}
@@ -60,8 +69,10 @@ func TestAWholeIdIsntRefusedJustAfterARestart(t *testing.T) {
 		t.Fatalf("a session gone before birdie stopped, once others report: %v", err)
 	}
 	time.Sleep(1200 * time.Millisecond)
-	if _, err := b.Send(ctx, "bot", bus.SendInput{To: "claude/s2", Content: "hi"}); !isAddressError(err, bus.RecipientSessionEnded) {
-		t.Fatalf("after listening, one that never came back: %v", err)
+	for _, to := range []string{"claude/s2", "claude/api#long"} {
+		if _, err := b.Send(ctx, "bot", bus.SendInput{To: to, Content: "hi"}); !isAddressError(err, bus.RecipientSessionEnded) {
+			t.Fatalf("after listening, %s, which never came back: %v", to, err)
+		}
 	}
 }
 

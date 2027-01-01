@@ -94,8 +94,20 @@ var tools = []schema{
 	},
 	{
 		"name":        "list_agents",
-		"description": "List the other AI agents and bots you can message and what each one is for. Session rows can be not running and still have held mail. A session is warm if it is running and was active in the last 50 minutes. An agent's own held count is mail waiting for a default session. A session's state, when shown, is busy, idle, or waiting for its user.",
-		"inputSchema": obj(nil, schema{}),
+		"description": "The directory: whom you can message now, at which address, what each one is for and whether it is free. Call it before you write to somebody whose address you don't know, or to find who does something (query). What a session says of itself is its own claim. To be found by others, use introduce.",
+		"inputSchema": obj(nil, schema{
+			"query": str("Optional: only lines with this text in the name, role, description, address, id or folder name."),
+			"all":   schema{"type": "boolean", "description": "Set true to add the sessions that closed in the last day."},
+			"full":  schema{"type": "boolean", "description": "Set true for all details as JSON, for programs. It is long."},
+		}),
+	},
+	{
+		"name":        "introduce",
+		"description": "Say in one line what this session is for, so that others find you in list_agents. Only for the main chat: a subagent must not call it. Call it when your task is clear, and again when it changes. It changes only your own session, gives no role, right or address, and ends with the session.",
+		"inputSchema": obj([]string{"about"}, schema{
+			"about": str("What this session is for, 1 to 120 characters. Empty takes your text and name back."),
+			"name":  str("Optional: a readable name shown beside your address, for example room-speed. Others still write to the address. Left out, your name stays."),
+		}),
 	},
 	boardTool,
 	boardPostTool,
@@ -126,6 +138,11 @@ type toolArgs struct {
 	OpenOnly       bool    `json:"open_only"`
 	Limit          int     `json:"limit"`
 	Before         string  `json:"before"`
+	Query          string  `json:"query"`
+	All            bool    `json:"all"`
+	Full           bool    `json:"full"`
+	About          *string `json:"about"`
+	Name           string  `json:"name"`
 	Offset         int     `json:"offset"`
 
 	Minutes *float64 `json:"minutes"`
@@ -150,6 +167,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	}
 	var sessionID string
 	codex, _ := s.currentHost().(*codexHost)
+	if p.Name == "introduce" && codex != nil && codex.subagent(p.Meta) {
+		// Before Observe, which can bind the bridge to the subagent.
+		return toolText("Only the main chat can introduce itself, not its subagents. Nothing was changed.", true), nil
+	}
 	syncSession := s.syncSession
 	if p.Name == "hold_inbox" {
 		s.syncMu.Lock()
@@ -214,6 +235,8 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	switch p.Name {
 	case "hold_inbox":
 		return s.holdInbox(ctx, a, sessionID, *shownIn), nil
+	case "introduce":
+		return s.introduce(ctx, a, sessionID, *shownIn), nil
 	case "send_message":
 		meta := map[string]string{}
 		if a.Context != "" {
@@ -375,9 +398,24 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		msgs, err = c.Sent(ctx, a.SinceHours, a.OpenOnly, a.Limit)
 		out = map[string]any{"messages": toolMessages(msgs)}
 	case "list_agents":
-		var agents []bus.Agent
-		agents, err = s.c.Agents(ctx)
-		out = map[string]any{"you": s.name, "agents": agents}
+		if !a.Full {
+			text, err := s.directory(ctx, a, c.Session())
+			if err != nil {
+				return toolText(err.Error(), true), nil
+			}
+			return toolText(text+s.unreadNotice(ctx), false), nil
+		}
+		list := s.c.Agents
+		if a.All {
+			list = s.c.AgentsAndClosed
+		}
+		agents, err := list(ctx)
+		if err != nil {
+			return toolText(err.Error(), true), nil
+		}
+		// A program reads this, so no reminder of unread mail follows.
+		b, _ := json.MarshalIndent(map[string]any{"you": s.name, "agents": agents}, "", "  ")
+		return toolText(string(b), false), nil
 	case "board":
 		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
 		defer cancel()

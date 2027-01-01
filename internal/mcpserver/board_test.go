@@ -27,6 +27,7 @@ import (
 type boardRoom struct {
 	*testing.T
 	b   *bus.Bus
+	st  *store.SQLite
 	url string
 }
 
@@ -50,7 +51,7 @@ func newBoardRoom(t *testing.T, wrap func(http.Handler) http.Handler) boardRoom 
 	}
 	api := httptest.NewServer(h)
 	t.Cleanup(api.Close)
-	return boardRoom{t, b, api.URL}
+	return boardRoom{t, b, st, api.URL}
 }
 
 // bridge is `birdie mcp` for agent, in the conversation of h.
@@ -64,6 +65,7 @@ func (r boardRoom) bridge(agent string, h mcpserver.Host) *session {
 	go srv.Run(ctx, inR, outW)
 	r.Cleanup(func() { inW.Close(); cancel() })
 	s := &session{t: r.T, in: inW, out: bufio.NewScanner(outR)}
+	s.out.Buffer(make([]byte, 64<<10), 64<<20) // long answers
 	s.call("initialize", map[string]any{"protocolVersion": "2025-06-18"})
 	s.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
 	return s
