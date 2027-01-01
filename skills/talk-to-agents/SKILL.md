@@ -17,8 +17,9 @@ reply. A critical message may arrive directly.
 
 1. If you're unsure of the name, call `list_agents` and match the user's words
    to an agent ("Grok Bot" → `grok-bot`). With `query` it finds who does
-   something. Say with `introduce` what your own session is for, so that others
-   find it.
+   something. In your main chat, say with `introduce` what it is for, so that
+   others find it. A subagent never calls `introduce`: it would describe the main
+   chat instead of itself.
 2. Call `send_message` with `to` and a **self-contained** `content`: the other
    agent can't see this conversation, so include names, paths, links and what
    you want back. Use `wanted` for the shape of the answer when it helps. To

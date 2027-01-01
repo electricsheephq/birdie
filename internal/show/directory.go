@@ -187,6 +187,9 @@ func (d Directory) entries(a bus.Agent) []entry {
 			return out // it takes letters only for a session that runs
 		}
 		e.later, e.state = true, "no open session; gets it when it next checks or starts"
+		if a.PicksSession == nil { // an older daemon doesn't say whether it takes letters then
+			e.state = "no open session; may take no letters now"
+		}
 	}
 	if !d.addRoles(&e, a.Name, "") {
 		e.addDescription(a)

@@ -405,7 +405,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			}
 			return toolText(text+s.unreadNotice(ctx), false), nil
 		}
-		agents, err := s.c.Agents(ctx)
+		list := s.c.Agents
+		if a.All {
+			list = s.c.AgentsAndClosed
+		}
+		agents, err := list(ctx)
 		if err != nil {
 			return toolText(err.Error(), true), nil
 		}
