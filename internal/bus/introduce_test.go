@@ -119,6 +119,10 @@ func (d boardDesk) shown(agent string) map[string]string {
 // name or folder later never gets its letters.
 func TestAShortAddressNamesOneSessionForGood(t *testing.T) {
 	d := newBoard(t)
+	d.report("bob", "project-12345-a", "room") // no UUID: another session could have the id project-12345
+	if got := d.shown("bob")["project-12345-a"]; got != "bob/room#project-12345-a" {
+		t.Errorf("an id of another kind is cut: %s", got)
+	}
 	d.report("alice", "01a2c9b0-787d-7000-8000-000000000001", "room")
 	d.report("alice", "01a2c9b0-787d-7000-9000-000000000002", "other") // the same start, now closed
 	if err := d.b.EndSession(t.Context(), "alice", "01a2c9b0-787d-7000-9000-000000000002"); err != nil {

@@ -43,8 +43,11 @@ func (s *Server) introduce(ctx context.Context, a toolArgs, id string, conv uint
 	if h == nil || id == "" {
 		return toolText("Birdie has no session for this call, so nothing was changed. Use introduce from a running session.", true)
 	}
-	// The daemon may not have heard of this conversation yet.
-	s.syncSessionLocked(context.WithoutCancel(ctx), h)
+	// The daemon may not have heard of this conversation yet. If it has, one more report would
+	// make it look active, and the default for mail to the agent alone.
+	if s.c.Session() != id || !s.reported {
+		s.syncSessionLocked(context.WithoutCancel(ctx), h)
+	}
 	if s.check(id, conv) != nil {
 		return toolText("The conversation changed during this call, so nothing was changed. Try again.", true)
 	}

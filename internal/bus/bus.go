@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -263,9 +264,15 @@ func sessionDeliveryNote(s Session, now time.Time) string {
 	return fmt.Sprintf("cold (idle %d min)", idle/time.Minute)
 }
 
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 // shortAddress is addressOf with only as much of the id as no other known
 // session of a starts with. findSession refuses it once s has stopped.
+// Only a UUID is cut: another id can itself be the start of a longer one.
 func shortAddress(a Agent, s Session, known []Session) string {
+	if !uuid.MatchString(s.ID) {
+		return addressOf(a, s)
+	}
 	n := min(shortID, len(s.ID))
 	for _, other := range known {
 		for other.ID != s.ID && n < len(s.ID) && strings.HasPrefix(other.ID, s.ID[:n]) {

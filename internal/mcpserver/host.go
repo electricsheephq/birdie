@@ -736,14 +736,21 @@ func (h *codexHost) mainChat(meta json.RawMessage, session string) string {
 }
 
 // subagent reports whether a call comes from a chat's subagent, as far as the
-// call or an earlier one on this bridge says.
+// call or an earlier one on this bridge says. It remembers what the call says.
 func (h *codexHost) subagent(meta json.RawMessage) bool {
 	main, thread := codexIDs(meta)
-	if main != "" {
-		return thread != "" && thread != main
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if main != "" {
+		sub := thread != "" && thread != main
+		if sub {
+			if h.mains == nil {
+				h.mains = map[string]string{}
+			}
+			h.mains[thread] = main
+		}
+		return sub
+	}
 	return thread == "" && h.root != "" || h.mains[cmp.Or(thread, h.currentLocked())] != ""
 }
 
