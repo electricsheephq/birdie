@@ -52,6 +52,9 @@ RETRY_SECONDS = 5
 TURN_RETRY_SECONDS = 60 * 60
 QUIET_SECONDS = 5 * 60
 MAX_OWNER_TURN_SECONDS = 50 * 60  # matches the bus's MaxDigest
+# How long a letter waits on the bus for a running turn to end, so that it goes in with others. Hermes queues
+# a push behind the turn anyway, so an early one costs only the company, and a turn whose end is lost little.
+MAX_HOLD_SECONDS = 3 * 60
 TAG = "birdie-message"
 CLARIFY = "(question / not a steer)"  # starts a reply that asks before acting
 STATUS_SECONDS = 2  # how long wait_for_reply's extra read of the thread's status may take
@@ -748,9 +751,9 @@ class Conversation:
         # Hermes session id -> (turn id, monotonic time of its last model request or tool event, tools running)
         self.running_turns = {}
         self.last_turn_end = float("-inf")
-        self.turn_started = None  # monotonic start of the newest turn, None once it has ended
-        self.turn_ended_at = 0.0  # time.time() of the last turn end; letters older than that have waited enough
-        self.turn_over = threading.Event()  # has delivery take what waits, also if the next turn already runs
+        self.turn_runs = False  # a turn began, and its end wasn't seen
+        self.turn_over = threading.Event()  # wakes delivery when a turn ends
+        self.waits_since = None  # monotonic time when delivery first saw a letter wait for the turn's end
         self.waiting = {}  # thread id -> queue, for a wait_for_reply in progress
         self.shown = {}  # thread id -> messages already put in this conversation
         # Ids of the messages put in this conversation most recently, so one that
@@ -829,18 +832,11 @@ class Conversation:
         # The caller holds the lock. Without an end hook a turn never ends, so don't wait on one.
         return sees_turn_end and any(self.turn_busy(turn, now) for turn in self.running_turns.values())
 
-    def holds(self, now, sees_turn_end):
-        """Whether letters other than p0 stay on the bus until the running turn ends, so that they go in as
-        one push. A turn whose end never comes stops holding them by busy()'s limits, or after 50 minutes.
-        A push into the plain CLI interrupts its turn, so there a letter would come later."""
+    def holds(self, sees_turn_end):
+        """Whether p1 and unranked letters wait on the bus for the running turn to end, so that they go in as
+        one push. A push into the plain CLI interrupts its turn, so there a letter would come later."""
         # The caller holds the lock.
-        return (self.turn_started is not None and now - self.turn_started < MAX_OWNER_TURN_SECONDS
-                and self.surface != "cli" and self.busy(now, sees_turn_end))
-
-    def end_turn(self):
-        # The caller holds the lock.
-        self.turn_started = None
-        self.turn_ended_at = time.time()
+        return self.turn_runs and sees_turn_end and self.surface != "cli"
 
 
 def notifier(bus):
@@ -944,7 +940,6 @@ class Network:
             conversations = list(self.conversations.values())
         for conversation in conversations:
             settlements = []
-            ended = False
             with conversation.lock:
                 conversation.owner_turns.clear()
                 if conversation.route == session_key:
@@ -953,11 +948,9 @@ class Network:
                     if conversation.running_turns:
                         conversation.running_turns.clear()
                         conversation.last_turn_end = time.monotonic()
-                        conversation.end_turn()
-                        ended = True
+                        conversation.turn_runs = False
             self.settle_shown(conversation, settlements)
-            if ended:
-                conversation.turn_over.set()
+            conversation.turn_over.set()
 
     def interrupted(self, conversation):
         if hermes_gave_up():
@@ -1230,7 +1223,7 @@ class Network:
         except BusError as err:
             log.debug("birdie: couldn't end a session: %s", err)
 
-    def report(self, conversation):
+    def report(self, conversation, **more):
         """Tells the bus about a conversation. Returns whether it did: a closed one is skipped."""
         with self.session_lock(conversation.id):
             if conversation.closed.is_set() or self.closed.is_set():
@@ -1240,7 +1233,7 @@ class Network:
                 return False
             reply = self.bus.call("PUT", "/v1/sessions/" + urllib.parse.quote(conversation.id, safe=""), {
                 "name": conversation.name, "cwd": conversation.cwd,
-                "tier": "push" if conversation.wake else "pull", "active_at": conversation.active_at,
+                "tier": "push" if conversation.wake else "pull", "active_at": conversation.active_at, **more,
             }, timeout=3)
             with conversation.lock:
                 conversation.pull_only = bool(reply.get("pull_only"))  # in report order
@@ -1300,10 +1293,7 @@ class Network:
                                                                  unanswered=claim.silence() if claim.reply_seen else ""))
                     conversation.owner_turns.pop(session_id, None)
                     if not keep_warm:
-                        if conversation.turn_started is not None:  # the turn before ended without saying so
-                            conversation.end_turn()
-                            conversation.turn_over.set()
-                        conversation.turn_started = time.monotonic()
+                        conversation.turn_runs = True
                         # A keep-warm ping is short and comes after anything queued, so it doesn't hold pushes.
                         conversation.running_turns[session_id] = (turn_id, time.monotonic(), 0)
                         conversation.quiet_until = 0.0  # a real turn can follow a missing end hook
@@ -1391,7 +1381,6 @@ class Network:
             conversation = self.conversations.get(self.sessions.get(session_id))
         if conversation is not None:
             settlements = []
-            ended = False
             self.check_reply(conversation, session_id, turn_id)
             with conversation.lock:
                 owner, turn = conversation.quiet_owner
@@ -1401,8 +1390,7 @@ class Network:
                 if running is not None and (not turn_id or not running[0] or running[0] == turn_id):
                     del conversation.running_turns[session_id]
                     conversation.last_turn_end = time.monotonic()
-                    conversation.end_turn()
-                    ended = True
+                    conversation.turn_runs = False
                     if conversation.owner_turns.pop(session_id, None) is not None:
                         conversation.owner_at = int(time.time() * 1000)
                 for ident, claim in list(conversation.unsettled.items()):
@@ -1423,8 +1411,7 @@ class Network:
                             conversation, ident, failed=failed and not interrupted and not unanswered,
                             unanswered=unanswered))
             self.settle_shown(conversation, settlements)
-            if ended:  # only now, so that a letter this turn gave back goes in with the others
-                conversation.turn_over.set()
+            conversation.turn_over.set()  # only now, so that a letter this turn gave back goes in with the others
 
     def turn_activity(self, session_id="", turn_id="", tools=0, **_):
         """pre_api_request, on_tool_start and post_tool_call: the turn is still working."""
@@ -1665,15 +1652,38 @@ class Network:
             log.debug("birdie: urgent count: %s", err)
             return 0
 
-    def p0_waits(self, conversation):
+    def tells_p0(self, conversation):
+        """Whether this birdie's count of urgent mail names a p0. That came in the same change as if_running, which
+        a report can't use without replacing a session: birdie refuses it, and an older one ignores the field."""
         try:
-            return bool(self.bus.urgent_counts(conversation.id).get("newest_p0"))
+            self.report(conversation, if_running=True)
+        except BusError as err:
+            return err.status == 400 and "if_running" in str(err)
+        return False
+
+    def claim_wait(self, conversation):
+        """How long a claim during a turn may wait for mail, or None to claim nothing yet. A p0 is claimed, and
+        a letter that has waited long enough, both with all that is ready. So is a p3 digest that is due while
+        nothing urgent waits. Without an answer, or from a birdie that can't name a p0, nothing is held."""
+        try:
+            counts = self.bus.urgent_counts(conversation.id)
         except BusError as err:
             log.debug("birdie: urgent count: %s", err)
-            return False
+            return POLL_SECONDS
+        if counts.get("urgent") == 0:
+            conversation.waits_since = None
+            return 0 if counts.get("unread") else None
+        if counts.get("newest_p0"):
+            return POLL_SECONDS
+        if conversation.waits_since is None:
+            if not self.tells_p0(conversation):
+                return POLL_SECONDS
+            conversation.waits_since = time.monotonic()
+        return None if time.monotonic() - conversation.waits_since < MAX_HOLD_SECONDS else POLL_SECONDS
 
     def deliver_loop(self, conversation):
         while True:
+            conversation.turn_over.clear()  # before the look at the turn, so that no end is missed
             # Decided under the lock, and the poller cleared with it, so a turn that
             # turns waking back on either keeps this loop going or starts a new one.
             with conversation.lock:
@@ -1688,18 +1698,16 @@ class Network:
                 owner_busy = any(stamp - started < MAX_OWNER_TURN_SECONDS
                                  for _, started in conversation.owner_turns.values())
                 owner_at = conversation.owner_at
-                holds = at == "turn" and conversation.holds(stamp, self.sees_turn_end)
+                holds = at == "turn" and conversation.holds(self.sees_turn_end)
             if quiet:
                 conversation.closed.wait(WAIT_STEP_SECONDS)
                 continue
-            over = conversation.turn_over.is_set()
-            if over:
-                conversation.turn_over.clear()
-            elif holds and not self.p0_waits(conversation):
+            wait = self.claim_wait(conversation) if holds else POLL_SECONDS
+            if wait is None:
                 conversation.turn_over.wait(WAIT_STEP_SECONDS)
                 continue
             try:
-                messages = self.bus.inbox(conversation.id, wait=POLL_SECONDS, push=True, at=at,
+                messages = self.bus.inbox(conversation.id, wait=wait, push=True, at=at,
                                           digest=self.digest_seconds, triage=at == "turn",
                                           owner_at=owner_at, owner_busy=owner_busy)
             except BusError as err:
@@ -1712,34 +1720,40 @@ class Network:
                             self.turn_retry_at = now + TURN_RETRY_SECONDS
                     continue
                 log.debug("birdie: inbox: %s", err)
-                if over:
-                    conversation.turn_over.set()
                 conversation.closed.wait(RETRY_SECONDS)
                 continue
             if at:
-                messages = self.hold_back(conversation, messages, over)
+                messages = self.hold_back(conversation, messages)
                 if messages:
                     self.deliver_digest(conversation, messages)
+                elif not wait:
+                    conversation.turn_over.wait(WAIT_STEP_SECONDS)
             else:
                 for message in messages:
                     self.deliver(conversation, message)
             self.expire_pending(conversation)
 
-    def hold_back(self, conversation, messages, over):
-        """A claim made before a turn began can bring its letters during that turn. They go back to the bus until
-        it ends, all but those this conversation has or waits for. With a p0, or a letter that an earlier turn's
-        end should have brought, everything goes in now. over: the claim was made for a turn's end."""
+    def hold_back(self, conversation, messages):
+        """A claim made before a turn began can bring letters during it. They go back to the bus until it ends,
+        all but those this conversation has or waits for, unless one is a p0 or they have waited long enough."""
+        if not messages:
+            return messages
         with conversation.lock:
-            if not conversation.holds(time.monotonic(), self.sees_turn_end):
+            since, conversation.waits_since = conversation.waits_since, None
+            if not conversation.holds(self.sees_turn_end):
                 return messages
             new = [m for m in messages if m["id"] not in conversation.pending and m["id"] not in conversation.unsettled
                    and m["id"] not in conversation.delivered and m.get("thread_id", "") not in conversation.waiting]
-            for m in new:
-                sent = local_time(m.get("created_at"))
-                # A p3 waits for its digest anyway, so its age alone says nothing.
-                if m.get("priority") == "p0" or ((over or m.get("priority") != "p3") and (
-                        sent is None or sent.timestamp() <= conversation.turn_ended_at)):
-                    return messages
+        ranks = {m.get("priority") for m in new}
+        if "p0" in ranks or ranks <= {"p3"}:
+            return messages
+        if since is None:
+            if not self.tells_p0(conversation):
+                return messages
+            since = time.monotonic()
+        elif time.monotonic() - since >= MAX_HOLD_SECONDS:
+            return messages
+        conversation.waits_since = since
         self.give_back(new)
         return [m for m in messages if m not in new]
 
@@ -1919,8 +1933,8 @@ class Network:
                                                          unanswered=claim.silence() if claim.reply_seen else ""))
                 elif 0 < claim.lease_until <= renew_by:
                     renewals.append((ident, claim.lease_until))
-            if conversation.holds(stamp, self.sees_turn_end):
-                # Delivery takes nothing now, so it doesn't renew the pushes that wait for their turn either.
+            if conversation.holds(self.sees_turn_end):
+                # Delivery may take nothing now, so it doesn't renew the pushes that wait for their turn either.
                 renewals += [(ident, m["lease_until"]) for ident, (m, _) in conversation.pending.items()
                              if 0 < m.get("lease_until", 0) <= renew_by]
         if not self.settle_shown(conversation, settlements):

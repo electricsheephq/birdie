@@ -2102,40 +2102,55 @@ class OnePushTest(PluginCase):
         self.assertTrue(wait_until(lambda: self.ctx.injected))
         self.assertEqual(self.pushed(), [[letter, update]])
 
-    def test_a_turn_whose_end_never_comes_holds_letters_only_for_a_while(self):
-        for limit in ("TURN_SILENCE_SECONDS", "MAX_OWNER_TURN_SECONDS"):
-            with self.subTest(limit=limit), mock.patch.object(plugin, limit, 12):
-                del self.ctx.injected[:]
-                self.start(limit)
+    def test_a_turn_whose_end_never_comes_holds_a_letter_for_three_minutes_at_most(self):
+        self.assertEqual(plugin.MAX_HOLD_SECONDS, 180)
+        with mock.patch.object(plugin, "MAX_HOLD_SECONDS", 10):
+            self.start("owner")
+            self.ctx.hooks["on_tool_start"](session_id="s1", turn_id="owner")  # a tool that hangs
+            for n in range(1, 3):  # what comes after a push has its own time, and goes together again
                 letters = [self.send("one"), self.send("two")]
                 time.sleep(self.SETTLED)
-                self.assertEqual(self.ctx.injected, [])
-                self.assertTrue(wait_until(lambda: self.ctx.injected))
-                self.assertEqual(self.pushed(), [letters])
-                self.end(limit)
+                self.assertEqual(len(self.ctx.injected), n - 1)
+                self.assertTrue(wait_until(lambda: len(self.ctx.injected) == n, 15))
+                self.assertEqual(self.pushed()[-1], letters)
 
-    def test_letters_held_by_one_turn_are_not_held_by_the_next(self):
-        for seen in (True, False):  # whether Hermes says that the first turn ended
-            with self.subTest(seen=seen):
-                del self.ctx.injected[:]
-                self.start(f"owner-{seen}")
-                letters = [self.send("one"), self.send("two")]
-                time.sleep(self.SETTLED)
-                self.assertEqual(self.ctx.injected, [])
-                inbox, next_began = self.network.bus.inbox, threading.Event()
+    def test_turns_back_to_back_hold_a_letter_no_longer_than_one_turn_does(self):
+        with mock.patch.object(plugin, "MAX_HOLD_SECONDS", 10):
+            sent = time.monotonic()
+            for n in range(10):  # each begins before delivery sees that the one before is over
+                self.start(f"owner-{n}")
+                if not n:
+                    letter = self.send("one")
+                if wait_until(lambda: self.ctx.injected, 2):
+                    break
+        self.assertEqual(self.pushed(), [[letter]])
+        self.assertGreater(time.monotonic() - sent, 9)
 
-                def claim(*args, **kwargs):  # the next turn begins before delivery gets to claim
-                    next_began.wait(10)
-                    return inbox(*args, **kwargs)
+    def test_a_birdie_that_cannot_tell_a_p0_apart_gets_every_letter_in_at_once(self):
+        call = self.network.bus.call
 
-                with mock.patch.object(self.network.bus, "inbox", side_effect=claim):
-                    if seen:
-                        self.end(f"owner-{seen}")
-                    self.start(f"next-{seen}")
-                    next_began.set()
-                    self.assertTrue(wait_until(lambda: self.ctx.injected), "a chat with turns back to back got nothing")
-                self.assertEqual(self.pushed(), [letters])
-                self.end(f"next-{seen}")
+        def older(method, path, body=None, **kwargs):
+            reply = call(method, path, {k: v for k, v in body.items() if k != "if_running"} if body else body, **kwargs)
+            if path.startswith("/v1/unread"):
+                reply.pop("newest_p0", None)
+            return reply
+
+        with mock.patch.object(self.network.bus, "call", side_effect=older):
+            self.start("owner")
+            for n, priority in enumerate(("p1", "p0", "p1"), 1):
+                letter = self.send("one", priority=priority)
+                self.assertTrue(wait_until(lambda: len(self.ctx.injected) == n), priority)
+                self.assertEqual(self.pushed()[-1], [letter])
+
+    def test_a_p3_digest_goes_in_during_a_turn_while_nothing_urgent_waits(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        update = self.send("an update", priority="p3")
+        self.start("owner")
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+        peer("POST", f"/test/clock?offset={25 * 60}")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [[update]])
 
     def test_a_cut_off_turn_tells_the_sender_of_each_letter_once(self):
         letters = self.push_three()
