@@ -9,10 +9,11 @@ build:
 
 # test is the gate CI and releases run, so it never reuses cached test results:
 # Go's test cache can't see files a test's subprocess reads, such as the
-# Hermes plugin's Python tests.
+# Hermes plugin's Python tests. Those alone take up to eight minutes, and Go
+# stops a package after ten unless told otherwise.
 test:
 	go vet ./...
-	go test -race -count=1 ./...
+	go test -race -count=1 -timeout 20m ./...
 
 install: build
 	install -Dm755 bin/birdie $(HOME)/.local/bin/birdie

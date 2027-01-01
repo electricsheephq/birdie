@@ -1984,6 +1984,499 @@ class PushRetryTest(PluginCase):
         self.network.start_threads.assert_called_once_with(self.conversation)
 
 
+class OnePushTest(PluginCase):
+    """What is ready together goes in as one push. The chat is a desktop one, where Hermes queues a push
+    behind the running turn."""
+
+    SETTLED = 4  # birdie waits three seconds for more before it hands letters over
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(True)
+        self.ctx, self.network = self.load()
+        self.chat = self.open("s1")
+
+    def open(self, session, surface="desktop"):
+        """A chat that has had one turn, with delivery running."""
+        self.surface = surface
+        self.start("first", session)
+        self.end("first", session)
+        return self.network.conversation(session)
+
+    def start(self, turn, session="s1", text="hello"):
+        self.ctx.session_key = lambda: "" if self.surface == "cli" else f"route-{session}"
+        self.ctx.session_surface = lambda: self.surface
+        self.turn(self.ctx, session, platform="desktop", turn_id=turn, user_message=text)
+
+    def end(self, turn, session="s1", **outcome):
+        self.ctx.hooks["on_session_end"](session_id=session, turn_id=turn, **outcome)
+
+    def send(self, content="a letter", priority="p1", chat=None, **fields):
+        return peer("POST", "/v1/messages", {"to": f"hermes/{(chat or self.chat).id}", "content": content,
+                                             **({"priority": priority} if priority else {}), **fields})["id"]
+
+    def pushed(self):
+        """The letters that each push holds, one list for a push."""
+        return [list(plugin.shown_ids(text)) for _, text in self.ctx.injected]
+
+    def show(self, turn="push"):
+        self.start(turn, text=self.ctx.injected[-1][1])
+
+    def only_the_end_wakes_delivery(self):
+        step = mock.patch.object(plugin, "WAIT_STEP_SECONDS", 30)
+        step.start()
+        self.addCleanup(step.stop)
+
+    def send_together(self, count, content="a letter", **fields):
+        """Letters that are all there when delivery looks, however slowly a busy machine sends them."""
+        chat = fields.get("chat") or self.chat
+        chat.quiet_until = float("inf")
+        letters = [self.send(content, **fields) for _ in range(count)]
+        chat.quiet_until = 0.0
+        return letters
+
+    def push_three(self, **fields):
+        letters = self.send_together(3, **fields)
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        time.sleep(0.5)
+        self.assertEqual(self.pushed(), [letters])
+        return letters
+
+    def told(self):
+        """Which letters birdie told their sender about, and what."""
+        return [(ident, m["content"]) for m in peer_inbox() if m["from"] == "birdie"
+                for ident in re.findall(r"msg_[0-9a-f]+", m["content"])]
+
+    def test_letters_ready_together_start_one_turn_and_are_confirmed_one_by_one(self):
+        letters = self.push_three()
+        text = self.ctx.injected[0][1]
+        for ident in letters:
+            self.assertIn(f'message_id="{ident}"', text)
+            self.assertIn(f'in_reply_to "{ident}"', text)
+        self.show()
+        with mock.patch.object(self.network.bus, "ack", wraps=self.network.bus.ack) as ack:
+            self.end("push")
+        self.assertEqual([c.args[0] for c in ack.call_args_list], letters)
+        self.assertEqual([status(m) for m in letters], ["delivered"] * 3)
+
+    def test_an_answer_to_one_letter_of_a_push_says_nothing_about_the_others(self):
+        letters = self.push_three(kind="question")
+        self.show()
+        self.call(self.ctx, "birdie_send_message", {"in_reply_to": letters[1], "content": "yes"})
+        self.ctx.hooks["post_llm_call"](session_id="s1", turn_id="push")
+        self.end("push")
+        self.assertEqual([status(m) for m in letters], ["delivered", "replied", "delivered"])
+        told = self.told()
+        self.assertEqual([ident for ident, _ in told], [letters[0], letters[2]])
+        self.assertTrue(all("not answered" in text for _, text in told), told)
+
+    def test_letters_sent_during_a_turn_wait_on_the_bus_and_come_in_one_push_when_it_ends(self):
+        self.only_the_end_wakes_delivery()
+        with mock.patch.object(plugin, "POLL_SECONDS", 20):
+            time.sleep(1.5)  # a claim is on its way when the turn begins
+        self.start("owner")
+        letters = [self.send("one")]
+        time.sleep(self.SETTLED)
+        letters.append(self.send("two", priority=""))
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+        self.assertEqual([status(m) for m in letters], ["queued"] * 2)
+        self.end("owner")
+        self.assertTrue(wait_until(lambda: self.ctx.injected), "the end of the turn didn't wake delivery")
+        time.sleep(0.5)
+        self.assertEqual(self.pushed(), [letters])
+
+    def test_a_p0_goes_in_during_the_turn_and_takes_the_waiting_letters_along(self):
+        self.start("owner")
+        letter = self.send("one")
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+        urgent = self.send("stop", priority="p0")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [[urgent, letter]])
+        later = self.send("two")
+        time.sleep(self.SETTLED)
+        self.assertEqual(len(self.ctx.injected), 1, "a p0 that waits for its turn opened the way for others")
+        self.end("owner")
+        self.show()
+        self.end("push")
+        self.assertTrue(wait_until(lambda: len(self.ctx.injected) == 2))
+        self.assertEqual(self.pushed()[1], [later])
+
+    def test_a_p3_digest_and_a_p1_held_by_a_turn_share_its_push(self):
+        update = self.send("an update", priority="p3")
+        self.start("owner")
+        letter = self.send("one")
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+        self.end("owner")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [[letter, update]])
+
+    def test_a_turn_whose_end_never_comes_holds_a_letter_for_three_minutes_at_most(self):
+        self.assertEqual(plugin.MAX_HOLD_SECONDS, 180)
+        with mock.patch.object(plugin, "MAX_HOLD_SECONDS", 10):
+            self.start("owner")
+            self.ctx.hooks["on_tool_start"](session_id="s1", turn_id="owner")  # a tool that hangs
+            letters, inject = [[self.send("one"), self.send("two")]], self.ctx.inject_message
+
+            def push(*args, **kwargs):  # the next two come right with the first push
+                if len(letters) == 1:
+                    letters.append([self.send("three"), self.send("four")])
+                return inject(*args, **kwargs)
+
+            self.ctx.inject_message = push
+            for n in range(1, 3):  # what comes after a push has its own time, and goes together again
+                time.sleep(self.SETTLED + 2)
+                self.assertEqual(len(self.ctx.injected), n - 1)
+                self.assertTrue(wait_until(lambda: len(self.ctx.injected) == n, 15))
+            self.assertEqual(self.pushed(), letters)
+
+    def test_turns_back_to_back_hold_a_letter_no_longer_than_one_turn_does(self):
+        with mock.patch.object(plugin, "MAX_HOLD_SECONDS", 10):
+            sent = time.monotonic()
+            for n in range(10):  # each begins before delivery sees that the one before is over
+                self.start(f"owner-{n}")
+                if not n:
+                    letter = self.send("one")
+                if wait_until(lambda: self.ctx.injected, 2):
+                    break
+        self.assertEqual(self.pushed(), [[letter]])
+        self.assertGreater(time.monotonic() - sent, 9)
+
+    def held(self, limit=12):
+        """A letter held by a turn under a short limit. Returns it and when it was sent."""
+        patch = mock.patch.object(plugin, "MAX_HOLD_SECONDS", limit)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.start("owner")
+        sent = time.monotonic()
+        letter = self.send("one")
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+        return letter, sent
+
+    def make_default(self, chat):
+        """Mail to the bare agent name goes to the chat that was active last."""
+        chat.active_at = plugin.now()
+        self.network.report(chat)
+
+    def to_any_chat(self):
+        return peer("POST", "/v1/messages", {"to": "hermes", "content": "a letter", "priority": "p1"})["id"]
+
+    def test_a_letter_that_moves_to_another_busy_chat_keeps_its_three_minutes(self):
+        other = self.open("s2")
+        self.make_default(self.chat)
+        self.start("other", "s2")
+        self.make_default(self.chat)
+        with mock.patch.object(self, "send", side_effect=lambda *_, **__: self.to_any_chat()):
+            letter, sent = self.held(limit=20)
+        time.sleep(max(0, sent + 16 - time.monotonic()))
+        moved = time.monotonic()
+        self.make_default(other)
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual((self.ctx.injected[0][0], self.pushed()), ("route-s2", [[letter]]))
+        self.assertLess(time.monotonic() - moved, 15, "its three minutes began anew in the other chat")
+
+    def test_a_letter_that_was_gone_for_a_while_keeps_its_three_minutes(self):
+        letter, sent = self.held(limit=20)
+        with mock.patch.object(self.network.bus, "urgent_counts", return_value={"unread": 0, "urgent": 0}):
+            time.sleep(max(0, sent + 16 - time.monotonic()))
+        back = time.monotonic()
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [[letter]])
+        self.assertLess(time.monotonic() - back, 15)
+
+    def test_a_letter_that_is_back_after_its_three_minutes_goes_in_at_once(self):
+        letter, sent = self.held()
+        with mock.patch.object(self.network.bus, "urgent_counts", return_value={"unread": 0, "urgent": 0}):
+            time.sleep(max(0, sent + 15 - time.monotonic()))
+            self.assertEqual(self.ctx.injected, [])
+        back = time.monotonic()
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [[letter]])
+        self.assertLess(time.monotonic() - back, 10)
+
+    def test_letters_after_one_that_the_turn_read_itself_get_their_own_three_minutes(self):
+        letter, sent = self.held()
+        self.assertTrue(wait_until(lambda: letter in self.call(self.ctx, "birdie_check_inbox")))
+        time.sleep(max(0, sent + 15 - time.monotonic()))
+        letters = [self.send("two")]
+        time.sleep(self.SETTLED + 2)
+        self.assertEqual(self.ctx.injected, [])
+        letters.append(self.send("three"))
+        self.end("owner")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [letters])
+
+    def test_a_letter_read_in_one_turn_takes_no_time_from_those_of_the_next(self):
+        letter, _ = self.held()
+        self.assertTrue(wait_until(lambda: letter in self.call(self.ctx, "birdie_check_inbox")))
+        self.end("owner")
+        time.sleep(plugin.POLL_SECONDS + 1)
+        self.held()
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+
+    def test_all_that_is_ready_goes_in_at_the_limit_however_many_claims_it_takes(self):
+        letter, _ = self.held()
+        with mock.patch.object(plugin, "MAX_HOLD_SECONDS", 1000):  # until all of them are there
+            letters = [letter, *(self.send("more") for _ in range(54))]
+            time.sleep(self.SETTLED)
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        first = time.monotonic()
+        self.assertTrue(wait_until(lambda: len(self.ctx.injected) > 1))
+        self.assertLess(time.monotonic() - first, 7)
+        self.assertEqual(self.pushed(), [letters[:50], letters[50:]])
+
+    def test_neither_a_sleep_nor_a_clock_set_back_makes_a_hold_longer(self):
+        with mock.patch.object(plugin.time, "monotonic", return_value=1010), \
+                mock.patch.object(plugin.time, "time", return_value=5000 + 3600) as wall:
+            self.assertEqual(plugin.waited((1000, 5000)), 3600)
+            wall.return_value = 5000 - 3600
+            self.assertEqual(plugin.waited((1000, 5000)), 10)
+
+    def test_a_waiting_push_whose_claim_ran_out_is_taken_back_at_once(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        letter = self.send("one")
+        self.assertTrue(wait_until(lambda: letter in self.chat.pending))
+        self.start("owner")
+        other = self.send("two")
+        time.sleep(self.SETTLED)
+        lease, later = self.chat.pending[letter][0]["lease_until"], time.time() + plugin.LEASE_SECONDS + 1
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        with mock.patch.object(plugin.time, "time", return_value=later):  # the machine slept
+            self.assertTrue(wait_until(lambda: self.chat.pending[letter][0]["lease_until"] > lease))
+        time.sleep(1)
+        self.assertEqual((self.pushed(), status(letter), status(other)), ([[letter]], "claimed", "queued"))
+
+    def test_a_letter_that_fails_every_turn_does_not_take_the_others_down(self):
+        bad, *good = self.push_three()
+        for turn in range(20):
+            if not wait_until(lambda: len(self.ctx.injected) > turn, 5):
+                break
+            text = self.ctx.injected[turn][1]
+            self.start(f"push-{turn}", text=text)
+            self.end(f"push-{turn}", failed=bad in text)
+        self.assertEqual(self.pushed(), [[bad, *good], [bad, *good], *([m] for m in (bad, *good))])
+        self.assertEqual([status(m) for m in (bad, *good)], ["delivered"] * 3)
+        (ident, text), = self.told()
+        self.assertEqual(ident, bad)
+        self.assertIn("three turns failed on it", text)
+
+    def test_only_the_letter_on_its_last_try_goes_alone(self):
+        letters = [self.send(priority=p) for p in ("p1", "p1", "p0", "p1")]
+        claims = [{"id": m, "priority": p, "content": "x"} for m, p in zip(letters, ("p1", "p1", "p0", "p1"))]
+        for last, groups in ((letters[1], [[0, 2, 3], [1]]), (letters[2], [[2], [0, 1, 3]])):
+            with self.subTest(last=letters.index(last)), mock.patch.object(self.network, "deliver") as deliver, \
+                    mock.patch.dict(self.chat.give_backs, {last: plugin.MAX_PUSH_GIVE_BACKS}):
+                self.network.deliver_digest(self.chat, claims)
+                self.assertEqual([[letters.index(m["id"]) for m in c.args[1:]] for c in deliver.call_args_list], groups)
+
+    def test_letters_that_come_before_a_push_gets_its_turn_wait_for_that_turn(self):
+        first = self.send("one")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        letters = []
+        for content in ("two", "three"):  # Hermes still waits for a background review
+            letters.append(self.send(content))
+            time.sleep(self.SETTLED)
+        self.assertEqual(self.pushed(), [[first]])
+        self.show()
+        self.end("push")
+        self.assertTrue(wait_until(lambda: len(self.ctx.injected) == 2))
+        self.assertEqual(self.pushed(), [[first], letters])
+
+    def test_letters_wait_until_those_of_a_failed_turn_are_back(self):
+        first = self.send("one")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.show()
+        second = self.send("two")
+        time.sleep(self.SETTLED)
+        nack = self.network.bus.nack
+
+        def slow(*args, **kwargs):
+            time.sleep(2)
+            return nack(*args, **kwargs)
+
+        with mock.patch.object(self.network.bus, "nack", side_effect=slow):
+            self.end("push", failed=True)
+        self.assertTrue(wait_until(lambda: len(self.ctx.injected) == 2))
+        self.assertEqual(self.pushed(), [[first], [first, second]])
+
+    def test_a_birdie_replaced_by_an_older_one_during_a_hold_holds_nothing_more(self):
+        letter, sent = self.held(limit=60)
+        call, answers = self.network.bus.call, iter([plugin.BusError("can't reach birdie")])
+
+        def replaced(method, path, body=None, **kwargs):
+            if path.startswith("/v1/unread") and (error := next(answers, None)):
+                raise error
+            reply = call(method, path, {k: v for k, v in body.items() if k != "if_running"} if body else body, **kwargs)
+            if path.startswith("/v1/unread"):
+                reply.pop("newest_p0", None)
+            return reply
+
+        with mock.patch.object(self.network.bus, "call", side_effect=replaced):
+            self.assertTrue(wait_until(lambda: self.ctx.injected))
+            urgent = self.send("stop", priority="p0")
+            self.assertTrue(wait_until(lambda: len(self.ctx.injected) == 2))
+        self.assertEqual(self.pushed(), [[letter], [urgent]])
+
+    def test_a_birdie_that_cannot_tell_a_p0_apart_gets_every_letter_in_at_once(self):
+        call = self.network.bus.call
+
+        def older(method, path, body=None, **kwargs):
+            reply = call(method, path, {k: v for k, v in body.items() if k != "if_running"} if body else body, **kwargs)
+            if path.startswith("/v1/unread"):
+                reply.pop("newest_p0", None)
+            return reply
+
+        with mock.patch.object(self.network.bus, "call", side_effect=older):
+            self.start("owner")
+            for n, priority in enumerate(("p1", "p0", "p1"), 1):
+                letter = self.send("one", priority=priority)
+                self.assertTrue(wait_until(lambda: len(self.ctx.injected) == n), priority)
+                self.assertEqual(self.pushed()[-1], [letter])
+
+    def test_a_p3_digest_goes_in_during_a_turn_while_nothing_urgent_waits(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        update = self.send("an update", priority="p3")
+        self.start("owner")
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+        peer("POST", f"/test/clock?offset={25 * 60}")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [[update]])
+
+    def test_a_cut_off_turn_tells_the_sender_of_each_letter_once(self):
+        letters = self.push_three()
+        self.show()
+        self.end("push", interrupted=True, turn_exit_reason="interrupted_by_system(gateway_shutdown)")
+        self.assertEqual([status(m) for m in letters], ["delivered"] * 3)
+        told = self.told()
+        self.assertEqual(sorted(ident for ident, _ in told), sorted(letters))
+        self.assertTrue(all("cut off" in text for _, text in told), told)
+
+    def test_a_letter_that_a_failed_turn_gives_back_goes_in_with_those_it_held(self):
+        first = self.send("one")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.show()
+        second = self.send("two")
+        time.sleep(self.SETTLED)
+        self.end("push", failed=True)
+        self.assertTrue(wait_until(lambda: len(self.ctx.injected) == 2))
+        self.assertEqual(self.pushed(), [[first], [first, second]])
+
+    def test_letters_go_in_when_the_user_stops_the_turn_that_holds_them(self):
+        self.only_the_end_wakes_delivery()
+        self.start("owner")
+        letters = [self.send("one"), self.send("two")]
+        time.sleep(self.SETTLED)
+        self.assertEqual(self.ctx.injected, [])
+        self.ctx.hooks["agent_loop_stopped"](session_key=self.chat.route)
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [letters])
+
+    def test_a_refused_push_gives_every_letter_back_and_none_comes_twice(self):
+        self.ctx.accept = False
+        letters = self.send_together(3)
+        self.assertTrue(wait_until(lambda: not self.chat.wake))
+        self.assertTrue(wait_until(lambda: [status(m) for m in letters] == ["queued"] * 3))
+        self.assertEqual(self.pushed(), [letters])
+        self.ctx.accept = True
+        self.start("again")
+        self.end("again")
+        self.assertTrue(wait_until(lambda: len(self.ctx.injected) == 2))
+        time.sleep(1.5)
+        self.assertEqual(self.pushed(), [letters, letters])
+        self.show()
+        self.end("push")
+        self.assertEqual([status(m) for m in letters], ["delivered"] * 3)
+
+    def test_letters_over_the_size_limit_go_in_more_pushes_and_none_is_lost(self):
+        size = len(plugin.push_frame({"id": "msg_" + "0" * 24, "thread_id": "thr_" + "0" * 24, "from": "peer",
+                                      "content": "x" * 5000, "priority": "p1"}).encode())
+        with mock.patch.object(plugin, "MAX_DIGEST_PUSH_BYTES", int(size * 2.5) + len(plugin.END_ANSWER)):
+            letters = self.send_together(5, "x" * 5000)
+            self.assertTrue(wait_until(lambda: sum(map(len, self.pushed())) == 5))
+        self.assertEqual(self.pushed(), [letters[:2], letters[2:4], letters[4:]])
+
+    def test_a_wait_during_a_turn_still_gets_its_reply(self):
+        self.start("owner")
+        sent = json.loads(self.call(self.ctx, "birdie_send_message", {"to": "peer", "content": "q"}))
+        question = peer_inbox(5)[0]["id"]
+        other = self.send("one")
+        answer = threading.Timer(1, peer, ("POST", "/v1/messages", {"in_reply_to": question, "content": "the answer"}))
+        answer.start()
+        self.addCleanup(answer.join)
+        result = self.call(self.ctx, "birdie_wait_for_reply", {"thread_id": sent["thread_id"], "timeout_seconds": 10})
+        self.assertIn("the answer", result)
+        time.sleep(self.SETTLED)
+        self.assertEqual((self.ctx.injected, status(other)), ([], "queued"))
+
+    def test_an_inbox_check_reads_letters_that_a_turn_holds_and_its_end_brings_them_no_more(self):
+        self.start("owner")
+        letter = self.send("one")
+        time.sleep(self.SETTLED)
+        self.assertIn(letter, self.call(self.ctx, "birdie_check_inbox"))
+        self.end("owner")
+        time.sleep(self.SETTLED)
+        self.assertEqual((self.ctx.injected, status(letter)), ([], "delivered"))
+
+    def test_a_turn_holds_only_its_own_conversations_letters(self):
+        other = self.open("s2")
+        self.start("owner", "s2")
+        letter, held = self.send("one"), self.send("two", chat=other)
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        time.sleep(1)
+        self.assertEqual(self.pushed(), [[letter]])
+        self.assertEqual(status(held), "queued")
+
+    def test_a_push_that_waits_behind_a_turn_keeps_its_claim(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        self.start("owner")
+        urgent = self.send("stop", priority="p0")
+        self.assertTrue(wait_until(lambda: self.chat.pending))
+        wall = time.time()
+        with mock.patch.object(plugin.time, "time") as clock:
+            for elapsed in range(75, 301, 75):
+                clock.return_value = wall + elapsed
+                peer("POST", f"/test/clock?offset={elapsed}")
+                self.network.maintain_shown(self.chat)
+                self.assertEqual(plugin.Bus(URL).unread(self.chat.id), 0, "the claim ran out")
+            self.show()
+            self.end("push")
+        self.assertEqual(status(urgent), "delivered")
+
+    def test_a_waiting_p0_whose_lease_ran_out_is_claimed_again_without_letting_others_in(self):
+        self.addCleanup(peer, "POST", "/test/clock?offset=0")
+        self.start("owner")
+        urgent = self.send("stop", priority="p0")
+        self.assertTrue(wait_until(lambda: self.chat.pending))
+        letter = self.send("one")
+        time.sleep(self.SETTLED)
+        peer("POST", f"/test/clock?offset={plugin.LEASE_SECONDS + 1}")
+        lease = self.chat.pending[urgent][0]["lease_until"]
+        self.assertTrue(wait_until(lambda: self.chat.pending[urgent][0]["lease_until"] > lease))
+        time.sleep(1)
+        self.assertEqual(self.pushed(), [[urgent]])
+        self.assertEqual((status(urgent), status(letter)), ("claimed", "queued"))
+
+    def test_a_plain_cli_gets_a_letter_during_its_turn_because_hermes_shows_it_there(self):
+        chat = self.open("s2", surface="cli")
+        self.start("owner", "s2")
+        letters = self.send_together(2, chat=chat)
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [letters])
+
+    def test_an_older_birdie_without_turn_claims_gets_letters_in_as_before(self):
+        self.network.turn_retry_at = time.monotonic() + 60
+        time.sleep(plugin.POLL_SECONDS + 0.5)  # a claim of the new kind may still be on its way
+        self.start("owner")
+        letters = [self.send("one"), self.send("two")]
+        self.assertTrue(wait_until(lambda: len(self.ctx.injected) == 2))
+        self.assertEqual(self.pushed(), [[m] for m in letters])
+
+
 class PluginTest(PluginCase):
     KEEP_WARM = ("⟦pulse o:wake/occurrence a:1⟧ [HeartBeat 2.0 · keep-warm wake]"
                  "\nThis turn only keeps the prompt cache warm. Do no work and call no tools. Reply with exactly: [SILENT]")
@@ -2565,6 +3058,7 @@ class PluginTest(PluginCase):
         ctx, _ = self.load()
         self.turn(ctx, user_message="hello")
         first = peer("POST", "/v1/messages", {"to": "hermes", "content": "first"})
+        self.assertTrue(wait_until(lambda: ctx.injected))
         second = peer("POST", "/v1/messages", {"to": "hermes", "content": f"following up on {first['id']}"})
         self.assertTrue(wait_until(lambda: len(ctx.injected) == 2))
         shown = next(text for _, text in ctx.injected if "following up" in text)
@@ -2979,6 +3473,7 @@ class PluginTest(PluginCase):
         ctx.session_key = lambda: "route-1"
         ctx.session_surface = lambda: "telegram"
         self.turn(ctx, platform="telegram")
+        ctx.hooks["on_session_end"](session_id="s1")
         peer("POST", "/v1/messages", {"to": "hermes", "content": "x"})
         self.assertTrue(wait_until(lambda: ctx.injected))
         self.assertEqual(ctx.injected[0][0], "route-1", "must inject into the conversation's own route")

@@ -25,9 +25,21 @@ birdie setup hermes --wake=false
 
 A wake is a queued turn, not a steer. The message joins the conversation's queue
 like one typed into it: it starts a turn if the conversation is idle, and waits
-behind a turn already running. It never changes a turn in progress.
+behind a turn already running. It never changes a turn in progress, except on an
+older Hermes, whose plain CLI runs its own plugins and interrupts the turn to show it.
 `birdie session pull-only hermes/NAME on` stops one conversation from being woken,
 with no restart. It then reads its messages with `birdie_check_inbox`.
+
+Messages that are ready together go in as one push, and so start one turn. Above
+256 KB they take more, and a message that two failed turns showed goes in alone. So good
+messages that share a push with one that fails its turns are shown up to three times. While a
+turn runs, or a push waits for its turn, p1 and unranked ones stay in birdie for up to
+three minutes, where `birdie_check_inbox` can read them, and go in together when the turn
+ends. After three minutes they go in all the same and wait in Hermes's queue. What is
+in that queue already, such as a message of yours, comes before them. A p0 goes in at
+once and takes the waiting ones along. In a plain CLI chat (because of that older
+Hermes), on a Hermes without an end hook and with a birdie that can't tell a p0 apart,
+messages go in as they come.
 
 A pushed message normally counts as delivered when the turn that shows it finishes.
 A failed turn puts it back in the inbox for up to two retries. An interruption, a
@@ -188,7 +200,8 @@ wait runs until its timeout, at most 400 seconds.
 
 - At gateway startup, birdie gives adapters time to connect, then restores
   saved messaging conversations on connected adapters without updating
-  their last activity. Late adapters get another check when they reconnect.
+  their last activity. Messages that waited in birdie for a turn's end are shown
+  about 20 seconds after the gateway is back. Late adapters get another check when they reconnect.
   Saved conversations expire 30 days after their last turn. A route-less turn
   finds its conversation by its saved ID or, for a conversation restored after
   a restart, by a unique pending push frame. Outside a restart, a Hermes
