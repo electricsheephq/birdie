@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"birdie/internal/bus"
 	"birdie/internal/store"
@@ -1277,6 +1278,18 @@ func TestASenderHearsOnlyOfASessionThatStaysAway(t *testing.T) {
 	}
 }
 
+// hourEarlierOnTheWall is t with its monotonic reading left as it is.
+func hourEarlierOnTheWall(t *testing.T, now time.Time) time.Time {
+	t.Helper()
+	const seconds = 30 // of the wall field, which starts with the monotonic flag
+	early := now
+	*(*uint64)(unsafe.Pointer(&early)) -= 3600 << seconds
+	if now.Sub(early) != 0 || now.Round(0).Sub(early.Round(0)) != time.Hour {
+		t.Fatalf("time.Time is built differently now: %v, %v", now.Sub(early), now.Round(0).Sub(early.Round(0)))
+	}
+	return early
+}
+
 // A machine that sleeps for the night doesn't use up the time a session has to come back.
 func TestSleepDoesNotCountAsBeingAway(t *testing.T) {
 	ctx := context.Background()
@@ -1306,9 +1319,13 @@ func TestSleepDoesNotCountAsBeingAway(t *testing.T) {
 	if err := b.EndSession(ctx, "claude", "s1"); err != nil {
 		t.Fatal(err)
 	}
-	asleep := time.Now()
-	time.Sleep(600 * time.Millisecond)
-	b.Woke(asleep, time.Now())
+	// In a real sleep of a Mac only the clock on the wall goes on.
+	woke := time.Now()
+	asleep := hourEarlierOnTheWall(t, woke)
+	if err := st.EndSession(ctx, "claude", "s1", asleep); err != nil {
+		t.Fatal(err)
+	}
+	b.Woke(asleep, woke)
 	end("s2")
 	if n := told(); n != 0 {
 		t.Fatalf("%d notices right after waking", n)
