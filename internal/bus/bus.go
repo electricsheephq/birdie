@@ -1140,6 +1140,11 @@ func (b *Bus) UnreadCounts(ctx context.Context, in ReceiveInput) (InboxCounts, e
 		return InboxCounts{}, err
 	}
 	f.RespectHold = in.Session != ""
+	b.mu.Lock()
+	if b.positions[[2]string{in.Agent, in.Session}].at == "" {
+		f.Bundle = 0 // a client that doesn't say where its turn is gets its letters one by one
+	}
+	b.mu.Unlock()
 	return b.store.CountInbox(ctx, f, now)
 }
 
@@ -1570,7 +1575,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 				return "goes now; it can go with the next batch", cost, due
 			}
 		}
-		if bundle > 0 && at != "" && (m.Priority == "p1" || (m.Priority == "" && at != Midturn)) {
+		if bundle > 0 && at != "" && (m.Priority == "p1" || ((m.Priority == "" || m.Priority == "p3") && at != Midturn)) {
 			if at == Midturn {
 				f.At = Boundary // where it goes once the turn has ended
 			}
@@ -1578,7 +1583,8 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 			if err != nil {
 				return "queued", "", due
 			}
-			if !until.IsZero() {
+			// A p3 goes with the bundle or in its digest, whichever comes first.
+			if !until.IsZero() && (m.Priority != "p3" || until.Before(anchor.Add(max(DigestEvery, position.digest)))) {
 				until = until.Add(time.Minute - time.Millisecond).Truncate(time.Minute) // never a minute too early
 				if at == Midturn {
 					return fmt.Sprintf("held: %s takes its letters together, when its turn ends but not before about %s, or during a long turn after about 40 minutes; p0 goes through", name, until.Local().Format("15:04")), "held", due

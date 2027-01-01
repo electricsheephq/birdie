@@ -331,6 +331,8 @@ func TestTheCountOfUrgentLettersLeavesOutABundleThatIsNotDue(t *testing.T) {
 	}
 	p.sendToDesk(t, "alice", "p1", "answer")
 	p.sendToDesk(t, "alice", "", "unranked")
+	count("for a client that never said where its turn is", 2) // no bundle holds them there
+	p.claim(t, bus.Turn)
 	count("waiting", 0)
 	p.sendToDesk(t, "me", "", "from the owner")
 	count("with the owner's", 1)
@@ -355,15 +357,28 @@ func TestTheSenderReadsWhenTheBundleGoes(t *testing.T) {
 				t.Errorf("%s %q: %s, %q; want %q", at, priority, m.Cost, m.Note, want)
 			}
 		}
-		// The p3 doesn't go with a letter that is itself held.
-		if m := p.sendToDesk(t, "carol", "p3", "update"); !strings.HasPrefix(m.Note, "held until digest") {
-			t.Errorf("%s: a p3 reads %q", at, m.Note)
+		if m := p.sendToDesk(t, "carol", "p3", "update"); !strings.HasPrefix(m.Note, want) {
+			t.Errorf("%s: a p3 that goes along reads %q, want %q", at, m.Note, want)
 		}
 		if m := p.sendToDesk(t, "me", "p1", "from the owner"); strings.Contains(m.Note, "together") {
 			t.Errorf("%s: the owner reads %q", at, m.Note)
 		}
 		if m := p.sendToDesk(t, "carol", "p0", "stop"); strings.Contains(m.Note, "held") {
 			t.Errorf("%s: a p0 reads %q", at, m.Note)
+		}
+	}
+}
+
+func TestAP3ReadsOfItsDigestWhenThatComesBeforeTheBundle(t *testing.T) {
+	for _, at := range atRest {
+		p := newBundled(t, "bob#desk=30m")
+		p.claim(t, at)
+		if m := p.sendToDesk(t, "carol", "p3", "alone"); !strings.HasPrefix(m.Note, "held until digest") {
+			t.Errorf("%s: without a bundle %q", at, m.Note)
+		}
+		p.sendToDesk(t, "alice", "p1", "answer")
+		if m := p.sendToDesk(t, "carol", "p3", "update"); !strings.HasPrefix(m.Note, "held until digest") {
+			t.Errorf("%s: %q", at, m.Note)
 		}
 	}
 }
