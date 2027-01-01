@@ -461,6 +461,9 @@ func TestTheLetterSaysWhatIsUrgent(t *testing.T) {
 		for _, refused := range []bool{true, false} {
 			s := newRoles(t)
 			addAgent(t, s.st, "me", nil)
+			if err := s.st.SetAgentConfig(t.Context(), "dave", "reply_lift", "off"); err != nil { // nothing is raised to p1 for asking
+				t.Fatal(err)
+			}
 			if refused {
 				s.end("dave/d1")
 			}

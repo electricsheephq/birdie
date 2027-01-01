@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -55,6 +56,10 @@ func (s *SQLite) AddRefusal(ctx context.Context, r bus.Refusal) error {
 // urgentSoFar is a row's count of urgent letters. An older birdie left it at 0,
 // so its rows go by their priority and kind.
 const urgentSoFar = `(CASE WHEN urgent = 0 AND (priority IN ('p0', 'p1') OR kind IN ('question', 'decision')) THEN times ELSE urgent END)`
+
+// asksInText is bus.AsksQuestions for message m: an agent can turn off that such
+// a letter is raised to p1.
+var asksInText = fmt.Sprintf(`substr(lower(ltrim(substr(m.content, 1, 4096), %s)), 1, %d) = '%s'`, spaceChars, len(bus.ClarifyMarker), bus.ClarifyMarker)
 
 // addRefusal adds r to the row of the same letter that no session was told
 // about, or as a new one. after is its after_seq, nil for the last message now.
@@ -194,7 +199,7 @@ func (s *SQLite) Wanted(ctx context.Context, agent, session string, since, now t
 			FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND (at >= ?3
 				OR EXISTS (SELECT 1 FROM messages m WHERE m.id = refusals.notice AND (m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?4))))
 			UNION ALL
-			SELECT m.created_at, m.sender, m.from_session, 0, 1, (`+pressing+` OR m.sender = 'me') FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
+			SELECT m.created_at, m.sender, m.from_session, 0, 1, (`+pressing+` OR m.sender = 'me' OR `+asksInText+`) FROM messages m WHERE m.recipient = ?1 AND m.to_session = ?2
 				AND m.status IN ('queued', 'claimed') AND (m.status = 'queued' OR (m.lease_until > 0 AND m.lease_until <= ?4))
 				AND m.sender NOT IN (?5, ?6))
 		SELECT w.at, w.sender, w.from_session, COALESCE(s.name, ''), SUM(w.refused) OVER (), SUM(w.waiting) OVER (), SUM(w.urgent) OVER ()
