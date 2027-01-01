@@ -61,16 +61,17 @@ func TestTheAgentToolSaysInFewWordsWhenToUseIt(t *testing.T) {
 	if len(tools) != 11 {
 		t.Fatalf("got %d tools", len(tools))
 	}
+	descriptions := map[string]string{}
 	for _, item := range tools {
 		tool := item.(map[string]any)
-		if tool["name"] == "list_agents" {
-			desc := tool["description"].(string)
-			// 343 characters is what it had when it explained its JSON.
-			if !strings.Contains(desc, "before you write to somebody") || !strings.Contains(desc, "introduce") || len(desc) > 343 {
-				t.Errorf("list_agents description, %d characters = %q", len(desc), desc)
-			}
-			return
-		}
+		descriptions[tool["name"].(string)] = tool["description"].(string)
 	}
-	t.Fatal("list_agents is missing")
+	// 343 characters is what it had when it explained its JSON.
+	if desc := descriptions["list_agents"]; !strings.Contains(desc, "before you write to somebody") || !strings.Contains(desc, "introduce") || len(desc) > 343 {
+		t.Errorf("list_agents description, %d characters = %q", len(desc), desc)
+	}
+	// Claude Code doesn't tell birdie that a subagent makes a call.
+	if desc := descriptions["introduce"]; !strings.Contains(desc, "a subagent must not call it") {
+		t.Errorf("introduce description = %q", desc)
+	}
 }
