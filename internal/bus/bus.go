@@ -893,7 +893,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 			m.Note += "; your deadline is under 10 minutes away, so silence can't count: move the deadline"
 		case !due.IsZero() && due.After(proceed.Add(-MinNotice)):
 			advice := "send p1 or move the deadline"
-			if m.Priority != "p3" || strings.Contains(m.Note, inboxHoldNote) {
+			if strings.Contains(m.Note, inboxHoldNote) {
 				advice = "move the deadline"
 			}
 			m.Note += fmt.Sprintf("; held until about %s, after your deadline (it must arrive 10 minutes before): %s", due.Local().Format("15:04"), advice)

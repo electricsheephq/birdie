@@ -140,17 +140,20 @@ func TestALetterWithADeadlineBeforeItsBundleDoesNotWait(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if strings.Contains(m.Note, "deadline") {
+				t.Errorf("a deadline in %v: %s", deadline, m.Note)
+			}
 			return m.ID
 		}
-		near := write(15*time.Minute - time.Second) // on its own it would go at 10
+		near := write(21*time.Minute - time.Second) // on its own it would go at 10, too late for silence to count
 		p.pass(t, 10*time.Second)
 		p.ack(t, p.claim(t, at, near))
 
 		p.pass(t, 50*time.Second)
 		first := p.sendToDesk(t, "alice", "p1", "first") // at 1, so the bundle goes at 11
 		p.pass(t, 4*time.Minute)
-		late := write(16 * time.Minute)
-		near = write(16*time.Minute - time.Second)
+		late := write(22 * time.Minute)
+		near = write(22*time.Minute - time.Second)
 		p.pass(t, 10*time.Second)
 		p.ack(t, p.claim(t, at, near))
 		p.pass(t, 6*time.Minute)
@@ -158,11 +161,56 @@ func TestALetterWithADeadlineBeforeItsBundleDoesNotWait(t *testing.T) {
 	}
 }
 
-func TestACheckAndAWaitOnAThreadTakeBundledLetters(t *testing.T) {
-	p := newBundled(t, "bob#desk=10m")
-	awaited, other := p.sendToDesk(t, "alice", "p1", "answer"), p.sendToDesk(t, "carol", "p1", "other")
-	p.pass(t, time.Minute)
+func TestAP3ThatCannotWaitDoesNotWaitForABundle(t *testing.T) {
 	for _, at := range atRest {
+		p := newBundled(t, "bob#desk=30m")
+		*p.now = time.Now().Truncate(time.Minute).Add(time.Hour)
+		p.report(t, *p.now)
+		answer, update := p.sendToDesk(t, "alice", "p1", "answer"), p.sendToDesk(t, "alice", "p3", "update")
+		near, err := p.Send(t.Context(), "alice", bus.SendInput{To: "bob/desk", Content: "I go on then", Priority: "p3",
+			ProceedAt: p.now.Add(12 * time.Minute).Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.pass(t, bus.Coalesce)
+		p.ack(t, p.claim(t, at, near.ID)) // without the tag, answer takes it along
+		p.pass(t, 30*time.Minute)
+		p.claim(t, at, answer.ID, update.ID)
+	}
+}
+
+// A host gives letters back, or lets their claim run out, while it may still have them in its own queue.
+func TestALetterHandedOutBeforeWaitsInNoOtherBundle(t *testing.T) {
+	for _, at := range atRest {
+		p := newBundled(t, "bob#desk=10m")
+		first := p.sendToDesk(t, "alice", "p1", "first")
+		p.pass(t, 7*time.Minute)
+		second := p.sendToDesk(t, "carol", "p1", "second")
+		p.pass(t, 3*time.Minute)
+		p.ack(t, p.claim(t, at, first.ID, second.ID)[:1])
+		young := p.sendToDesk(t, "carol", "p1", "young")
+		p.pass(t, 2*time.Minute+time.Second)
+		p.ack(t, p.claim(t, at, second.ID))
+		p.pass(t, 10*time.Minute)
+		p.ack(t, p.claim(t, at, young.ID))
+
+		// A p0 takes the others along; a host that shows only the p0 gives them back.
+		answer := p.sendToDesk(t, "alice", "p1", "answer")
+		p.pass(t, time.Minute)
+		p.claim(t, at)
+		stop := p.sendToDesk(t, "carol", "p0", "stop")
+		p.pass(t, bus.Coalesce)
+		p.ack(t, p.claim(t, at, stop.ID, answer.ID)[:1])
+		p.pass(t, 2*time.Minute+time.Second)
+		p.claim(t, at, answer.ID)
+	}
+}
+
+func TestACheckAndAWaitOnAThreadTakeBundledLetters(t *testing.T) {
+	for _, at := range atRest {
+		p := newBundled(t, "bob#desk=10m")
+		awaited, other := p.sendToDesk(t, "alice", "p1", "answer"), p.sendToDesk(t, "carol", "p1", "other")
+		p.pass(t, time.Minute)
 		p.claim(t, at)
 		for _, in := range []bus.ReceiveInput{
 			{Agent: "bob", Session: "desk", Thread: awaited.ThreadID, Lease: time.Second},
@@ -171,8 +219,8 @@ func TestACheckAndAWaitOnAThreadTakeBundledLetters(t *testing.T) {
 			holdClaim(t, p.Bus, in, awaited.ID)
 			p.pass(t, time.Second)
 		}
+		holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "bob", Session: "desk"}, awaited.ID, other.ID)
 	}
-	holdClaim(t, p.Bus, bus.ReceiveInput{Agent: "bob", Session: "desk"}, awaited.ID, other.ID)
 }
 
 func TestAFocusHoldWinsOverABundleThatIsDue(t *testing.T) {
@@ -330,18 +378,6 @@ func TestInATurnTheSenderReadsThatTheTurnMustEndFirst(t *testing.T) {
 	p.pass(t, 10*time.Minute)
 	if m := p.sendToDesk(t, "alice", "p1", "when it is due"); !strings.HasPrefix(m.Note, "held: sees this when its turn ends") {
 		t.Errorf("once the bundle is due: %q", m.Note)
-	}
-}
-
-func TestABundledLetterIsNotToldToBecomeP1(t *testing.T) {
-	p := newBundled(t, "bob#desk=10m")
-	*p.now = time.Now().Truncate(time.Minute)
-	p.report(t, *p.now)
-	p.claim(t, bus.Turn)
-	m, err := p.Send(t.Context(), "alice", bus.SendInput{To: "bob/desk", Content: "I go on then", Priority: "p1",
-		ProceedAt: p.now.Add(18 * time.Minute).Format(time.RFC3339)})
-	if err != nil || !strings.Contains(m.Note, "after your deadline") || !strings.HasSuffix(m.Note, ": move the deadline") {
-		t.Errorf("%q, %v", m.Note, err)
 	}
 }
 

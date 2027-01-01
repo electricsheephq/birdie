@@ -557,14 +557,16 @@ func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 
 // heldBundle finds the bundle that a tagged chat's ordinary letters wait in: p1
 // and unranked ones, but not those that go alone, which are the owner's,
-// birdie's own, and any with a deadline too near to wait. due is when the bundle
-// goes, zero without one. Until then pass is the condition for what goes alone.
+// birdie's own, any with a deadline too near to wait, and any that was handed out
+// before and came back: its host may still show it. due is when the bundle goes,
+// zero without one. Until then pass is the condition for what goes alone, p3 too,
+// since without a tag the bundle would have taken it along at once.
 func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string, args []any, now time.Time) (pass string, due time.Time, err error) {
 	if f.Bundle <= 0 || f.Thread != "" || f.At == bus.Midturn {
 		return "", due, nil
 	}
 	alone := func(goes string) string {
-		return fmt.Sprintf(` AND m.priority != 3 AND (m.sender IN ('me', '%s', '%s')
+		return fmt.Sprintf(` AND (m.taken_by != '' OR m.sender IN ('me', '%s', '%s')
 			OR COALESCE(unixepoch(json_extract(m.meta, '$.proceed_at')) * 1000 < %s + %d, 0))`,
 			bus.SystemSender, bus.LegacySystemSender, goes, bus.BundleDeadline.Milliseconds())
 	}

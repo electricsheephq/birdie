@@ -16,8 +16,9 @@ import (
 const (
 	// BundleKey holds the tagged chats, as parseBundles reads them. Empty means none.
 	BundleKey = "bundle"
-	// BundleDeadline: a letter whose deadline comes before its bundle, or less than this after it, doesn't wait.
-	BundleDeadline = 5 * time.Minute
+	// BundleDeadline: a letter whose deadline comes before its bundle, or less than this after it, doesn't
+	// wait. Later, its reader's silence wouldn't count; the minute covers a bundle that takes a moment.
+	BundleDeadline = MinNotice + time.Minute
 	maxBundles     = 20
 	minBundle      = time.Minute
 	maxBundle      = 30 * time.Minute

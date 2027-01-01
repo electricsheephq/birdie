@@ -141,7 +141,7 @@ chat's address, as in `birdie bundle claude/api=5m`. The times go from 1 to 30
 minutes, and each call sets the whole list; `birdie bundle` shows it, and `birdie
 bundle off` ends it. A P0 goes at once and takes the others along. Your own
 letters, birdie's notices, a reply the chat waits for, and a letter whose deadline
-is near don't wait either, and `check_inbox` shows everything at any time. The
+is too near for its silence to count don't wait either, and `check_inbox` shows everything at any time. The
 sender reads in the note on its letter when the chat gets it.
 
 A pull-only session gets messages only when it checks (`check_inbox`,
