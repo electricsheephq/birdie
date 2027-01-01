@@ -74,12 +74,16 @@ type UnreadStore interface {
 }
 
 // unreadBefore is when a letter must have come to have lain for UnreadAfter.
-// Nobody could take it while the machine slept or birdie was stopped, so the
-// latest such gap doesn't count.
-func (b *Bus) unreadBefore(now time.Time) time.Time {
-	before := now.Add(-UnreadAfter)
-	if l := b.listening.Load(); !l.heard.IsZero() && l.since.After(before) && l.heard.Before(l.since) {
-		before = before.Add(l.heard.Sub(l.since))
+func (b *Bus) unreadBefore(now time.Time) time.Time { return b.awakeSince(now.Add(-UnreadAfter)) }
+
+// awakeSince moves before back over the latest gap in which the machine slept
+// or birdie was stopped: nobody could take a letter or come back in it.
+func (b *Bus) awakeSince(before time.Time) time.Time {
+	l := b.listening.Load()
+	// By the clock on the wall: the monotonic one of a Mac stands still in a sleep.
+	since, heard := l.since.Round(0), l.heard.Round(0)
+	if !heard.IsZero() && since.After(before.Round(0)) && heard.Before(since) {
+		before = before.Add(heard.Sub(since))
 	}
 	return before
 }
@@ -175,16 +179,28 @@ func (b *Bus) tellUnread(ctx context.Context) error {
 		return err
 	}
 	q := UnreadQuery{Now: now, Before: b.unreadBefore(now), LiveSince: now.Add(-SessionTTL), Forget: now.Add(-unreadUpgrade), Holds: map[string]time.Time{}}
+	defaults := map[string]string{} // the session that takes the letters for no session
 	for _, a := range agents {
 		live, err := b.store.LiveSessions(ctx, a.Name, q.LiveSince)
 		if err != nil {
 			return err
 		}
 		if d := defaultSession(live, a); d != nil {
-			q.Holds[a.Name] = d.HoldUntil
+			q.Holds[a.Name], defaults[a.Name] = d.HoldUntil, d.ID
 		}
 	}
-	notices, err := b.store.TellUnread(ctx, q, func(letters []HeldMessage, box Box) Message { return unreadNotice(letters, box, now) })
+	holders := b.noticeHolders(ctx)
+	notices, err := b.store.TellUnread(ctx, q, func(letters []HeldMessage, box Box) Message {
+		n := unreadNotice(letters, box, now)
+		if slices.ContainsFunc(letters, func(l HeldMessage) bool { return l.Pressing }) {
+			to := letters[0].ToSession
+			if to == "" {
+				to = defaults[letters[0].To]
+			}
+			n.Content += elsewhere(holders, Writer{n.To, n.ToSession}, Writer{letters[0].To, to})
+		}
+		return n
+	})
 	if err != nil {
 		return err
 	}

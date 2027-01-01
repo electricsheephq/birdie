@@ -532,6 +532,10 @@ type HoldQuery struct {
 	// UnpinnedBefore, if set, holds such mail only once it was sent before
 	// this, so a session already waiting on its thread takes it first.
 	UnpinnedBefore time.Time
+	// StoppedBefore, if set, leaves out mail whose session stopped after this:
+	// it may only be restarting. The sender of a p0 or of a message with a
+	// deadline hears at once all the same.
+	StoppedBefore time.Time
 	// Expire picks messages to expire: held since before Before, counted from
 	// when they were sent or their session stopped, whichever is later; mail
 	// for no session counts from when its sender was told it is held.
@@ -550,4 +554,9 @@ type HoldQuery struct {
 type HeldMessage struct {
 	Message
 	SessionName string
+	// StoppedAt is when that session ended or last reported, zero without one.
+	StoppedAt time.Time
+	// Pressing: the letter may not be able to wait. It is a p0 or p1, asks
+	// something, or has a deadline.
+	Pressing bool
 }

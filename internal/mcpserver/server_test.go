@@ -143,6 +143,39 @@ func setupWithClock(t *testing.T, channel bool, wrap func(http.Handler) http.Han
 	return s, client.New(api.URL, "cursor-tok")
 }
 
+// A client can keep stdin open after a signal. The process must end all the
+// same, or the client takes it for running and waits for its answers.
+func TestASignalEndsTheBridgeWhileStdinStaysOpen(t *testing.T) {
+	block := make(chan struct{})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-block:
+		}
+	}))
+	defer api.Close()
+	defer close(block)
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	srv := mcpserver.New(client.New(api.URL, "claude-tok"), "claude", "test", false, log.New(io.Discard, "", 0))
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- srv.Run(ctx, inR, io.Discard) }()
+	// A call that hangs, too.
+	if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_inbox","arguments":{}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatalf("a stop is no failure: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still running 10 seconds after the signal")
+	}
+}
+
 func TestTheInstructionsExplainWhatDeliveryMeans(t *testing.T) {
 	s, _ := setup(t, false)
 	if !strings.Contains(s.instructions, "not that it was read, agreed or approved") {

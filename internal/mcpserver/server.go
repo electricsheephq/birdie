@@ -114,6 +114,7 @@ type rpcError struct {
 }
 
 func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
+	signal := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pumpCtx, stopPump := context.WithCancel(ctx)
@@ -127,9 +128,35 @@ func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), bus.MaxRequestBytes)
+	// Read apart from the loop: a signal must end the process although the
+	// client keeps stdin open. Otherwise the client takes it for running, and
+	// the session's next call waits for an answer that never comes.
+	lines := make(chan []byte)
+	go func() {
+		defer close(lines)
+		for sc.Scan() {
+			select {
+			case lines <- bytes.Clone(sc.Bytes()):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	next := func() ([]byte, bool) {
+		select {
+		case line, ok := <-lines:
+			return line, ok
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
 	var wg, pumpWG sync.WaitGroup
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
+	for {
+		line, ok := next()
+		if !ok {
+			break
+		}
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
@@ -187,6 +214,9 @@ func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	case <-time.After(5 * time.Second):
 		cancel()
 		<-done
+	}
+	if signal.Err() != nil {
+		return nil // stopped; the reader may still be waiting for a line
 	}
 	return sc.Err()
 }
