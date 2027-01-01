@@ -58,7 +58,7 @@ Usage:
   birdie session default AGENT [NAME]
   birdie session fallback AGENT [on|off]
   birdie session unranked AGENT[/NAME] [immediate|p1|p3]
-  birdie session reply-lift AGENT[/NAME] [on|off|inherit]
+  birdie session reply-lift AGENT[/NAME] [on|all|off|inherit]
   birdie session triage AGENT[/NAME] [on|off|inherit]
   birdie session pull-only ADDRESS on|off
   birdie session hold ADDRESS [45m|15:30|clear]
@@ -73,7 +73,8 @@ Usage:
   birdie board post N TEXT [--priority p1] [--answers MSG_ID]
   birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--replaces D]
   birdie board decide N --message MSG_ID [--replaces D]
-  birdie role set NAME ADDRESS | rm NAME [--db PATH]
+  birdie role [set NAME ADDRESS [--about TEXT] | rm NAME] [--db PATH]
+  birdie directory [QUERY] [--all] [--db PATH]
   birdie closed-notice [ROLE=15m ... | off] [--db PATH]
   birdie later [ROLE ... | off] [--db PATH]
   birdie version
@@ -138,6 +139,8 @@ func main() {
 		err = boardCmd(ctx, args, os.Stdout)
 	case "role":
 		err = roleCmd(ctx, args, os.Stdout)
+	case "directory":
+		err = directoryCmd(ctx, args, os.Stdout)
 	case "closed-notice":
 		err = closedNoticeCmd(ctx, args, os.Stdout)
 	case "later":
@@ -345,7 +348,7 @@ func runMCP(ctx context.Context, args []string) error {
 
 func session(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | reply-lift AGENT[/NAME] [on|off|inherit] | triage AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off | hold ADDRESS [45m|15:30|clear]")
+		return errors.New("usage: birdie session list [--all] | default AGENT [NAME] | fallback AGENT [on|off] | unranked AGENT[/NAME] [immediate|p1|p3] | reply-lift AGENT[/NAME] [on|all|off|inherit] | triage AGENT[/NAME] [on|off|inherit] | pull-only ADDRESS on|off | hold ADDRESS [45m|15:30|clear]")
 	}
 	st, err := store.Open(defaultDB())
 	if err != nil {
@@ -422,7 +425,7 @@ func session(ctx context.Context, args []string) error {
 }
 
 func sessionReplyLift(ctx context.Context, b *bus.Bus, st *store.SQLite, args []string) error {
-	usage := errors.New("usage: birdie session reply-lift AGENT[/NAME] [on|off|inherit] (also accepts a session address from birdie session list; omit the value to read; inherit requires a session name or address)")
+	usage := errors.New("usage: birdie session reply-lift AGENT[/NAME] [on|all|off|inherit] (also accepts a session address from birdie session list; omit the value to read; inherit requires a session name or address)")
 	if len(args) < 1 || len(args) > 2 {
 		return usage
 	}
@@ -449,7 +452,7 @@ func sessionReplyLift(ctx context.Context, b *bus.Bus, st *store.SQLite, args []
 		value := args[1]
 		if value == "inherit" && addr.Session != "" {
 			value = "" // clears the session's value, so the agent-wide one applies
-		} else if value != "on" && value != "off" {
+		} else if value != "on" && value != "all" && value != "off" {
 			return usage
 		}
 		if err := st.SetAgentConfig(ctx, addr.Agent, bus.ReplyLiftKey(addr.Session), value); err != nil {
@@ -460,20 +463,18 @@ func sessionReplyLift(ctx context.Context, b *bus.Bus, st *store.SQLite, args []
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s: reply lift is %s\n", addr, onOff(a.ReplyLift(addr.Session)))
+	setting := a.ReplyLift(addr.Session)
+	fmt.Printf("%s: reply lift is %s: %s\n", addr, setting, map[string]string{
+		"on":  "a first reply sent as p3 is raised to p1, unless it answers an fyi, a status or a result that asked nothing",
+		"all": "every first reply sent as p3 is raised to p1, also one to a message that asked nothing",
+		"off": "a reply sent as p3 stays p3, unless it is sent as kind=question",
+	}[setting])
 	printSessionSettingCoverage(addr.Session, covers)
 	if addr.Session != "" && bus.PicksSession(a) {
 		// Mail to an agent that picks its own session is left unpinned when sent, so only the agent-wide value covers it.
-		fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, onOff(a.ReplyLift("")))
+		fmt.Printf("note: a message addressed to %s alone uses the agent-wide setting (%s), even when this session takes it; this setting covers mail sent to this session or in its threads\n", addr.Agent, a.ReplyLift(""))
 	}
 	return nil
-}
-
-func onOff(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
 }
 
 func sessionTriage(ctx context.Context, b *bus.Bus, st *store.SQLite, args []string) error {

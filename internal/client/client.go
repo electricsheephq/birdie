@@ -141,6 +141,13 @@ func (c *Client) Agents(ctx context.Context) ([]bus.Agent, error) {
 	return out.Agents, c.do(ctx, http.MethodGet, "/v1/agents", nil, &out)
 }
 
+// AgentsAndClosed is Agents with the sessions that stopped in the last day. An
+// older daemon leaves out those with no mail waiting.
+func (c *Client) AgentsAndClosed(ctx context.Context) ([]bus.Agent, error) {
+	var out struct{ Agents []bus.Agent }
+	return out.Agents, c.do(ctx, http.MethodGet, "/v1/agents?closed=1", nil, &out)
+}
+
 func (c *Client) Send(ctx context.Context, in bus.SendInput) (bus.Message, error) {
 	if in.FromSession == "" {
 		in.FromSession = c.Session()
@@ -302,6 +309,18 @@ func (c *Client) ReportSessionState(ctx context.Context, id string, in bus.Sessi
 		// A daemon from before pull-only answers with no body. Compared
 		// exactly: a dropped connection is an EOF wrapped in a *url.Error.
 		err = nil
+	}
+	return out, err
+}
+
+// Introduce stores what one of this agent's sessions says of itself.
+func (c *Client) Introduce(ctx context.Context, sessionID string, in bus.Introduction) (bus.Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	var out bus.Session
+	err := c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(sessionID)+"/introduction", in, &out)
+	if noRoute(err) {
+		err = errors.New("nothing was stored: the birdie daemon is older than this tool and has to be upgraded first")
 	}
 	return out, err
 }

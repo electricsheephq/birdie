@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -51,6 +52,7 @@ const (
 	// session with that name.
 	SessionKeep    = 30 * 24 * time.Hour
 	maxBranchBytes = 255
+	shortID        = 13 // for Codex's ids, which begin with the time, this is the millisecond
 
 	// DefaultLoopLimit messages from one agent to another within LoopWindow
 	// probably means they are stuck answering each other.
@@ -180,16 +182,21 @@ func (b *Bus) Authenticate(ctx context.Context, token string) (Agent, error) {
 
 // Agents lists every agent with its running sessions and stopped sessions with held mail.
 func (b *Bus) Agents(ctx context.Context) ([]Agent, error) {
-	return b.listAgents(ctx, false)
+	return b.listAgents(ctx, false, false)
 }
 
 // AgentsWithRecentSessions lists every agent with its sessions from the last
 // day, as RecentSessions returns them.
 func (b *Bus) AgentsWithRecentSessions(ctx context.Context) ([]Agent, error) {
-	return b.listAgents(ctx, true)
+	return b.listAgents(ctx, true, false)
 }
 
-func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
+// AgentsWithClosedSessions is Agents with all sessions that stopped in the last day.
+func (b *Bus) AgentsWithClosedSessions(ctx context.Context) ([]Agent, error) {
+	return b.listAgents(ctx, false, true)
+}
+
+func (b *Bus) listAgents(ctx context.Context, recent, closed bool) ([]Agent, error) {
 	agents, err := b.store.ListAgents(ctx)
 	if err != nil {
 		return nil, err
@@ -207,6 +214,8 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 		if agents[i].Delivery != DeliveryPull {
 			continue
 		}
+		picks := PicksSession(agents[i])
+		agents[i].PicksSession = &picks
 		sessions, err := b.recentSessions(ctx, agents[i], now, since)
 		if err != nil {
 			return nil, err
@@ -218,10 +227,13 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 				s.Held += unpinned
 				unpinned = 0
 			}
-			if !recent && !s.Running && s.Held == 0 {
+			if !recent && !s.Running && s.Held == 0 && !(closed && s.LastSeen.After(now.Add(-SessionRetention))) {
 				continue
 			}
 			s.Warm = s.Running && s.cacheWarm(now)
+			if !recent { // only then sessions are all that birdie knows
+				s.ShortAddress = shortAddress(agents[i], s, sessions)
+			}
 			s.DeliveryNote = sessionDeliveryNote(s, now)
 			if s.HoldUntil.After(now) {
 				s.DeliveryNote += ", hold until " + s.HoldUntil.Local().Format("15:04")
@@ -250,6 +262,27 @@ func sessionDeliveryNote(s Session, now time.Time) string {
 		return fmt.Sprintf("cold (idle %d h)", idle/time.Hour)
 	}
 	return fmt.Sprintf("cold (idle %d min)", idle/time.Minute)
+}
+
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// shortAddress is addressOf with only as much of the id as no other known
+// session of a starts with. findSession refuses it once s has stopped.
+// Only a UUID is cut: another id can itself be the start of a longer one.
+func shortAddress(a Agent, s Session, known []Session) string {
+	if !uuid.MatchString(s.ID) {
+		return addressOf(a, s)
+	}
+	n := min(shortID, len(s.ID))
+	for _, other := range known {
+		for other.ID != s.ID && n < len(s.ID) && strings.HasPrefix(other.ID, s.ID[:n]) {
+			n++
+		}
+	}
+	if s.Name != "" {
+		s.ID = s.ID[:n]
+	}
+	return addressOf(a, s)
 }
 
 // Sessions returns the agent's running sessions, with its default marked.
@@ -366,8 +399,10 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	if in.Name != "" && !sessionPattern.MatchString(in.Name) {
 		return fmt.Errorf("%w: bad session name %q", ErrInvalid, in.Name)
 	}
-	if in.Replaces != "" && !sessionPattern.MatchString(in.Replaces) {
-		return fmt.Errorf("%w: bad session id %q", ErrInvalid, in.Replaces)
+	for _, other := range []string{in.Replaces, in.Follows} {
+		if other != "" && !sessionPattern.MatchString(other) {
+			return fmt.Errorf("%w: bad session id %q", ErrInvalid, other)
+		}
 	}
 	switch in.Tier {
 	case TierPush, TierTurn, TierPull:
@@ -387,7 +422,7 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 		in.Branch = ""
 	}
 	now := b.now().UTC()
-	s := Session{ID: id, Agent: agent, Name: in.Name, Cwd: in.Cwd, Branch: in.Branch, Tier: in.Tier, State: in.State, ActiveAt: in.ActiveAt, LastSeen: now}
+	s := Session{ID: id, Agent: agent, Name: in.Name, Cwd: in.Cwd, Branch: in.Branch, Tier: in.Tier, State: in.State, ActiveAt: in.ActiveAt, LastSeen: now, Follows: in.Follows}
 	if s.ActiveAt.IsZero() || s.ActiveAt.After(now) {
 		s.ActiveAt = now
 	}
@@ -846,7 +881,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 		m.Meta["proceed_at"] = proceed.UTC().Format(time.RFC3339)
 	}
-	formNote, questionLift, err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName), in.KindAware)
+	formNote, raised, err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName), in.KindAware)
 	if err != nil {
 		return Message{}, err
 	}
@@ -870,8 +905,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 			m.Note += "; it may arrive after your deadline: move it or send p1"
 		}
 	}
-	if questionLift && !m.Defaulted {
-		m.Note = "raised from p3 to p1 because kind=question; " + m.Note
+	if raised != "" && !m.Defaulted {
+		m.Note = "raised from p3 to p1 because " + raised + "; " + m.Note
 	}
 	if m.Defaulted {
 		setting := unranked + " by the recipient's setting for unranked mail"
@@ -917,7 +952,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift, kindAware bool) (string, bool, error) {
+// It returns the decision form's note and why m was raised from p3, if it was.
+func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked, replyLift string, kindAware bool) (formNote, raised string, err error) {
 	if parent.ID != "" {
 		b.replyMu.Lock()
 		defer b.replyMu.Unlock()
@@ -926,34 +962,41 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	if m.Priority == "" && m.From != "me" && !IsSystemSender(m.From) && (unranked == "p1" || unranked == "p3") {
 		m.Priority, m.Defaulted = unranked, true
 	}
-	if replyLift && m.Priority == "p3" {
+	if replyLift != "off" && m.Priority == "p3" {
 		liftReply := false
 		if parent.ID != "" && parent.From == m.To && m.ToSession != "" && parent.FromSession == m.ToSession {
 			liftReply = m.Defaulted
-			if !liftReply {
+			if !liftReply && (replyLift == "all" || !askedNothing(parent)) {
 				current, err := b.store.GetMessage(ctx, parent.ID)
 				if err != nil {
-					return "", false, err
+					return "", "", err
 				}
 				liftReply = current.Status != StatusReplied
 			}
 		}
-		if liftReply || AsksQuestions(*m) {
+		if liftReply {
+			raised = "it is the first answer to a message of that session"
+			if parent.Meta["kind"] == "question" {
+				raised = "it is the first answer to a question of that session"
+			}
+		} else if AsksQuestions(*m) {
+			raised = "it asks a question"
+		}
+		if raised != "" {
 			m.Priority = "p1"
 		}
 	}
 	// A question the sender declared has someone waiting on the answer, so it never waits in a digest.
 	// A kind read from the first line is a guess and keeps the sender's priority.
-	questionLift := m.Priority == "p3" && m.Meta["kind"] == "question" && m.Meta["kind_source"] != "prefix"
-	if questionLift {
-		m.Priority = "p1"
+	if m.Priority == "p3" && m.Meta["kind"] == "question" && m.Meta["kind_source"] != "prefix" {
+		m.Priority, raised = "p1", "kind=question"
 	}
-	formNote, err := b.recordDecisionForm(ctx, m, kindAware)
+	formNote, err = b.recordDecisionForm(ctx, m, kindAware)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	if err := b.store.InsertMessage(ctx, *m); err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	select {
 	case b.decisionKick <- struct{}{}:
@@ -967,7 +1010,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			b.emitMessage(StatusReplied, parent, "", "")
 		}
 	}
-	return formNote, questionLift, nil
+	return formNote, raised, nil
 }
 
 // Receive claims queued messages for agent, long-polling up to wait when the

@@ -420,7 +420,7 @@ func TestSendMessageReportsTheEffectivePriorityAndNote(t *testing.T) {
 	}
 	content := result.(map[string]any)["content"].([]map[string]string)[0]["text"]
 	var sent struct{ Priority, Note string }
-	if err := json.Unmarshal([]byte(content), &sent); err != nil || sent.Priority != "p1" || !strings.HasPrefix(sent.Note, "queued:") {
+	if err := json.Unmarshal([]byte(content), &sent); err != nil || sent.Priority != "p1" || !strings.HasPrefix(sent.Note, "raised from p3 to p1 because it asks a question; queued:") {
 		t.Fatalf("send_message result = %s, error %v", content, err)
 	}
 }

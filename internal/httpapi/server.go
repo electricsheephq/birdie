@@ -42,6 +42,7 @@ func New(b *bus.Bus, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/messages/{id}/later", s.auth(s.later))
 	mux.HandleFunc("PUT /v1/sessions/{id}", s.auth(s.reportSession))
 	mux.HandleFunc("PUT /v1/sessions/{id}/hold", s.auth(s.setHold))
+	mux.HandleFunc("PUT /v1/sessions/{id}/introduction", s.auth(s.introduce))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.endSession))
 	mux.HandleFunc("GET /v1/threads/{id}", s.auth(s.thread))
 	mux.HandleFunc("GET /v1/sent", s.auth(s.sent))
@@ -68,7 +69,11 @@ func (s *server) me(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 }
 
 func (s *server) agents(w http.ResponseWriter, r *http.Request, _ bus.Agent) {
-	agents, err := s.b.Agents(r.Context())
+	list := s.b.Agents
+	if r.URL.Query().Get("closed") == "1" {
+		list = s.b.AgentsWithClosedSessions
+	}
+	agents, err := list(r.Context())
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -304,6 +309,20 @@ func (s *server) setHold(w http.ResponseWriter, r *http.Request, a bus.Agent) {
 		return
 	}
 	session, err := s.b.SetHold(r.Context(), a.Name, r.PathValue("id"), until)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
+}
+
+func (s *server) introduce(w http.ResponseWriter, r *http.Request, a bus.Agent) {
+	var in bus.Introduction
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in); err != nil {
+		s.fail(w, errors.Join(bus.ErrInvalid, err))
+		return
+	}
+	session, err := s.b.Introduce(r.Context(), a.Name, r.PathValue("id"), in)
 	if err != nil {
 		s.fail(w, err)
 		return
