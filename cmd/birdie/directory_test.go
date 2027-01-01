@@ -55,6 +55,7 @@ func TestWhoeverIsInTheDirectoryGetsTheLetter(t *testing.T) {
 	m.report(nameless, "a-nameless", "")
 	nameless.SetSession("a-nameless")
 	wantText(t, m.run(nil, "role", "set", "guide", "alice/a-nameless", "--about", "writes the guide"), "The directory says what it is for: writes the guide")
+	m.run(nil, "role", "set", "guide", "alice/a-nameless") // the text stays
 	wantText(t, m.run(nil, "role"), "@guide", "writes the guide")
 	wantText(t, m.run([]string{"BIRDIE_NAME=bob"}, "board", "roles"), "@guide", "writes the guide")
 

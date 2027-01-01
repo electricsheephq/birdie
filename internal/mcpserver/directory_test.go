@@ -22,7 +22,7 @@ func TestASessionThatIntroducesItselfIsFoundAndReachedByItsName(t *testing.T) {
 	if strings.Contains(text, "a2") || strings.Contains(text, "bob") {
 		t.Errorf("a query for alice's words: %s", text)
 	}
-	bob.text("send_message", false, map[string]any{"to": "alice/room-speed", "content": "how fast is it?", "kind": "fyi"})
+	wants(t, bob.text("send_message", false, map[string]any{"to": "alice/room-speed", "content": "how fast is it?", "kind": "fyi"}), "alice · room-speed only sees this")
 	wants(t, alice.text("check_inbox", false, nil), "how fast is it?")
 
 	// The same place after /clear.
