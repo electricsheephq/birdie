@@ -73,7 +73,8 @@ Usage:
   birdie board post N TEXT [--priority p1] [--answers MSG_ID]
   birdie board decide N TEXT [--target T] [--conditions T] [--not-approved T] [--replaces D]
   birdie board decide N --message MSG_ID [--replaces D]
-  birdie role set NAME ADDRESS | rm NAME [--db PATH]
+  birdie role [set NAME ADDRESS [--about TEXT] | rm NAME] [--db PATH]
+  birdie directory [QUERY] [--all] [--db PATH]
   birdie closed-notice [ROLE=15m ... | off] [--db PATH]
   birdie version
 
@@ -137,6 +138,8 @@ func main() {
 		err = boardCmd(ctx, args, os.Stdout)
 	case "role":
 		err = roleCmd(ctx, args, os.Stdout)
+	case "directory":
+		err = directoryCmd(ctx, args, os.Stdout)
 	case "closed-notice":
 		err = closedNoticeCmd(ctx, args, os.Stdout)
 	case "version":

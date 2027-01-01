@@ -78,9 +78,9 @@ const (
 )
 
 func (s *SQLite) SetRole(ctx context.Context, r bus.Role) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO board_roles (name, agent, session, set_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET agent = excluded.agent, session = excluded.session, set_at = excluded.set_at`,
-		r.Name, r.Agent, r.Session, r.SetAt.UnixMilli())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO board_roles (name, agent, session, set_at, about) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET agent = excluded.agent, session = excluded.session, set_at = excluded.set_at, about = excluded.about`,
+		r.Name, r.Agent, r.Session, r.SetAt.UnixMilli(), r.About)
 	return err
 }
 
@@ -99,10 +99,10 @@ func (s *SQLite) Roles(ctx context.Context) ([]bus.Role, error) {
 	return collect(func(r scanner) (bus.Role, error) {
 		var role bus.Role
 		var set int64
-		err := r.Scan(&role.Name, &role.Agent, &role.Session, &set)
+		err := r.Scan(&role.Name, &role.Agent, &role.Session, &set, &role.About)
 		role.SetAt = unixMilli(set)
 		return role, err
-	})(s.db.QueryContext(ctx, `SELECT name, agent, session, set_at FROM board_roles ORDER BY name`))
+	})(s.db.QueryContext(ctx, `SELECT name, agent, session, set_at, about FROM board_roles ORDER BY name`))
 }
 
 func jobValues(j bus.Job) ([]any, error) {

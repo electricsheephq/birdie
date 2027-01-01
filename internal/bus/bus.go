@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -51,6 +52,7 @@ const (
 	// session with that name.
 	SessionKeep    = 30 * 24 * time.Hour
 	maxBranchBytes = 255
+	shortID        = 13 // for Codex's ids, which begin with the time, this is the millisecond
 
 	// DefaultLoopLimit messages from one agent to another within LoopWindow
 	// probably means they are stuck answering each other.
@@ -180,16 +182,21 @@ func (b *Bus) Authenticate(ctx context.Context, token string) (Agent, error) {
 
 // Agents lists every agent with its running sessions and stopped sessions with held mail.
 func (b *Bus) Agents(ctx context.Context) ([]Agent, error) {
-	return b.listAgents(ctx, false)
+	return b.listAgents(ctx, false, false)
 }
 
 // AgentsWithRecentSessions lists every agent with its sessions from the last
 // day, as RecentSessions returns them.
 func (b *Bus) AgentsWithRecentSessions(ctx context.Context) ([]Agent, error) {
-	return b.listAgents(ctx, true)
+	return b.listAgents(ctx, true, false)
 }
 
-func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
+// AgentsWithClosedSessions is Agents with all sessions that stopped in the last day.
+func (b *Bus) AgentsWithClosedSessions(ctx context.Context) ([]Agent, error) {
+	return b.listAgents(ctx, false, true)
+}
+
+func (b *Bus) listAgents(ctx context.Context, recent, closed bool) ([]Agent, error) {
 	agents, err := b.store.ListAgents(ctx)
 	if err != nil {
 		return nil, err
@@ -207,6 +214,8 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 		if agents[i].Delivery != DeliveryPull {
 			continue
 		}
+		picks := PicksSession(agents[i])
+		agents[i].PicksSession = &picks
 		sessions, err := b.recentSessions(ctx, agents[i], now, since)
 		if err != nil {
 			return nil, err
@@ -218,10 +227,13 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 				s.Held += unpinned
 				unpinned = 0
 			}
-			if !recent && !s.Running && s.Held == 0 {
+			if !recent && !s.Running && s.Held == 0 && !(closed && s.LastSeen.After(now.Add(-SessionRetention))) {
 				continue
 			}
 			s.Warm = s.Running && s.cacheWarm(now)
+			if !recent { // only then sessions are all that birdie knows
+				s.ShortAddress = shortAddress(agents[i], s, sessions)
+			}
 			s.DeliveryNote = sessionDeliveryNote(s, now)
 			if s.HoldUntil.After(now) {
 				s.DeliveryNote += ", hold until " + s.HoldUntil.Local().Format("15:04")
@@ -250,6 +262,27 @@ func sessionDeliveryNote(s Session, now time.Time) string {
 		return fmt.Sprintf("cold (idle %d h)", idle/time.Hour)
 	}
 	return fmt.Sprintf("cold (idle %d min)", idle/time.Minute)
+}
+
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// shortAddress is addressOf with only as much of the id as no other known
+// session of a starts with. findSession refuses it once s has stopped.
+// Only a UUID is cut: another id can itself be the start of a longer one.
+func shortAddress(a Agent, s Session, known []Session) string {
+	if !uuid.MatchString(s.ID) {
+		return addressOf(a, s)
+	}
+	n := min(shortID, len(s.ID))
+	for _, other := range known {
+		for other.ID != s.ID && n < len(s.ID) && strings.HasPrefix(other.ID, s.ID[:n]) {
+			n++
+		}
+	}
+	if s.Name != "" {
+		s.ID = s.ID[:n]
+	}
+	return addressOf(a, s)
 }
 
 // Sessions returns the agent's running sessions, with its default marked.
@@ -366,8 +399,10 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	if in.Name != "" && !sessionPattern.MatchString(in.Name) {
 		return fmt.Errorf("%w: bad session name %q", ErrInvalid, in.Name)
 	}
-	if in.Replaces != "" && !sessionPattern.MatchString(in.Replaces) {
-		return fmt.Errorf("%w: bad session id %q", ErrInvalid, in.Replaces)
+	for _, other := range []string{in.Replaces, in.Follows} {
+		if other != "" && !sessionPattern.MatchString(other) {
+			return fmt.Errorf("%w: bad session id %q", ErrInvalid, other)
+		}
 	}
 	switch in.Tier {
 	case TierPush, TierTurn, TierPull:
@@ -387,7 +422,7 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 		in.Branch = ""
 	}
 	now := b.now().UTC()
-	s := Session{ID: id, Agent: agent, Name: in.Name, Cwd: in.Cwd, Branch: in.Branch, Tier: in.Tier, State: in.State, ActiveAt: in.ActiveAt, LastSeen: now}
+	s := Session{ID: id, Agent: agent, Name: in.Name, Cwd: in.Cwd, Branch: in.Branch, Tier: in.Tier, State: in.State, ActiveAt: in.ActiveAt, LastSeen: now, Follows: in.Follows}
 	if s.ActiveAt.IsZero() || s.ActiveAt.After(now) {
 		s.ActiveAt = now
 	}

@@ -162,12 +162,16 @@ var addedColumns = []struct{ table, column, def string }{
 	{"refusals", "times", "INTEGER NOT NULL DEFAULT 1"},
 	{"refusals", "notice", "TEXT NOT NULL DEFAULT ''"},
 	{"refusals", "urgent", "INTEGER NOT NULL DEFAULT 0"},
+	// What a session says of itself. Its reports leave both alone.
+	{"sessions", "given_name", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "about", "TEXT NOT NULL DEFAULT ''"},
+	{"board_roles", "about", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const (
 	msgCols     = `m.id, m.thread_id, m.in_reply_to, m.sender, m.recipient, m.from_session, m.to_session, m.content, m.meta, m.status, m.attempts, m.created_at, m.priority`
 	agentCols   = `a.name, a.token_hash, a.delivery, a.config, a.created_at`
-	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until`
+	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until, given_name, about`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
 	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.lease_until, m.acked_at, m.ack_note, m.deadline_shown`
@@ -1245,13 +1249,35 @@ func (s *SQLite) ReleaseOutbound(ctx context.Context) error {
 }
 
 func (s *SQLite) UpsertSession(ctx context.Context, ses bus.Session) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ?`, ses.LastSeen.Add(-bus.SessionKeep).UnixMilli()); err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ?`, ses.LastSeen.Add(-bus.SessionKeep).UnixMilli()); err != nil {
+			return err
+		}
+		known := true
+		if ses.Follows != "" {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE agent = ? AND id = ?)`, ses.Agent, ses.ID).Scan(&known); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions (agent, id, name, cwd, branch, tier, state, active_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(agent, id) DO UPDATE SET name = excluded.name, cwd = excluded.cwd, branch = excluded.branch, tier = excluded.tier,
+				state = excluded.state, active_at = MAX(active_at, excluded.active_at), last_seen = excluded.last_seen, ended_at = 0`,
+			ses.Agent, ses.ID, ses.Name, ses.Cwd, ses.Branch, ses.Tier, ses.State, ses.ActiveAt.UnixMilli(), ses.LastSeen.UnixMilli())
+		if err != nil || known {
+			return err
+		}
+		return moveIntroduction(ctx, tx, ses.Agent, ses.Follows, ses.ID)
+	})
+}
+
+// moveIntroduction gives what agent's session from says of itself to the
+// session to, unless that one says something already.
+func moveIntroduction(ctx context.Context, tx *sql.Tx, agent, from, to string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions AS dst SET given_name = src.given_name, about = src.about
+		FROM sessions AS src WHERE dst.agent = ? AND dst.id = ? AND dst.about = '' AND src.agent = dst.agent AND src.id = ?`, agent, to, from); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (agent, id, name, cwd, branch, tier, state, active_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(agent, id) DO UPDATE SET name = excluded.name, cwd = excluded.cwd, branch = excluded.branch, tier = excluded.tier,
-			state = excluded.state, active_at = MAX(active_at, excluded.active_at), last_seen = excluded.last_seen, ended_at = 0`,
-		ses.Agent, ses.ID, ses.Name, ses.Cwd, ses.Branch, ses.Tier, ses.State, ses.ActiveAt.UnixMilli(), ses.LastSeen.UnixMilli())
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET given_name = '', about = '' WHERE agent = ? AND id = ?`, agent, from)
 	return err
 }
 
@@ -1268,6 +1294,11 @@ func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until tim
 	return scanSession(s.db.QueryRowContext(ctx, `UPDATE sessions
 		SET hold_until = CASE WHEN ? AND hold_until <= 0 THEN hold_until ELSE ? END
 		WHERE agent = ? AND id = ? RETURNING `+sessionCols, clear, until.UnixMilli(), agent, id))
+}
+
+func (s *SQLite) SetIntroduction(ctx context.Context, agent, id, name, about string) (bus.Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, `UPDATE sessions SET given_name = ?, about = ? WHERE agent = ? AND id = ? RETURNING `+sessionCols,
+		name, about, agent, id))
 }
 
 func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string, liveSince time.Time) error {
@@ -1302,6 +1333,12 @@ func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string, liveSi
 		SET pull_only = MAX(dst.pull_only, src.pull_only), hold_until = MAX(dst.hold_until, src.hold_until)
 		FROM sessions AS src WHERE dst.agent = ? AND dst.id = ? AND src.agent = dst.agent AND src.id = ?`, agent, to, from); err != nil {
 		return err
+	}
+	// What a subagent said of itself isn't the main chat's (liveSince is set then).
+	if liveSince.IsZero() {
+		if err := moveIntroduction(ctx, tx, agent, from, to); err != nil {
+			return err
+		}
 	}
 	// The hold moved with it; left on the stand-in, a later move could bring back a hold already cleared.
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET hold_until = 0 WHERE agent = ? AND id = ?`, agent, from); err != nil {
@@ -1391,7 +1428,7 @@ func collectSessions(rows *sql.Rows, err error) ([]bus.Session, error) {
 func scanSession(r scanner) (bus.Session, error) {
 	var ses bus.Session
 	var active, seen, ended, hold int64
-	err := r.Scan(&ses.Agent, &ses.ID, &ses.Name, &ses.Cwd, &ses.Branch, &ses.Tier, &ses.State, &active, &seen, &ended, &ses.PullOnly, &hold)
+	err := r.Scan(&ses.Agent, &ses.ID, &ses.Name, &ses.Cwd, &ses.Branch, &ses.Tier, &ses.State, &active, &seen, &ended, &ses.PullOnly, &hold, &ses.GivenName, &ses.About)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ses, bus.ErrNotFound
 	}
