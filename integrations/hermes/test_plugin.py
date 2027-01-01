@@ -2107,12 +2107,19 @@ class OnePushTest(PluginCase):
         with mock.patch.object(plugin, "MAX_HOLD_SECONDS", 10):
             self.start("owner")
             self.ctx.hooks["on_tool_start"](session_id="s1", turn_id="owner")  # a tool that hangs
+            letters, inject = [[self.send("one"), self.send("two")]], self.ctx.inject_message
+
+            def push(*args, **kwargs):  # the next two come right with the first push
+                if len(letters) == 1:
+                    letters.append([self.send("three"), self.send("four")])
+                return inject(*args, **kwargs)
+
+            self.ctx.inject_message = push
             for n in range(1, 3):  # what comes after a push has its own time, and goes together again
-                letters = [self.send("one"), self.send("two")]
-                time.sleep(self.SETTLED)
+                time.sleep(self.SETTLED + 2)
                 self.assertEqual(len(self.ctx.injected), n - 1)
                 self.assertTrue(wait_until(lambda: len(self.ctx.injected) == n, 15))
-                self.assertEqual(self.pushed()[-1], letters)
+            self.assertEqual(self.pushed(), letters)
 
     def test_turns_back_to_back_hold_a_letter_no_longer_than_one_turn_does(self):
         with mock.patch.object(plugin, "MAX_HOLD_SECONDS", 10):
