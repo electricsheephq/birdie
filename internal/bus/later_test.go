@@ -395,6 +395,10 @@ func TestAnAnswerTakesBackAReminderThatNobodyHasTaken(t *testing.T) {
 				t.Fatalf("direct=%v %+v: after another session's answer %d wait", direct, in, n)
 			}
 			answer("b1")
+			var left int // at once, since an older birdie would still hand it over
+			if err := s.query(`SELECT COUNT(*) FROM messages WHERE status = 'queued' AND json_extract(meta, '$.notice') = 'slept'`, &left); err != nil || left != 0 {
+				t.Errorf("%d reminders are left, %v", left, err)
+			}
 			if n := waiting(); n != 0 {
 				t.Errorf("direct=%v %+v: the reminder still waits", direct, in)
 			}
