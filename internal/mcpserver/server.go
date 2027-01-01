@@ -280,8 +280,11 @@ func (s *Server) handle(ctx context.Context, req request) {
 		result = struct{}{}
 	case "tools/list":
 		catalog := tools
-		if _, ok := s.currentHost().(*codexHost); ok {
+		if h, ok := s.currentHost().(*codexHost); ok {
 			catalog = codexTools()
+			if h.long != nil {
+				catalog = append(catalog, longTurnTool)
+			}
 		}
 		later := s.later.Load()
 		if later {
