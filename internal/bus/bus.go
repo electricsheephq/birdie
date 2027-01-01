@@ -1619,7 +1619,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 			switch {
 			case m.Priority == "p0":
 				return "p0: offered after a short batching window; its host may hold peer messages for its user first", cost, due
-			case m.Priority == "p1" && at == Midturn:
+			case at == Midturn && (m.Priority == "p1" || (m.Priority == "" && bundle > 0)):
 				return "held: sees this when its turn ends, or during a long turn after about 40 minutes", "held", due
 			case m.Priority == "p3":
 				due = anchor.Add(DigestEvery)

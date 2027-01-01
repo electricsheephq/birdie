@@ -357,6 +357,29 @@ func TestInsideATurnOnlyUnrankedLettersWaitLongerThanWithoutATag(t *testing.T) {
 	}
 }
 
+func TestInsideATurnUnrankedLettersThatCannotWaitStillAppear(t *testing.T) {
+	p := newBundled(t, "bob#desk=10m")
+	*p.now = time.Now().Truncate(time.Minute).Add(time.Hour)
+	p.report(t, *p.now)
+	p.claim(t, bus.Midturn)
+	near, err := p.Send(t.Context(), "alice", bus.SendInput{To: "bob/desk", Content: "I go on then", ProceedAt: p.now.Add(15 * time.Minute).Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.pass(t, bus.Coalesce)
+	p.claim(t, bus.Midturn, near.ID)
+	p.pass(t, 2*time.Minute+time.Second)
+	p.ack(t, p.claim(t, bus.Midturn, near.ID)) // handed out before, its claim ran out
+
+	full := p.sendToDesk(t, "alice", "", strings.Repeat("x", bus.BundleFull))
+	if want := "held: sees this when its turn ends"; !strings.HasPrefix(full.Note, want) || full.Cost != "held" {
+		t.Errorf("%s, %q; want %q", full.Cost, full.Note, want)
+	}
+	p.pass(t, bus.Coalesce)
+	p.claim(t, bus.Midturn)
+	p.claim(t, bus.Boundary, full.ID)
+}
+
 func TestOfTwoTagsTheShorterTimeCountsAndZeroIsTheShortest(t *testing.T) {
 	for _, entries := range [][]string{{"lead=30m", "bob#desk=0"}, {"bob#desk=0", "lead=30m"}} {
 		p := newBundled(t)

@@ -555,6 +555,13 @@ func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 	return q, args
 }
 
+// goesAlone is the condition for a letter that doesn't wait in a bundle which goes at goes.
+func goesAlone(goes string) string {
+	return fmt.Sprintf(` AND (m.taken_by != '' OR m.sender IN ('me', '%s', '%s')
+		OR COALESCE(unixepoch(json_extract(m.meta, '$.proceed_at')) * 1000 < %s + %d, 0))`,
+		bus.SystemSender, bus.LegacySystemSender, goes, bus.BundleDeadline.Milliseconds())
+}
+
 // heldBundle finds the bundle that a tagged chat's ordinary letters wait in: p1
 // and unranked ones, but not those that go alone, which are the owner's,
 // birdie's own, any with a deadline too near to wait, and any that was handed out
@@ -566,11 +573,6 @@ func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string,
 	if f.Bundle <= 0 || f.Thread != "" || f.At == bus.Midturn {
 		return "", due, nil
 	}
-	alone := func(goes string) string {
-		return fmt.Sprintf(` AND (m.taken_by != '' OR m.sender IN ('me', '%s', '%s')
-			OR COALESCE(unixepoch(json_extract(m.meta, '$.proceed_at')) * 1000 < %s + %d, 0))`,
-			bus.SystemSender, bus.LegacySystemSender, goes, bus.BundleDeadline.Milliseconds())
-	}
 	own := fmt.Sprintf("m.created_at + %d", f.Bundle.Milliseconds())
 	lead, leads := "0", []any{}
 	for _, l := range f.Leads {
@@ -580,7 +582,7 @@ func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string,
 	var oldest sql.NullInt64
 	var p0, fromLead bool
 	var size int64
-	err = q.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (-1, 1) AND NOT (1`+alone(own)+`) THEN m.created_at END),
+	err = q.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (-1, 1) AND NOT (1`+goesAlone(own)+`) THEN m.created_at END),
 		COALESCE(MAX(m.priority = 0), 0), COALESCE(MAX(m.priority = 1 AND (`+lead+`)), 0), COALESCE(SUM(length(m.content)), 0)
 		FROM messages m WHERE`+where, append(leads, args...)...).Scan(&oldest, &p0, &fromLead, &size)
 	if err != nil || !oldest.Valid {
@@ -594,7 +596,7 @@ func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string,
 	if left := due.Sub(now); p0 || left <= 0 || left > f.Bundle+time.Minute {
 		return "", due, nil
 	}
-	return alone(fmt.Sprintf("MIN(%s, %d)", own, due.UnixMilli())), due, nil
+	return goesAlone(fmt.Sprintf("MIN(%s, %d)", own, due.UnixMilli())), due, nil
 }
 
 // positionGate runs in the claim transaction so overlapping polls cannot
@@ -603,8 +605,8 @@ func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string,
 func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where string, args []any, now time.Time) (gate string, carry bool, err error) {
 	held, midturn := "1, 3", " AND m.priority IN (-1, 0)"
 	if f.Bundle > 0 && f.Thread == "" {
-		// A tagged chat's unranked letters wait for the end of its turn as well, but not the owner's and birdie's.
-		held, midturn = "-1, 1, 3", fmt.Sprintf(" AND (m.priority = 0 OR (m.priority = -1 AND m.sender IN ('me', '%s', '%s')))", bus.SystemSender, bus.LegacySystemSender)
+		// A tagged chat's unranked letters wait for the end of its turn as well, but not those that go alone.
+		held, midturn = "-1, 1, 3", " AND (m.priority = 0 OR (m.priority = -1"+goesAlone(fmt.Sprintf("m.created_at + %d", f.Bundle.Milliseconds()))+"))"
 	}
 	var oldestHeld, oldestP3 sql.NullInt64
 	var ready, p0 bool

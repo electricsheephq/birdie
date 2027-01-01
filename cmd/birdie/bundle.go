@@ -68,7 +68,7 @@ func bundleCmd(ctx context.Context, args []string, w io.Writer) error {
 		case e.After > 0 && (s.PullOnly || s.Tier != bus.TierPush):
 			who += ". Without effect now: birdie doesn't push letters into it"
 		case e.After == 0:
-			who += ". It gets its own letters as they come; its p1 to the others goes at once"
+			who += ". It gets its own letters as they come; its p1 to the others waits only for their turn to end"
 		}
 		fmt.Fprintf(w, "- %s: %s\n", e.Typed, who)
 	}
