@@ -150,6 +150,18 @@ var addedColumns = []struct{ table, column, def string }{
 	// A direct reply replaces an answer taken from the thread; the replaced reply answers nothing again.
 	{"decisions", "answer_direct", "BOOLEAN NOT NULL DEFAULT 0"},
 	{"decisions", "displaced_reply", "TEXT"},
+	// unread_told is 1 once the sender knows that nobody takes the message, and
+	// else 0. NULL means that an older birdie wrote it, which has no such notice.
+	{"messages", "unread_told", "INTEGER"},
+	// asked is the name a sender wrote that no session of recipient has.
+	// after_seq is the last message there was when the letter was refused.
+	{"refusals", "asked", "TEXT NOT NULL DEFAULT ''"},
+	{"refusals", "after_seq", "INTEGER NOT NULL DEFAULT 0"},
+	// times counts the refusals in the row. notice is the message that showed
+	// it to a session.
+	{"refusals", "times", "INTEGER NOT NULL DEFAULT 1"},
+	{"refusals", "notice", "TEXT NOT NULL DEFAULT ''"},
+	{"refusals", "urgent", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 const (
@@ -185,7 +197,7 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	if _, err := db.Exec(boardSchema); err != nil {
+	if _, err := db.Exec(boardSchema + refusalSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -193,8 +205,8 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	// Older databases gain from_session in addColumns.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);`); err != nil {
+	// Older databases gain the columns of these in addColumns.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);` + unreadIndexes + refusalIndex); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -372,8 +384,8 @@ func insertMessage(ctx context.Context, db execer, m bus.Message) error {
 		priority = 3
 	}
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO messages (id, thread_id, in_reply_to, sender, recipient, from_session, to_session, content, meta, status, created_at, held_at, priority)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO messages (id, thread_id, in_reply_to, sender, recipient, from_session, to_session, content, meta, status, created_at, held_at, priority, unread_told)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 		m.ID, m.ThreadID, m.InReplyTo, m.From, m.To, m.FromSession, m.ToSession, m.Content, string(meta), m.Status, m.CreatedAt.UnixMilli(), held, priority)
 	return err
 }
@@ -855,6 +867,10 @@ var digestContent = fmt.Sprintf(`CASE WHEN m.priority = 3 AND %[1]s > %[2]d
 // or claimed with the lease run out.
 const waiting = `(m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?))`
 
+// pressing is bus.HeldMessage.Pressing, read without the rest of the metadata.
+const pressing = `(m.priority IN (0, 1) OR COALESCE(json_extract(m.meta, '$.kind') IN ('question', 'decision'), 0)
+	OR COALESCE(json_extract(m.meta, '$.proceed_at'), '') != '')`
+
 const pinnedHeldSince = `MAX(m.created_at, COALESCE(CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END, 0))`
 
 func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]bus.HeldMessage) []bus.Message) ([]bus.HeldMessage, []bus.Message, error) {
@@ -903,6 +919,12 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 		args = append(args, q.Before.UnixMilli(), q.Before.UnixMilli())
 	} else {
 		where += ` AND m.held_at = 0`
+		if !q.StoppedBefore.IsZero() {
+			// A stop in the future means that the clock was set back since.
+			where += ` AND (m.to_session = '' OR s.id IS NULL OR m.priority = 0 OR COALESCE(json_extract(m.meta, '$.proceed_at'), '') != ''
+				OR CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END NOT BETWEEN ? AND ?)`
+			args = append(args, q.StoppedBefore.UnixMilli()+1, q.Now.Add(time.Minute).UnixMilli())
+		}
 	}
 	args = append(args, q.Limit)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -914,7 +936,7 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	// Notices need routing details, not full content or caller-supplied metadata.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.thread_id, m.in_reply_to, m.sender, m.recipient,
 		m.from_session, m.to_session, substr(CAST(m.content AS BLOB), 1, ?), '{}',
-		m.status, m.attempts, m.created_at, m.priority, COALESCE(s.name, '') FROM messages m
+		m.status, m.attempts, m.created_at, m.priority, COALESCE(s.name, ''), COALESCE(CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END, 0), `+pressing+` FROM messages m
 		LEFT JOIN sessions s ON s.agent = m.recipient AND s.id = m.to_session
 		WHERE `+where+` ORDER BY m.seq LIMIT ?`, append([]any{4 * bus.PreviewRunes}, args...)...)
 	if err != nil {
@@ -923,13 +945,14 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	var held []bus.HeldMessage
 	for rows.Next() {
 		var h bus.HeldMessage
-		var name string
-		m, err := scanMessage(withName{rows, &name})
+		var stopped int64
+		m, err := scanMessage(withMore{rows, []any{&h.SessionName, &stopped, &h.Pressing}})
 		if err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		h.Message, h.SessionName = m, name
+		h.Message = m
+		h.StoppedAt = unixMilli(stopped)
 		held = append(held, h)
 	}
 	rows.Close()
@@ -957,13 +980,13 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	return held, notices, tx.Commit()
 }
 
-// withName scans msgCols followed by one more column into name.
-type withName struct {
+// withMore scans msgCols followed by more columns into more.
+type withMore struct {
 	r    scanner
-	name *string
+	more []any
 }
 
-func (w withName) Scan(dest ...any) error { return w.r.Scan(append(dest, w.name)...) }
+func (w withMore) Scan(dest ...any) error { return w.r.Scan(append(dest, w.more...)...) }
 
 func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now time.Time) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -979,8 +1002,9 @@ func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now tim
 func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (bus.InboxCounts, error) {
 	where, args := inboxWhere(f, now)
 	var counts bus.InboxCounts
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END)
-		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END),
+		COALESCE(MAX(CASE WHEN m.priority = 0 THEN m.created_at END), 0)
+		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent, &counts.NewestP0)
 	return counts, err
 }
 
@@ -1056,6 +1080,13 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 
+// unanswered holds for m if nothing came back on its thread after it, other
+// than an answer to something earlier.
+const unanswered = `NOT EXISTS (
+	SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
+		AND (m.sender != m.recipient OR r.from_session != m.from_session)
+		AND COALESCE((SELECT p.seq FROM messages p WHERE p.id = r.in_reply_to), m.seq) >= m.seq)`
+
 func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Time, leaseUntil int64, consent bool, build func([]bus.Message) []bus.Message) ([]string, []bus.Message, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1070,10 +1101,7 @@ func (s *SQLite) SettleTelling(ctx context.Context, id, agent string, at time.Ti
 	}
 	settled := make([]bus.Message, 0, len(ids))
 	for _, id := range ids {
-		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ? AND NOT EXISTS (
-			SELECT 1 FROM messages r WHERE r.thread_id = m.thread_id AND r.sender = m.recipient AND r.recipient = m.sender AND r.seq > m.seq
-				AND (m.sender != m.recipient OR r.from_session != m.from_session)
-				AND COALESCE((SELECT p.seq FROM messages p WHERE p.id = r.in_reply_to), m.seq) >= m.seq)`, id))
+		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.id = ? AND `+unanswered, id))
 		if errors.Is(err, bus.ErrNotFound) {
 			continue
 		}
@@ -1242,17 +1270,28 @@ func (s *SQLite) SetSessionHold(ctx context.Context, agent, id string, until tim
 		WHERE agent = ? AND id = ? RETURNING `+sessionCols, clear, until.UnixMilli(), agent, id))
 }
 
-func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string) error {
+func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string, liveSince time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if !liveSince.IsZero() {
+		var live bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND last_seen >= ? AND ended_at = 0)`,
+			agent, to, liveSince.UnixMilli()).Scan(&live); err != nil {
+			return err
+		} else if !live {
+			return bus.ErrNotFound
+		}
+	}
 	for _, q := range []string{
 		`UPDATE messages SET to_session = ? WHERE recipient = ? AND to_session = ?`,
 		`UPDATE messages SET taken_by = ? WHERE recipient = ? AND taken_by = ?`,
 		`UPDATE inbox_releases SET session = ? WHERE recipient = ? AND session = ?`,
 		`UPDATE messages SET from_session = ? WHERE sender = ? AND from_session = ?`,
+		`UPDATE refusals SET to_session = ? WHERE recipient = ? AND to_session = ?`,
+		`UPDATE refusals SET from_session = ? WHERE sender = ? AND from_session = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, to, agent, from); err != nil {
 			return err

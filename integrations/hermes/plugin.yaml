@@ -17,6 +17,8 @@ provides_tools:
   - birdie_wait_for_reply
   - birdie_get_thread
   - birdie_list_sent
+  - birdie_board
+  - birdie_board_post
 provides_hooks:
   - pre_llm_call
   - on_session_finalize

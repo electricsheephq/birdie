@@ -33,14 +33,19 @@ func (b *Bus) Acknowledge(ctx context.Context, agent, session, id, note string) 
 	return b.store.MarkAcked(ctx, id, agent, session, note, b.now())
 }
 
+// state is the status of a message with its trace. A claim whose lease ran out waits again.
+func (m Message) state(now time.Time) string {
+	if m.Status == StatusClaimed && !m.Trace.LeaseUntil.IsZero() && !m.Trace.LeaseUntil.After(now) {
+		return StatusQueued
+	}
+	return m.Status
+}
+
 func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession func(context.Context, Agent, string) string) *Receipt {
 	if m.Trace == nil || IsSystemSender(m.From) {
 		return nil
 	}
-	state := m.Status
-	if state == StatusClaimed && !m.Trace.LeaseUntil.IsZero() && !m.Trace.LeaseUntil.After(b.now()) {
-		state = StatusQueued
-	}
+	state := m.state(b.now())
 	r := &Receipt{State: state, AckedAt: m.Trace.AckedAt, AckNote: m.Trace.AckNote}
 	switch state {
 	case StatusQueued:

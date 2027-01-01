@@ -770,3 +770,182 @@ func TestAReadIsGivenBackWhenTheConversationChangesDuringIt(t *testing.T) {
 		})
 	}
 }
+
+// longPause makes Codex refuse until the next try is an hour away.
+func (c *codexChat) longPause() {
+	c.t.Helper()
+	c.listing()
+	c.set("refuse", true)
+	for range 12 {
+		c.poll()
+		c.advance(time.Hour)
+	}
+	c.poll()
+	c.set("refuse", false)
+	if !c.h.paused() || len(c.frames()) != 0 {
+		c.t.Fatal("no pause")
+	}
+}
+
+// Mail read with wait_for_reply says as much as a read with check_inbox: the
+// next letter brings its reminder at once, not after what is left of an hour.
+func TestTheNextLetterIsRemindedAtOnceAfterWaitForReplyReadTheMail(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	m := c.send("p1", "the answer")
+	c.longPause()
+	if a := c.page(fmt.Sprintf(`{"name":"wait_for_reply","arguments":{"thread_id":%q,"timeout_seconds":5}}`, m.ThreadID)); len(a.Messages) != 1 || a.Messages[0].ID != m.ID {
+		t.Fatalf("read %+v", a.Messages)
+	}
+	c.want(m, bus.StatusDelivered)
+	c.send("p1", "the next letter")
+	c.poll()
+	if got := c.frames(); len(got) != 1 || got[0] != c.h.notice() {
+		t.Fatalf("want one reminder, got %q", got)
+	}
+}
+
+// The pump can take the answer first and hand it to the wait.
+func TestAWaitThatGetsItsAnswerFromThePumpEndsThePause(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	c.send("p1", "on another thread")
+	c.longPause()
+	m := bus.Message{ID: "msg_a", ThreadID: "thr", Content: "the answer"}
+	done := make(chan []bus.Message, 1)
+	go func() {
+		_, took, _ := c.s.waitForReply(t.Context(), m.ThreadID, 10*time.Second, true, c.s.convNow())
+		done <- took
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !c.s.route(m); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no wait")
+		}
+	}
+	if took := <-done; len(took) != 1 || took[0].ID != m.ID {
+		t.Fatalf("took %+v", took)
+	}
+	if c.h.paused() {
+		t.Fatal("still paused")
+	}
+}
+
+func TestAWaitThatReadNoMailLeavesThePause(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		pushed, broken bool
+	}{
+		{name: "nothing came"},
+		{name: "only what was pushed before", pushed: true},
+		{name: "the read failed", broken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCodexChat(t, HostOptions{})
+			c.send("p1", "on another thread")
+			c.longPause()
+			if tc.pushed {
+				c.s.remember(bus.Message{ID: "msg_a", ThreadID: "thr", Content: "pushed"}, c.s.convNow())
+			}
+			c.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if tc.broken && r.URL.Path == "/v1/inbox" {
+					http.Error(w, `{"error":"broken"}`, http.StatusInternalServerError)
+					return true
+				}
+				return false
+			}
+			text, isErr := c.call(c.s, `{"name":"wait_for_reply","arguments":{"thread_id":"thr","timeout_seconds":0.2}}`)
+			if isErr != tc.broken || strings.Contains(text, "msg_a") != tc.pushed {
+				t.Fatal(text)
+			}
+			if !c.h.paused() {
+				t.Fatal("the pause ended")
+			}
+		})
+	}
+}
+
+// Someone else can read an urgent letter just before a p0 comes.
+func TestANewP0IsNoticedWhenItTakesTheLastUrgentLettersPlace(t *testing.T) {
+	for _, prio := range []string{"p1", "p0"} {
+		t.Run(prio, func(t *testing.T) {
+			c := newCodexChat(t, HostOptions{})
+			old := c.send(prio, "old")
+			c.send("p3", "an update")
+			c.longPause()
+			// What failed isn't new, so nothing is claimed for it.
+			before := c.nacks.Load()
+			for range 3 {
+				c.poll()
+			}
+			if n := c.nacks.Load() - before; n != 0 {
+				t.Fatalf("mail was taken and given back %d times in the pause", n)
+			}
+			if msgs, err := c.b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "codex", Session: "desk", Thread: old.ThreadID}); err != nil || len(msgs) != 1 {
+				t.Fatal(msgs, err)
+			}
+			fresh := c.send("p0", "stop")
+			c.poll()
+			c.want(fresh, bus.StatusDelivered)
+		})
+	}
+}
+
+// The service hands out at most 300 messages at once. A p0 behind them hasn't
+// been read, and must still be looked for in Codex's queue before a second try.
+func TestAFailedP0BehindAFullClaimIsQueuedOnce(t *testing.T) {
+	c := newCodexChat(t, HostOptions{})
+	var older []bus.Message
+	for i := range 300 {
+		m, err := c.b.Send(t.Context(), "peer", bus.SendInput{To: "codex/desk", Content: fmt.Sprint("older ", i), Priority: "p0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		older = append(older, m)
+	}
+	for range 6 { // another reader has them for now
+		if msgs, err := c.b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "codex", Session: "desk", Lease: time.Hour}); err != nil || len(msgs) != 50 {
+			t.Fatal(len(msgs), err)
+		}
+	}
+	c.set("uncertain", true)
+	c.listing()
+	m := c.send("p0", "stop")
+	c.poll()
+	c.listing(c.frames()[0])
+	for _, m := range older {
+		if err := c.b.Nack(t.Context(), "codex", m.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.set("uncertain", false)
+	c.advance(time.Minute)
+	for range 10 {
+		c.poll()
+	}
+	c.want(m, bus.StatusDelivered)
+	if n := strings.Count(strings.Join(c.frames(), ""), messageHeader(m)); n != 1 {
+		t.Fatalf("queued %d times", n)
+	}
+}
+
+// A claim that has other mail too, or all the urgent mail there is, wasn't cut.
+func TestAFailedP0ThatWasReadElsewhereIsForgotten(t *testing.T) {
+	for name, after := range map[string]time.Duration{"in the pause": 10 * time.Minute, "after it, with other mail": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			c := newCodexChat(t, HostOptions{})
+			m := c.send("p0", "stop")
+			c.longPause()
+			if msgs, err := c.b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "codex", Session: "desk", Thread: m.ThreadID}); err != nil || len(msgs) != 1 {
+				t.Fatal(msgs, err)
+			}
+			c.advance(after)
+			c.s.syncSession(t.Context(), c.h)
+			c.send("p0", "another")
+			if !c.h.paused() {
+				c.send("p1", "result")
+			}
+			c.poll()
+			if failed, _ := c.h.urgentState(m.ID); failed {
+				t.Fatal("still waiting to try it again")
+			}
+		})
+	}
+}

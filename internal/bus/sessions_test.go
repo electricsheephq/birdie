@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"birdie/internal/bus"
 	"birdie/internal/store"
@@ -912,6 +913,63 @@ func TestReplacingAStandInMovesItsMessages(t *testing.T) {
 	}
 }
 
+// Another bridge can hand mail over to a running session, but only the
+// session's own report can open it again.
+func TestMailIsHandedOverOnlyToASessionThatStillRuns(t *testing.T) {
+	ctx := context.Background()
+	for _, ends := range []string{"", "closed", "silent"} {
+		t.Run("root "+ends, func(t *testing.T) {
+			b, st := newBus(t)
+			now := time.Now()
+			b.Now = func() time.Time { return now }
+			addAgent(t, st, "bot", nil)
+			addAgent(t, st, "codex", nil)
+			report(t, b, "codex", "root", "desk", bus.TierPush, now)
+			if ends == "silent" {
+				now = now.Add(bus.SessionTTL + time.Second)
+			}
+			report(t, b, "codex", "proc-1", "helper", bus.TierPull, now)
+			m, err := b.Send(ctx, "bot", bus.SendInput{To: "codex/proc-1", Content: "early"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ends == "closed" {
+				if err := b.EndSession(ctx, "codex", "root"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, same := range []string{"", "root"} { // nothing to move, so nothing would say whether it runs
+				if err := b.ReportSession(ctx, "codex", "root", bus.SessionInput{Replaces: same, IfRunning: true}); !errors.Is(err, bus.ErrInvalid) {
+					t.Fatalf("replaces %q: %v", same, err)
+				}
+			}
+			before, _ := st.GetSession(ctx, "codex", "root")
+			err = b.ReportSession(ctx, "codex", "root", bus.SessionInput{Name: "stale", Replaces: "proc-1", IfRunning: true})
+			after, _ := st.GetSession(ctx, "codex", "root")
+			if after != before {
+				t.Fatalf("the root's session changed:\n%+v\n%+v", before, after)
+			}
+			got, _ := st.GetMessage(ctx, m.ID)
+			helper, _ := st.GetSession(ctx, "codex", "proc-1")
+			if ends == "" {
+				if err != nil || got.ToSession != "root" || helper.Live(now) {
+					t.Fatalf("%v, mail for %s, helper live %v", err, got.ToSession, helper.Live(now))
+				}
+				return
+			}
+			if refused, ok := bus.AsAddressError(err); !ok || refused.Code != bus.RecipientSessionEnded || got.ToSession != "proc-1" || !helper.Live(now) {
+				t.Fatalf("%v, mail for %s, helper live %v", err, got.ToSession, helper.Live(now))
+			}
+			if err := b.ReportSession(ctx, "codex", "root", bus.SessionInput{Name: "desk", Replaces: "proc-1"}); err != nil {
+				t.Fatal(err)
+			}
+			if after, _ = st.GetSession(ctx, "codex", "root"); !after.Live(now) {
+				t.Fatal("a session can't come back with its own report")
+			}
+		})
+	}
+}
+
 // A session that took a message and gave it back hasn't taken part.
 func TestAMessageGivenBackDoesntMakeASessionPartOfTheThread(t *testing.T) {
 	ctx := context.Background()
@@ -1108,6 +1166,7 @@ func TestHeldMessagesExpireAndTheSenderIsTold(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b, st := newBus(t)
+	b.HeldGrace = -1
 	addAgent(t, st, "bot", nil)
 	addAgent(t, st, "claude", nil)
 	now := time.Now()
@@ -1163,6 +1222,118 @@ func TestHeldMessagesExpireAndTheSenderIsTold(t *testing.T) {
 	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
 	if got := take(t, b, "claude", "s1"); len(got) != 0 {
 		t.Fatalf("expired message taken: %+v", got)
+	}
+}
+
+// A restart worries nobody: the sender hears only when the session stays away,
+// except of a p0 or a message with a deadline.
+func TestASenderHearsOnlyOfASessionThatStaysAway(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		in    bus.SendInput
+		grace time.Duration
+		back  bool
+		want  int
+	}{
+		{"back in time", bus.SendInput{Priority: "p1"}, 100 * time.Millisecond, true, 0},
+		{"still in time", bus.SendInput{Priority: "p1"}, time.Minute, false, 0},
+		{"stays away", bus.SendInput{Priority: "p1"}, 100 * time.Millisecond, false, 1},
+		{"p0", bus.SendInput{Priority: "p0"}, time.Minute, false, 1},
+		{"deadline", bus.SendInput{Priority: "p1", ProceedAt: time.Now().Add(time.Hour).Format(time.RFC3339)}, time.Minute, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			b, st := newBus(t)
+			b.HeldGrace = tc.grace
+			addAgent(t, st, "bot", nil)
+			addAgent(t, st, "claude", nil)
+			report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
+			tc.in.To, tc.in.Content = "claude/api", "x"
+			if _, err := b.Send(ctx, "bot", tc.in); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.EndSession(ctx, "claude", "s1"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.back {
+				report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
+			}
+			if tc.grace < time.Second {
+				time.Sleep(3 * tc.grace)
+				// Any end of a session looks again, as the sweep does.
+				report(t, b, "claude", "s2", "web", bus.TierPush, time.Now())
+				if err := b.EndSession(ctx, "claude", "s2"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "bot"})
+			if err != nil || len(got) != tc.want {
+				t.Fatalf("notices: %+v, %v", got, err)
+			}
+			if tc.want == 1 && (!strings.HasPrefix(got[0].Content, "Not lost: your message ") || !strings.Contains(got[0].Content, "away since "+time.Now().Format("15:"))) {
+				t.Errorf("notice = %q", got[0].Content)
+			}
+		})
+	}
+}
+
+// hourEarlierOnTheWall is t with its monotonic reading left as it is.
+func hourEarlierOnTheWall(t *testing.T, now time.Time) time.Time {
+	t.Helper()
+	const seconds = 30 // of the wall field, which starts with the monotonic flag
+	early := now
+	*(*uint64)(unsafe.Pointer(&early)) -= 3600 << seconds
+	if now.Sub(early) != 0 || now.Round(0).Sub(early.Round(0)) != time.Hour {
+		t.Fatalf("time.Time is built differently now: %v, %v", now.Sub(early), now.Round(0).Sub(early.Round(0)))
+	}
+	return early
+}
+
+// A machine that sleeps for the night doesn't use up the time a session has to come back.
+func TestSleepDoesNotCountAsBeingAway(t *testing.T) {
+	ctx := context.Background()
+	b, st := newBus(t)
+	b.HeldGrace = 400 * time.Millisecond
+	addAgent(t, st, "bot", nil)
+	addAgent(t, st, "claude", nil)
+	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
+	if _, err := b.Send(ctx, "bot", bus.SendInput{To: "claude/api", Content: "x", Priority: "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	end := func(id string) {
+		t.Helper()
+		report(t, b, "claude", id, id, bus.TierPush, time.Now())
+		if err := b.EndSession(ctx, "claude", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func() int {
+		t.Helper()
+		got, err := b.ReceiveFor(ctx, bus.ReceiveInput{Agent: "bot"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
+	}
+	if err := b.EndSession(ctx, "claude", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	// In a real sleep of a Mac only the clock on the wall goes on.
+	woke := time.Now()
+	asleep := hourEarlierOnTheWall(t, woke)
+	if err := st.EndSession(ctx, "claude", "s1", asleep); err != nil {
+		t.Fatal(err)
+	}
+	b.Woke(asleep, woke)
+	end("s2")
+	if n := told(); n != 0 {
+		t.Fatalf("%d notices right after waking", n)
+	}
+	time.Sleep(600 * time.Millisecond)
+	end("s3")
+	if n := told(); n != 1 {
+		t.Fatalf("%d notices once it stayed away", n)
 	}
 }
 
@@ -1229,6 +1400,7 @@ func TestEveryHeldMessageIsNamedOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b, st := newBus(t)
+	b.HeldGrace = -1
 	addAgent(t, st, "bot", nil)
 	addAgent(t, st, "claude", nil)
 	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
@@ -1350,6 +1522,7 @@ func TestNothingExpiresBeforeSessionsReport(t *testing.T) {
 func TestAMessageGivenBackAfterItsSessionClosedIsHeld(t *testing.T) {
 	ctx := context.Background()
 	b, st := newBus(t)
+	b.HeldGrace = -1
 	addAgent(t, st, "bot", nil)
 	addAgent(t, st, "claude", nil)
 	report(t, b, "claude", "s1", "api", bus.TierPush, time.Now())
@@ -1402,6 +1575,7 @@ func TestASendWhileListeningDoesntCallASessionStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := bus.New(st, slog.New(slog.NewTextHandler(io.Discard, nil))) // listening for SessionTTL
+	b.HeldGrace = -1
 	silent, err := b.Send(ctx, "bot", bus.SendInput{InReplyTo: "msg_qs1", Content: "answer"})
 	if err != nil || silent.Held != "" {
 		t.Fatalf("to a session that hasn't reported yet: held %q, %v", silent.Held, err)

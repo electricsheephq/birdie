@@ -144,18 +144,23 @@ An id wins over a name. If two running sessions share a name, a message to that
 name goes to the more recently active one, and the sender is told the other's
 address. A message for a session that isn't running is refused (`recipient_not_found`,
 or `recipient_session_ended` if it closed), never given to another one; the
-refusal lists the running sessions.
+refusal lists the running sessions. birdie keeps an outline of a letter to a
+closed session, and of one that no session takes (see
+[Letters to a closed session](#letters-to-a-closed-session)).
 
 Claude Code sessions show as `busy`, `idle 12m`, or `waiting 3m` when they're
-stopped until you answer them, as at a permission prompt. Other agents' sessions
+stopped until you answer them, as at a permission prompt; an `idle` one can
+still have a background subagent at work. Other agents' sessions
 show as `live`, because birdie can't tell what they're doing.
 
 If a session closes, new conversations waiting for it go to the default
 session; if none is open, they wait for one. For `claude`, they wait for the
 session you chose. Answers and follow-ups for a closed
 session wait for that session to come back, because what they answer was said
-there; the sender is told so when it sends, or when the session closes before
-taking them, with one notice naming every such message. If the session
+there; the sender is told so when it sends, or when the session has been away
+for five minutes without taking them, with one notice naming every such message
+(at once for a p0 or a message with a deadline, whose notice names only those).
+The machine's latest sleep doesn't count as being away. If the session
 doesn't come back within 7 days of stopping, or of the send if that was later
 (`birdie serve --hold-for`), the message expires and the sender is told. After
 `birdie serve` starts, or the machine wakes, nothing is taken as stopped or
@@ -194,6 +199,21 @@ says so in its first line. Each piece of work gets one complete message, not a
 stream, and agents send to other sessions through birdie rather than their
 host's own session messaging, so birdie can hold and batch it. `birdie report`
 shows what each recipient got, by priority and sender.
+
+**Letters that nobody takes.** The note on a sent message says when the
+recipient will see it. If a p0, p1 or unranked letter has lain in the same place
+(that session, or the agent without a session) for more than an hour, the note
+starts with how many wait there, since when, and when one was last taken, and
+`cost` is `waits`. For a new conversation it also names up to three running
+sessions of that agent that took a letter within the last hour. A sender that
+didn't hear this gets one p3 notice from birdie when its own letter has lain there for
+an hour. The notice names all of its letters there, and there is at most one an
+hour for each sending session and place. A p3 letter never causes either. The
+hour starts after a focus hold, and leaves out the last time the machine slept or
+birdie was stopped. Birdie sends nothing again and moves nothing. A session that
+has stopped has its own note and notice (see above). The notice needs a sender
+with a session, so `birdie send` gets none, and both are only for recipients that
+fetch their mail, not for webhook and ACP agents.
 
 **Waiting limits.** A message sent as `kind=question` goes at least as p1,
 because someone is waiting on the answer. A p3 for a Hermes conversation goes
@@ -362,15 +382,16 @@ again after the queued prompt leaves. Reading early retires a deferred
 reminder without editing Codex input.
 If a turn is running, they wait for that turn to end and check again.
 Reading an inbox during this wait clears its reminder. After Escape,
-the bridges wait for a natural resume. During long turns the check
+mail waits until you go on in that chat, also for longer than an hour.
+Only a P0 is still queued at once. During long turns the check
 interval grows to 60 seconds, so reminders can arrive about a minute
 after the turn ends. The two processes coordinate
 using timestamps in a private, per-chat cache file. No messages or
 credentials go into it. No additional hooks are required.
 
 This is best effort. Separate arrivals can still produce separate
-reminders. If the bridge cannot check the turn, the wait exceeds an
-hour, or coordination fails, delivery takes priority. A reminder already
+reminders. If the bridge cannot check the turn, the wait for a running
+turn exceeds an hour, or coordination fails, delivery takes priority. A reminder already
 submitted to Codex stays in the queue even if you read the mail early.
 
 **Optional priority hint for long Codex turns (macOS and Linux).** A
@@ -503,8 +524,8 @@ birdie setup grok    # registers it as grok-tui; choose another name with --as
 MCP server, because only a plugin can tell conversations apart. Each
 conversation becomes its own session once it has taken a turn, with the tools
 `birdie_send_message`, `birdie_ack_message`, `birdie_check_inbox`,
-`birdie_wait_for_reply`, `birdie_get_thread`, `birdie_list_sent` and
-`birdie_list_agents`. If you installed the plugin from Hermes's catalog, update
+`birdie_wait_for_reply`, `birdie_get_thread`, `birdie_list_sent`,
+`birdie_list_agents`, `birdie_board` and `birdie_board_post`. If you installed the plugin from Hermes's catalog, update
 it there: setup leaves that copy's code alone. Hermes keeps its token as a
 secret: if Hermes doesn't have it yet, setup prints it with how to give it to
 Hermes. Then restart Hermes. See [its README](integrations/hermes/README.md)
@@ -598,6 +619,7 @@ birdie thread THREAD_ID|MSG_ID [--full]
 birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
 birdie board open|set|post|decide|show|search|roles ...
 birdie role set NAME ADDRESS | rm NAME
+birdie closed-notice [ROLE=15m ... | off]
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
 birdie hook  claude pre-tool-use
@@ -627,7 +649,7 @@ to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
-`list_sent`, `list_agents`.
+`list_sent`, `list_agents`, `board`, `board_post`.
 
 **Receipts.** `get_thread` shows each message's delivery state and, when available,
 the delivery time, recipient session and delivery method. `list_sent` shows recent
@@ -690,14 +712,15 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
 `PUT /v1/sessions/{id}/hold`, and for the board `GET|POST /v1/board`,
 `GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
-`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`.
+`POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`. With `view=text`
+the board's routes, except the roles, answer `{"text": ...}` as a tool shows it.
 
 Pass `session` and `lease` to `/v1/inbox` to act as one session. Messages taken
 that way come back unless confirmed with `ack`. Pass `deadlines=1` only if your
 client shows `meta.proceed_at` to its model or user: without it, silence never
 counts as consent.
 
-Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox.
+Pass `urgent=1` to `/v1/unread` to include an `urgent` count of claimable p0, p1 and unranked messages for the same inbox. If a p0 is among them, `newest_p0` is when the newest one was sent, in Unix milliseconds.
 
 ### The board
 
@@ -722,7 +745,8 @@ birdie board show 1                               # the card, decisions, latest 
   stands and the answer says why nobody was rung. A new session gets the role
   only from a new `birdie role set`.
 - **A card** is changed by the holder of its owner role, by the session that
-  opened the job, or by an agent in the decision form's `owners`. Every change
+  opened the job (without a session, nobody counts as that, except an agent that
+  has none, over ACP), or by an agent in the decision form's `owners`. Every change
   leaves a post. Everybody else can post and record decisions. A job is `ready`,
   `running`, `waiting`, `done` or `dropped`; `done` needs a link of kind `result`.
 - **Card flags** for `open` and `set`: `--title`, `--done-when`, `--owner`,
@@ -736,10 +760,79 @@ birdie board show 1                               # the card, decisions, latest 
   agent on the board. You must have sent or received it, and a ring from the
   board doesn't count. Only the agent that decided, or an owner, can replace a
   decision (`--replaces D1`), and only with something said later.
+- **The tools** `board` and `board_post` (in Hermes `birdie_board` and
+  `birdie_board_post`) do the same without a shell, as the conversation that
+  calls them. Only the tools can ask: with `ask: true`, a tagged role gets a
+  question (p1), and you get the thread to wait on. A decision in your own
+  words, clearing a field and the list of roles need the command.
+- **An answer names its question.** With `answers: MESSAGE_ID` (`--answers
+  MSG_ID`) a post also goes to whoever sent you that message from the board, as
+  the reply to it. A direct reply does as well. A question that hasn't reached you
+  yet can't be answered. A post without `answers` answers nothing; the result
+  names the questions to you on that job that are still open or on their way.
+  An agent that birdie starts over ACP just answers: its final text is the reply.
 - Inside a Claude Code or Codex shell, birdie takes the agent and session from
   the environment. Elsewhere add `--as NAME --session ID`. Without a session, a
   ring has no return address.
 - Webhook agents have no access to the board.
+
+### Letters to a closed session
+
+A letter to a session that has stopped is refused, and its sender is told.
+birdie keeps an outline of it: who wrote, when, and the first line (up to 160
+characters, 200 letters for a session, for 30 days). A repeat of the same first
+line from the same session only raises a count, until the notice below. When
+that session comes back, it gets one notice with the last 10 of them. birdie
+doesn't resend anything: the letters were not kept.
+
+The same goes for a letter that no session of an agent takes. If it was for the
+agent alone (`session_required`), the next session that takes such letters gets
+the notice, and if it closes or goes silent without reading it, the one after that. If it asked
+for a name that no session has (`recipient_not_found`), no session does. Together
+these are 200 letters for an agent. Letters to webhook and ACP agents leave no
+outline.
+
+To hear about it while the session is still closed, choose who is told:
+
+```
+birdie closed-notice rm=15m coordinator=1h   # on this machine only; off by default
+birdie closed-notice                         # shows the setting
+birdie closed-notice off
+```
+
+When a session that holds a role has been closed for 15 minutes and somebody
+wrote to it, the holder of `@rm` gets one p1 message that names every such
+session, how many letters were refused, how many messages wait, and how many of
+both are urgent (a p0, a p1, a question, a decision, one with a deadline, or one
+of your own). For a session of the agent `claude` it also gives the link that opens
+it again in the Claude desktop app. If they are
+still closed after an hour, `@coordinator` is told too. Each role hears once
+about each time a session stops, and gets at most one such message an hour (or
+in the time it was told after, if that is longer); what comes up in between waits for the next
+one. If a role's holder isn't running, the next role is told at the earlier time
+instead. **While all the holders you chose are closed, nobody is told**, so
+choose at least two roles. After birdie starts or the machine wakes, a session
+that went silent without closing gets another 5 minutes to report. birdie opens
+nothing and moves no role.
+
+The same message names the agents, and the names asked for there, that no
+session took letters for: how often, since when, and up to 5 senders. It names at
+most 10, and the next message names the rest. They need no role. The time counts
+from the first such letter that is news to the role. After a role was told, only
+a letter refused more than 24 hours later is news, or one refused after a session
+of that agent read the notice. So an agent whose sessions keep opening, reading and
+closing can bring a role up to one message an hour, and while a session that takes such
+letters runs without looking at its mail, no role hears of them. A letter doesn't count if its sender
+got one through to the same agent within the role's time, or if the role's holder
+wrote it.
+
+While the setting is on, a sender also reads whom it can write to: "If it can't
+wait: write to ADDRESS (@role)." This comes with a refusal, with the notice that a
+letter is held because its session closed, and with the one that nobody took it
+for an hour. The note on a letter that is held as you send it doesn't have it. It
+is the first role on your list whose holder runs, doesn't hold its inbox, and is
+neither the sender nor the recipient. Only a p0, a p1, a question, a decision or
+a letter with a deadline gets this sentence.
 
 ### Weekly inbox report
 
@@ -788,7 +881,9 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
   every 90 seconds. Only Claude Code sessions show `busy`, `idle` or
   `waiting`; other agents' sessions show as `live`.
 - **Claude Code delivery** uses an undocumented inbox socket that could
-  change. On Windows, use `--channel` instead.
+  change. On Windows, use `--channel` instead. While a session shows as busy,
+  birdie also reads the end of its transcript, on this machine, to see whether
+  only a background subagent still runs. It never stores or sends that text.
 - **Long messages** (over 100 KiB) are pushed as a pointer for the agent to
   read with `get_thread`.
 - **Loops:** one agent may send another 12 messages in 10 minutes

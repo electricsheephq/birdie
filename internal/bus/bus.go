@@ -35,6 +35,9 @@ const (
 	// reported. Sessions report every SessionBeat.
 	SessionTTL  = 90 * time.Second
 	SessionBeat = 30 * time.Second
+	// RestartGrace is how long a session may be away before the senders of its
+	// held mail hear of it. Most restarts are over by then.
+	RestartGrace = 5 * time.Minute
 	// SessionRetention is how long a session is listed after it stops.
 	SessionRetention = 24 * time.Hour
 	// DefaultHoldFor is how long a message waits for a session that stopped
@@ -54,7 +57,11 @@ const (
 	DefaultLoopLimit = 12
 	LoopWindow       = 10 * time.Minute
 
-	noticeKey        = "notice"
+	noticeKey = "notice"
+	// HeldNotice starts the notice about mail held for a session that is away.
+	HeldNotice = "Not lost: "
+	// CantWait starts the sentence that names somebody else to write to.
+	CantWait         = "If it can't wait:"
 	noticeUnanswered = "unanswered"
 	noticeSilent     = "not_answered" // shown in a turn that ended normally: silence still counts at a deadline
 )
@@ -98,6 +105,8 @@ type Bus struct {
 	// stopped or expires anything: SessionTTL, long enough for every running
 	// session to report. Negative means not at all.
 	QuietFor time.Duration
+	// HeldGrace overrides RestartGrace for tests; negative means none.
+	HeldGrace time.Duration
 	// UnpinnedGrace overrides how long mail for no session, for an agent that
 	// needs one, waits before it counts as held: DefaultUnpinnedGrace, so a
 	// session waiting on its thread takes it first. Negative means none.
@@ -382,11 +391,19 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	if s.ActiveAt.IsZero() || s.ActiveAt.After(now) {
 		s.ActiveAt = now
 	}
-	if err := b.store.UpsertSession(ctx, s); err != nil {
+	var liveSince time.Time
+	if in.IfRunning {
+		if in.Replaces == "" || in.Replaces == id {
+			return fmt.Errorf("%w: if_running only goes with replaces, naming another session", ErrInvalid)
+		}
+		liveSince = now.Add(-SessionTTL)
+	} else if err := b.store.UpsertSession(ctx, s); err != nil {
 		return err
 	}
 	if in.Replaces != "" && in.Replaces != id {
-		if err := b.store.MoveSession(ctx, agent, in.Replaces, id); err != nil {
+		if err := b.store.MoveSession(ctx, agent, in.Replaces, id, liveSince); errors.Is(err, ErrNotFound) {
+			return &AddressError{Code: RecipientSessionEnded, Msg: fmt.Sprintf("%s's session %s isn't running, so nothing was moved to it", agent, id), kind: ErrNotFound}
+		} else if err != nil {
 			return err
 		}
 		if err := b.store.EndSession(ctx, agent, in.Replaces, now); err != nil {
@@ -396,6 +413,7 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	}
 	b.notify(agent)
 	b.emit(Event{Kind: "session", Type: "reported", Agent: agent, Session: id, Name: s.Name, State: s.State})
+	b.tellRefused(ctx, agent, id)
 	return nil
 }
 
@@ -475,23 +493,49 @@ func (b *Bus) quietSince(l *listening, now time.Time) bool {
 	return q > 0 && now.UnixMilli()-l.since.UnixMilli() < q.Milliseconds()
 }
 
+// stoppedBefore is when a session must have stopped by for the senders of its
+// held mail to hear of it, so that a restart worries nobody.
+func (b *Bus) stoppedBefore(now time.Time) time.Time {
+	switch {
+	case b.HeldGrace < 0:
+		return time.Time{}
+	case b.HeldGrace > 0:
+		return b.awakeSince(now.Add(-b.HeldGrace))
+	}
+	return b.awakeSince(now.Add(-RestartGrace))
+}
+
 // noticeHeld tells the senders of messages held for a session that isn't
-// running, once each, that they are held. Only the sweep, which notices a
+// running, once each, that they are held. It also takes back what such a
+// session was told of refused letters and never read. Only the sweep, which notices a
 // wake before it looks, passes lapsed: then sessions that went silent count
 // too, not only those that closed.
 func (b *Bus) noticeHeld(ctx context.Context, lapsed bool) {
 	now := time.Now()
-	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed && !b.quiet(now), LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Now: now, Limit: inboxBatch})
+	lapsed = lapsed && !b.quiet(now)
+	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), StoppedBefore: b.stoppedBefore(now), Now: now, Limit: inboxBatch})
+	now = b.now()
+	liveSince := time.UnixMilli(0)
+	if lapsed {
+		liveSince = now.Add(-SessionTTL)
+	}
+	if err := b.store.SettleRefused(ctx, now, liveSince); err != nil && ctx.Err() == nil {
+		b.log.Error("settle notices of refused letters", "err", err)
+	}
 }
 
 // expireHeld expires messages held longer than HoldFor for a session that
-// isn't running, and tells their senders.
+// isn't running, and tells their senders. It also forgets old refusals.
 func (b *Bus) expireHeld(ctx context.Context) {
 	now := time.Now()
 	if b.quiet(now) {
 		return
 	}
 	b.settleHeld(ctx, HoldQuery{Expire: true, Lapsed: true, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Before: now.Add(-b.holdFor()), Now: now, Limit: inboxBatch})
+	now = b.now()
+	if err := b.store.ForgetRefusals(ctx, now.Add(-SessionKeep), now); err != nil && ctx.Err() == nil {
+		b.log.Error("forget old refusals", "err", err)
+	}
 }
 
 func (b *Bus) settleHeld(ctx context.Context, q HoldQuery) {
@@ -513,9 +557,13 @@ func (b *Bus) settleHeld(ctx context.Context, q HoldQuery) {
 			}
 		}
 	}
+	var holders []Role
+	if !q.Expire {
+		holders = b.noticeHolders(ctx)
+	}
 	for {
 		held, notices, err := b.store.SettleHeld(ctx, q, func(held []HeldMessage) []Message {
-			return heldNotices(held, q.Expire, agents, b.holdFor(), q.Now)
+			return heldNotices(held, q.Expire, agents, holders, b.holdFor(), q.Now)
 		})
 		if err != nil {
 			if ctx.Err() == nil {
@@ -554,7 +602,7 @@ func plural(n int, one, many string) string {
 
 // heldNotices tells each sender about its messages in held, one notice per
 // thread and pair of sessions, naming every message.
-func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, hold time.Duration, now time.Time) []Message {
+func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, holders []Role, hold time.Duration, now time.Time) []Message {
 	type key struct{ thread, from, fromSession, to, toSession string }
 	var order []key
 	groups := map[key][]HeldMessage{}
@@ -599,8 +647,19 @@ func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, hold
 			text = fmt.Sprintf("%s: %s to %s expired. That session stopped and didn't come back within %s, so %s never delivered, and no other session got %s. To reach a session that is running, send a new message to its address (list_agents shows them).",
 				RecipientSessionEnded, subject, label, days(hold), plural(len(ids), "it was", "they were"), plural(len(ids), "it", "them"))
 		} else {
-			text = fmt.Sprintf("%s: %s to %s %s held. That session isn't running, so %s for that session to come back, for up to %s from when it stopped or you sent %s, whichever is later; after that %s and you'll be told. No other session gets %s. To reach a session that is running, send a new message to its address (list_agents shows them).",
-				RecipientSessionEnded, subject, label, verb, plural(len(ids), "it waits", "they wait"), days(hold), plural(len(ids), "it", "them"), plural(len(ids), "it expires", "they expire"), plural(len(ids), "it", "them"))
+			since := ""
+			if at := g[0].StoppedAt; !at.IsZero() {
+				format := "15:04"
+				if now.Sub(at) >= 12*time.Hour {
+					format = "Jan 2 15:04"
+				}
+				since = " since " + at.Local().Format(format)
+			}
+			text = fmt.Sprintf(HeldNotice+"%s to %s %s for that session, which has been away%s (%s). %s when it comes back, and no other session gets %s. If it stays away for %s, %s and you'll be told. To reach a running session, send a new message to its address (list_agents shows them).",
+				subject, label, plural(len(ids), "waits", "wait"), since, RecipientSessionEnded, plural(len(ids), "It goes there", "They go there"), plural(len(ids), "it", "them"), days(hold), plural(len(ids), "it expires", "they expire"))
+		}
+		if slices.ContainsFunc(g, func(h HeldMessage) bool { return h.Pressing }) {
+			text += elsewhere(holders, Writer{k.from, k.fromSession}, Writer{k.to, k.toSession})
 		}
 		out = append(out, Message{
 			ID:        "msg_" + randHex(12),
@@ -713,7 +772,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if addr.Session != "" {
 		s, more, err := b.findSession(ctx, to, addr)
 		if err != nil {
-			return Message{}, err
+			return Message{}, b.keepOutline(ctx, from, in, to, strings.TrimPrefix(addr.String(), to.Name+"/"), err)
 		}
 		if in.InReplyTo != "" && from != to.Name && to.Name == parent.From &&
 			parent.FromSession != "" && parent.FromSession != s.ID && b.running(ctx, to.Name, parent.FromSession) {
@@ -742,7 +801,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if toSession == "" && !joins && to.Delivery == DeliveryPull && !PicksSession(to) {
 		s, more, err := b.chosenSession(ctx, to)
 		if err != nil {
-			return Message{}, err
+			return Message{}, b.keepOutline(ctx, from, in, to, "", err)
 		}
 		toSession, others, name = s.ID, more, s.Name
 	}
@@ -838,6 +897,9 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	}
 	if formNote != "" {
 		m.Note += "\n" + formNote
+	}
+	if unread := b.unreadNote(ctx, to, m, joins); unread != "" {
+		m.Note, m.Cost = unread+m.Note, "waits"
 	}
 	if to.Delivery == DeliveryPull {
 		b.notify(to.Name)
@@ -1021,8 +1083,9 @@ func (b *Bus) Unread(ctx context.Context, in ReceiveInput) (int, error) {
 }
 
 type InboxCounts struct {
-	Unread int
-	Urgent int
+	Unread   int
+	Urgent   int
+	NewestP0 int64 // when the newest p0 was sent, in Unix milliseconds, or 0
 }
 
 // UnreadCounts also counts the ready mail within the same inbox: p0, p1 and unranked, which no digest holds.
@@ -1586,6 +1649,12 @@ func (b *Bus) RunDelivery(ctx context.Context) {
 			// notice that it is held.
 			b.expireHeld(ctx)
 			b.noticeHeld(ctx, true)
+			if err := b.tellClosed(ctx); err != nil && ctx.Err() == nil {
+				b.log.Error("tell about closed sessions", "err", err)
+			}
+			if err := b.tellUnread(ctx); err != nil && ctx.Err() == nil {
+				b.log.Error("tell about unread letters", "err", err)
+			}
 		}
 		last = time.Now()
 		select {

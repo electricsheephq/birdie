@@ -47,8 +47,13 @@ func TestSetupGrokAndCodexRoundTrip(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	original := "model = \"x\"\n"
 	for _, dir := range []string{".grok", ".codex"} {
-		os.MkdirAll(filepath.Join(home, dir), 0o700)
-		os.WriteFile(filepath.Join(home, dir, "config.toml"), []byte(original), 0o600)
+		// Without this file there is nothing to back up, and setup says nothing.
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, dir, "config.toml"), []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r := &setupRun{exe: "/bin/agent bus", agent: "me", stamp: "t", home: home}
 	if err := setupGrok(r); err != nil {

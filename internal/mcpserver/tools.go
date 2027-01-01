@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,7 @@ const proceedAtConsent = "Delivered at least 10 minutes before T to a client tha
 var tools = []schema{
 	{
 		"name": "send_message",
-		"description": "Message another AI agent or bot (for example Grok Bot, Claude, Codex or Grok): ask it something, hand it a task, or answer it. Returns message_id, thread_id, the effective priority and a note on when the recipient will see it. To answer a message, set in_reply_to to its message_id; to can then be left out." +
+		"description": "Message another AI agent or bot (for example Grok Bot, Claude, Codex or Grok): ask it something, hand it a task, or answer it. Returns message_id, thread_id, the effective priority and a note on when the recipient will see it, or that letters already lie there unread. To answer a message, set in_reply_to to its message_id; to can then be left out." +
 			" Set priority, and default to p3. p0 is shown as soon as the recipient can be reached: only a stop sign (data loss, a live failure, something irreversible) or a decision that blocks you and only the recipient can make. p1 is shown when the recipient's turn ends: only an answer or result it is waiting on (it asked a question, or said it is holding for it), a result it must act on (a choice, an approval, a fix), or a new task or question it must act on. p3 is held and shown in a digest within about 20 minutes: progress, heads-ups, FYI, records, measurements, and results that need nothing from the recipient, even the final result of a task it gave you. Choose a kind and add state only for status. Send one complete message, not a stream, with the evidence and what you will do next; if it needs no reply, say so in its first line. Never send acknowledgements (ok, thanks, roger, noted): silence is the acknowledgement. If the sender asked you to confirm receipt, call ack_message instead. The note in the result says when it will be seen; don't wait for it and don't resend.",
 		"inputSchema": obj([]string{"content", "kind"}, schema{
 			"to":          str("Recipient from list_agents (e.g. grok-bot), or one running session by its address from list_agents: agent/name, agent/name#id or agent/id (e.g. claude/api). Claude sessions must be addressed one by one. Optional when in_reply_to is set."),
@@ -96,6 +97,8 @@ var tools = []schema{
 		"description": "List the other AI agents and bots you can message and what each one is for. Session rows can be not running and still have held mail. A session is warm if it is running and was active in the last 50 minutes. An agent's own held count is mail waiting for a default session. A session's state, when shown, is busy, idle, or waiting for its user.",
 		"inputSchema": obj(nil, schema{}),
 	},
+	boardTool,
+	boardPostTool,
 }
 
 type callParams struct {
@@ -159,7 +162,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		// The call may be the first to name the conversation, or the first
 		// since it changed (/clear); act for the conversation making it.
-		sessionID = h.Session().ID
+		if c, ok := h.(*claudeHost); ok {
+			sessionID = c.id()
+		} else {
+			sessionID = h.Session().ID
+		}
 		if sessionID == "" && (codex == nil || !codex.unbound()) {
 			if p.Name == "hold_inbox" {
 				s.syncMu.Unlock()
@@ -219,10 +226,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		m, err = c.Send(ctx, bus.SendInput{To: a.To, Content: a.Content, InReplyTo: a.InReplyTo, ThreadID: a.ThreadID,
 			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
-			// A later wait_for_reply is for the answer to this, not what came before.
-			s.waitMu.Lock()
-			delete(s.shown, m.ThreadID)
-			s.waitMu.Unlock()
+			s.sentOn(m.ThreadID)
 			if a.InReplyTo != "" {
 				codex.hintRead(sessionID, m.ThreadID)
 			}
@@ -374,6 +378,30 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		var agents []bus.Agent
 		agents, err = s.c.Agents(ctx)
 		out = map[string]any{"you": s.name, "agents": agents}
+	case "board":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
+		text, err := s.readBoard(ctx, p.Arguments)
+		return s.boardAnswer(ctx, text, err), nil
+	case "board_post":
+		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
+		defer cancel()
+		// A subagent writes for its main chat, as its messages do: a post keeps
+		// its writer. The main chat's own bridge reports that session.
+		writer := sessionID
+		if codex != nil {
+			writer = cmp.Or(codex.mainChat(p.Meta, sessionID), sessionID)
+		}
+		if codex != nil && writer == "" {
+			return toolText("Waiting for Codex to identify this conversation.", true), nil
+		}
+		if writer == sessionID {
+			if err := s.boardSession(ctx, sessionID, *shownIn); err != nil {
+				return toolText(err.Error(), true), nil
+			}
+		}
+		text, err := s.postToBoard(ctx, p.Arguments, writer)
+		return s.boardAnswer(ctx, text, err), nil
 	default:
 		return nil, &rpcError{-32602, "unknown tool: " + p.Name}
 	}
@@ -461,6 +489,16 @@ func toolMessages(msgs []bus.Message) []toolMessage {
 		out[i].Meta = meta
 	}
 	return out
+}
+
+// sentOn forgets what was shown on threads: a later wait_for_reply is for the
+// answer to what was just sent there, not what came before.
+func (s *Server) sentOn(threads ...string) {
+	s.waitMu.Lock()
+	defer s.waitMu.Unlock()
+	for _, thread := range threads {
+		delete(s.shown, thread)
+	}
 }
 
 // unreadNotice tells a session that can't be pushed to that mail is waiting.

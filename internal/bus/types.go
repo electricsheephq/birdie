@@ -54,7 +54,7 @@ const (
 	// What a session is doing, when its agent says. Most agents don't, and
 	// their sessions have no state.
 	StateBusy    = "busy"    // working on a turn
-	StateIdle    = "idle"    // finished, until its user types again
+	StateIdle    = "idle"    // finished, until its user types again; a background subagent may still work
 	StateWaiting = "waiting" // stopped mid-turn until its user answers, as at a permission prompt
 )
 
@@ -241,6 +241,10 @@ type SessionInput struct {
 	// Replaces is a stand-in id the same conversation reported before its real
 	// one was known. What was pinned to it moves to this session.
 	Replaces string `json:"replaces,omitempty"`
+	// IfRunning is for a report by someone other than the session: it only does
+	// the move above, and is refused if the session isn't running. A report
+	// without it makes the session count as running.
+	IfRunning bool `json:"if_running,omitempty"`
 }
 
 const MaxAckNote = 200
@@ -394,6 +398,8 @@ type Outbound struct {
 
 type Store interface {
 	BoardStore
+	RefusalStore
+	UnreadStore
 	GetState(ctx context.Context, key string) (string, error)
 	CreateAgent(ctx context.Context, a Agent) error
 	DeleteAgent(ctx context.Context, name string) error
@@ -475,8 +481,9 @@ type Store interface {
 	// bytes for event previews, and Meta is omitted. build must not use the store.
 	SettleHeld(ctx context.Context, q HoldQuery, build func([]HeldMessage) []Message) ([]HeldMessage, []Message, error)
 	// MoveSession points everything that names agent's session from at the
-	// session to instead.
-	MoveSession(ctx context.Context, agent, from, to string) error
+	// session to instead. With liveSince set, it does nothing and returns
+	// ErrNotFound unless to has been seen since then and hasn't closed.
+	MoveSession(ctx context.Context, agent, from, to string, liveSince time.Time) error
 	// SetSessionPullOnly turns pull-only on or off for one of agent's
 	// sessions. ErrNotFound if birdie doesn't know it.
 	SetSessionPullOnly(ctx context.Context, agent, id string, on bool) error
@@ -519,6 +526,10 @@ type HoldQuery struct {
 	// UnpinnedBefore, if set, holds such mail only once it was sent before
 	// this, so a session already waiting on its thread takes it first.
 	UnpinnedBefore time.Time
+	// StoppedBefore, if set, leaves out mail whose session stopped after this:
+	// it may only be restarting. The sender of a p0 or of a message with a
+	// deadline hears at once all the same.
+	StoppedBefore time.Time
 	// Expire picks messages to expire: held since before Before, counted from
 	// when they were sent or their session stopped, whichever is later; mail
 	// for no session counts from when its sender was told it is held.
@@ -537,4 +548,9 @@ type HoldQuery struct {
 type HeldMessage struct {
 	Message
 	SessionName string
+	// StoppedAt is when that session ended or last reported, zero without one.
+	StoppedAt time.Time
+	// Pressing: the letter may not be able to wait. It is a p0 or p1, asks
+	// something, or has a deadline.
+	Pressing bool
 }

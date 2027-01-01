@@ -106,7 +106,7 @@ func (s *Server) sampleHint(ctx context.Context, h *codexHost, id string, conv u
 	} else {
 		poll, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 		defer cancel()
-		n, err = s.c.Urgent(poll)
+		n, _, err = s.c.Urgent(poll)
 	}
 	if err != nil || n < 0 {
 		if !l.sampled.IsZero() && h.pair != nil {

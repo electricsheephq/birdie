@@ -149,6 +149,8 @@ type claudeHost struct {
 	// failingSince is when reads started failing one after another, each
 	// soon after the last (lastFailure), since the last whole read.
 	failingSince, lastFailure time.Time
+	// transcript is where conversation transcriptOf's transcript was found.
+	transcript, transcriptOf string
 }
 
 // registryGrace is how long whole reads of the registry may fail before the
@@ -238,7 +240,13 @@ func (h *claudeHost) conversation() (string, error) {
 
 func (h *claudeHost) Session() SessionInfo {
 	e, ok, _ := h.entry()
-	return h.info(e, ok)
+	return h.info(h.settled(e), ok)
+}
+
+// id is Session's ID, without a look at the transcript.
+func (h *claudeHost) id() string {
+	e, ok, _ := h.entry()
+	return h.info(e, ok).ID
 }
 
 // info is the session as registry entry e describes it.
@@ -299,7 +307,7 @@ func (h *claudeHost) position() (string, error) {
 	if !sure {
 		return "", errUnsure
 	}
-	switch e.Status {
+	switch h.settled(e).Status {
 	case "idle":
 		return bus.Boundary, nil
 	case "busy", "waiting":
@@ -353,7 +361,7 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	// Positioned claims put P0 first. A P0 batch is allowed at either
 	// position, even if the recipient started a turn after the claim.
 	p0 := len(msgs) > 0 && msgs[0].Priority == "p0"
-	if at == bus.Boundary && !p0 && (e.Status == "busy" || e.Status == "waiting") {
+	if at == bus.Boundary && !p0 && (h.settled(e).Status == "busy" || e.Status == "waiting") {
 		shown = nil
 		kept := text[:0]
 		for i, m := range msgs {
@@ -524,15 +532,21 @@ type codexHost struct {
 	mu     sync.Mutex
 	thread string
 
-	root   string             // unbound: the chat whose subagent made the last call
-	retry  backoff            // after a failed queue or read, until a read works
-	urgent map[string]backoff // p0s whose push failed, by message id
-	seen   int                // urgent mail that isn't news (see news)
+	root     string             // unbound: the chat whose subagent made the last call
+	mains    map[string]string  // the main chat of each subagent that made a call
+	retry    backoff            // after a failed queue or read, until a read works
+	urgent   map[string]backoff // p0s whose push failed, by message id
+	seen     int                // urgent mail that isn't news (see news)
+	newestP0 int64              // when the newest p0 claimed was sent
 }
 
 func (h *codexHost) current() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.currentLocked()
+}
+
+func (h *codexHost) currentLocked() string {
 	if h.neutral || h.thread != "" {
 		return h.thread
 	}
@@ -623,13 +637,14 @@ func (h *codexHost) pushClaim(ctx context.Context, session, _ string, msgs []bus
 
 // After sizing the frame, fold only authenticated, temporary offline notices.
 // Every original stays in thread history. Never fold expired or failed mail,
-// reports from peers, a missing default, or messages outside the fitting prefix.
+// reports from peers, a missing default, messages outside the fitting prefix, or
+// a notice that tells the sender of an urgent letter whom else to write to.
 func codexFrame(msgs []bus.Message, text []string) string {
 	parts := make([]string, 0, len(text))
 	held := 0
 	for i, m := range msgs {
 		if bus.IsSystemSender(m.From) && m.Meta["notice"] == "held" && m.Meta["messages"] != "" &&
-			!m.Digest && m.Priority != "p0" && strings.HasPrefix(m.Content, bus.RecipientSessionEnded+":") {
+			!m.Digest && m.Priority != "p0" && !strings.Contains(m.Content, bus.CantWait) && (strings.HasPrefix(m.Content, bus.HeldNotice) || strings.HasPrefix(m.Content, bus.RecipientSessionEnded+":")) {
 			held += 1 + strings.Count(m.Meta["messages"], ",")
 			continue
 		}
@@ -671,28 +686,70 @@ func (h *codexHost) queue(ctx context.Context, session, text string) error {
 	return nil
 }
 
-func (h *codexHost) Observe(meta json.RawMessage) {
-	id, sub := codexConversation(meta)
+func (h *codexHost) Observe(meta json.RawMessage) { h.bind(meta, false) }
+
+// bind makes the bridge serve the conversation that made a call. A hook can be
+// late, so it doesn't switch a bridge that a call has bound to another one, and
+// bind returns false. It can still tell that the bridge is a subagent's, if that
+// was bound by its own thread id. Calls overlap, so all of this is one step.
+func (h *codexHost) bind(meta json.RawMessage, hook bool) bool {
+	id, thread, sub := codexCaller(meta)
 	if id == "" {
-		return
+		return false
 	}
-	cur := h.current()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if hook && h.thread != "" && h.thread != id && !(sub && h.thread == thread) {
+		return false
+	}
 	// A subagent can use its root chat's bridge. On a bridge of its own it must
 	// not bind, also when a call named only its own thread before: two bridges
 	// would remind one chat, and the first to exit end it.
 	h.root = ""
-	if sub && cur != id {
+	switch session, _ := codexIDs(meta); {
+	case sub && h.mains == nil:
+		h.mains = map[string]string{thread: id}
+	case sub:
+		h.mains[thread] = id
+	case session != "":
+		delete(h.mains, id) // it says that it is a main chat
+	}
+	if sub && h.currentLocked() != id {
 		h.root = id
 	} else {
 		h.thread = id
 	}
+	return true
+}
+
+// mainChat is the main chat a call belongs to: the one it names, else that of
+// the subagent it names, else of the subagent this bridge serves as session.
+// It is "" if none is known.
+func (h *codexHost) mainChat(meta json.RawMessage, session string) string {
+	main, thread := codexIDs(meta)
+	if main != "" {
+		return main
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mains[cmp.Or(thread, session)]
 }
 
 // codexConversation is the root conversation that made a call, and whether the
 // call came from one of its subagents, whose thread id differs.
 func codexConversation(meta json.RawMessage) (id string, sub bool) {
+	id, _, sub = codexCaller(meta)
+	return id, sub
+}
+
+// codexCaller is codexConversation with the thread that made the call.
+func codexCaller(meta json.RawMessage) (id, thread string, sub bool) {
+	session, thread := codexIDs(meta)
+	return cmp.Or(session, thread), thread, session != "" && thread != "" && session != thread
+}
+
+// codexIDs is what a call says about itself; either can be missing.
+func codexIDs(meta json.RawMessage) (session, thread string) {
 	var m struct {
 		Turn struct {
 			SessionID string `json:"session_id"`
@@ -702,10 +759,9 @@ func codexConversation(meta json.RawMessage) (id string, sub bool) {
 		ThreadID  string `json:"threadId"`
 	}
 	if json.Unmarshal(meta, &m) != nil {
-		return "", false
+		return "", ""
 	}
-	session, thread := cmp.Or(m.Turn.SessionID, m.SessionID), cmp.Or(m.Turn.ThreadID, m.ThreadID)
-	return cmp.Or(session, thread), session != "" && thread != "" && session != thread
+	return cmp.Or(m.Turn.SessionID, m.SessionID), cmp.Or(m.Turn.ThreadID, m.ThreadID)
 }
 
 // GrokHooksPath is where `birdie setup grok` puts its hooks.

@@ -47,6 +47,7 @@ func TestLegacyBareMailIsHeldThenExpiresOrReachesTheChosenSession(t *testing.T) 
 			} {
 				m.ThreadID, m.From, m.FromSession, m.To = "legacy", "bot", "sender", "claude"
 				m.Content, m.Status = "before the upgrade", bus.StatusQueued
+				m.Priority = "p3" // so no notice says that it lies unread
 				if err := st.InsertMessage(ctx, m); err != nil {
 					t.Fatal(err)
 				}
@@ -60,7 +61,7 @@ func TestLegacyBareMailIsHeldThenExpiresOrReachesTheChosenSession(t *testing.T) 
 				{ID: "read", ThreadID: "read", From: "bot", FromSession: "sender", To: "claude", Status: bus.StatusDelivered, CreatedAt: now.Add(-3 * time.Hour)},
 				{ID: "followup", ThreadID: "read", From: "bot", FromSession: "sender", To: "claude", Status: bus.StatusQueued, CreatedAt: now.Add(-2 * time.Hour)},
 			} {
-				m.Content = "a thread claude knows"
+				m.Content, m.Priority = "a thread claude knows", "p3"
 				if err := st.InsertMessage(ctx, m); err != nil {
 					t.Fatal(err)
 				}

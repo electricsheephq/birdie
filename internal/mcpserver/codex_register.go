@@ -29,13 +29,9 @@ func (s *Server) registerCodex(ctx context.Context, p callParams) any {
 	}
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	h.mu.Lock()
-	if h.thread != "" && h.thread != id {
-		h.mu.Unlock()
+	if !h.bind(p.Meta, true) {
 		return toolText("This bridge is already serving another conversation.", true)
 	}
-	h.mu.Unlock()
-	h.Observe(p.Meta)
 	if h.unbound() {
 		s.syncSessionLocked(ctx, h)
 		return toolText("{}", false) // the main chat gets the messages
