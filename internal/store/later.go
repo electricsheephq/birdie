@@ -63,7 +63,7 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, now time.Time, chan
 				`+answered("m.id", "m.taken_by")+`,
 				EXISTS (SELECT 1 FROM messages m WHERE m.id = z.notice_id AND `+waiting+`),
 				NOT EXISTS (SELECT 1 FROM sessions WHERE agent = m.recipient AND id = m.taken_by AND ended_at = 0 AND last_seen >= ?),
-				EXISTS (SELECT 1 FROM messages f WHERE f.recipient = m.recipient AND f.status = 'claimed' AND f.lease_until > ? AND f.folded_into IN (m.id, z.notice_id)),
+				EXISTS (SELECT 1 FROM messages f WHERE f.recipient = m.recipient AND f.status = 'claimed' AND f.lease_until > ? AND f.folded_into IN (m.id, NULLIF(z.notice_id, ''))),
 				COALESCE(z.number, 0), COALESCE(z.slept_at, 0), COALESCE(z.wake_at, 0), COALESCE(z.woke_at, 0), COALESCE(z.notice_id, ''), COALESCE(z.told, 0), COALESCE(z.refused, 0)
 			FROM messages m LEFT JOIN sleeps z ON z.message_id = m.id WHERE m.id = ? ORDER BY z.number DESC LIMIT 1`, now.UnixMilli(), now.Add(-bus.SessionTTL).UnixMilli(), now.UnixMilli(), id).
 			Scan(&l.FromName, &l.Answered, &l.Queued, &l.Gone, &l.Shared, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told, &l.Refused); err != nil {

@@ -153,7 +153,7 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 	var text string
 	var refused error // stored, unlike the other refusals
 	var settled Message
-	err := b.changeSleep(ctx, id, func(l *Sleep) (*Message, error) {
+	err := b.changeSleep(ctx, id, now, func(l *Sleep) (*Message, error) {
 		// Hermes keeps a letter claimed during the turn that shows it.
 		shown := slices.Contains([]string{StatusClaimed, StatusDelivered, StatusReplied}, l.state(now))
 		if l.To != agent || l.Trace.TakenBy != session || !shown {
@@ -209,10 +209,10 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 }
 
 // changeSleep changes a letter's sleep and sends the notice change returns. It
-// does nothing if the letter never slept and change doesn't put it to sleep.
-func (b *Bus) changeSleep(ctx context.Context, id string, change func(*Sleep) (*Message, error)) error {
+// does nothing if the letter never slept and change doesn't put it to sleep. now
+// is the time that change goes by: a claim must not run out between the two.
+func (b *Bus) changeSleep(ctx context.Context, id string, now time.Time, change func(*Sleep) (*Message, error)) error {
 	var notice *Message
-	now := b.now()
 	err := b.store.ChangeSleep(ctx, id, now, func(l *Sleep) (m *Message, err error) {
 		if notice, err = change(l); err == nil && l.Number == 0 {
 			err = errNeverSlept
@@ -238,9 +238,10 @@ func (b *Bus) dropReminders(ctx context.Context, m Message) {
 	// The answer is stored already, so its sender going away changes nothing.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	ids, err := b.store.QueuedReminders(ctx, m.InReplyTo, b.now())
+	now := b.now()
+	ids, err := b.store.QueuedReminders(ctx, m.InReplyTo, now)
 	for _, id := range ids {
-		err = errors.Join(err, b.changeSleep(ctx, id, func(l *Sleep) (*Message, error) {
+		err = errors.Join(err, b.changeSleep(ctx, id, now, func(l *Sleep) (*Message, error) {
 			if l.Answered && l.Queued {
 				l.Notice = ""
 			}
@@ -293,7 +294,7 @@ func (b *Bus) wakeLetters(ctx context.Context) error {
 	future := now.Add(clockSlack)
 	ids, err := b.store.DueSleeps(ctx, now, future)
 	for _, id := range ids { // each on its own, so one that fails doesn't keep the others asleep
-		err = errors.Join(err, b.changeSleep(ctx, id, func(l *Sleep) (*Message, error) {
+		err = errors.Join(err, b.changeSleep(ctx, id, now, func(l *Sleep) (*Message, error) {
 			if !l.WokeAt.IsZero() || (l.WakeAt.After(now) && !l.SleptAt.After(future)) {
 				return nil, nil // its reader has just changed the time
 			}
@@ -317,7 +318,7 @@ func (b *Bus) tellSlept(ctx context.Context) error {
 	}
 	idle, err := b.store.IdleReminders(ctx, now, now.Add(-SessionTTL))
 	for _, found := range idle {
-		err = errors.Join(err, b.changeSleep(ctx, found.ID, func(l *Sleep) (*Message, error) {
+		err = errors.Join(err, b.changeSleep(ctx, found.ID, now, func(l *Sleep) (*Message, error) {
 			switch { // all of it can have changed since
 			case l.Notice != found.Notice || !l.Queued:
 				return nil, nil

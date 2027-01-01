@@ -955,6 +955,65 @@ func TestWhatIsFoldedIntoALetterOnItsWayIsNotLost(t *testing.T) {
 	}
 }
 
+// A lease can run out while Later works. Its two looks at the claim must agree,
+// or the folded letters are settled as if their reader had them.
+func TestAClaimThatRunsOutMeanwhileLosesNothing(t *testing.T) {
+	s := newDesk(t)
+	if err := s.st.SetAgentConfig(t.Context(), "bob", "triage", "on"); err != nil {
+		t.Fatal(err)
+	}
+	thread, lead := "", bus.Message{}
+	for i := range 13 {
+		in := bus.SendInput{To: "bob/b1", FromSession: "a1", ThreadID: thread, Priority: "p3", Kind: "fyi", Content: fmt.Sprint("news ", i)}
+		if i == 12 {
+			in.Priority = "p1"
+		}
+		var err error
+		if lead, err = s.b.Send(t.Context(), "alice", in); err != nil {
+			t.Fatal(err)
+		}
+		thread = lead.ThreadID
+	}
+	s.pass(21*time.Minute, "bob/b1", "alice/a1")
+	in := bus.ReceiveInput{Agent: "bob", Session: "b1", Push: true, At: bus.Turn, Triage: true, Lease: time.Minute}
+	got, err := s.b.ReceiveFor(t.Context(), in)
+	i := slices.IndexFunc(got, func(m bus.Message) bool { return m.ID == lead.ID })
+	if err != nil || i < 0 || got[i].More == 0 {
+		t.Fatalf("nothing is folded: %+v, %v", got, err)
+	}
+	ends, calls := time.UnixMilli(got[i].LeaseUntil), 0
+	s.b.Now = func() time.Time {
+		if calls++; calls == 1 {
+			return ends.Add(-time.Millisecond)
+		}
+		return ends.Add(time.Millisecond)
+	}
+	s.refused(lead.ID, forMinutes(20), bus.ErrInvalid, "try again in a minute")
+	s.b.Now = func() time.Time { return s.now }
+	s.now = ends.Add(time.Minute)
+	s.open("bob/b1", "alice/a1")
+	in.Triage = false
+	again, err := s.b.ReceiveFor(t.Context(), in)
+	if err != nil || len(again) != 13 {
+		t.Fatalf("%d of 13 came again, %v", len(again), err)
+	}
+}
+
+// What is on its way to another session has nothing to do with this letter.
+func TestAnotherSessionsMailDoesNotHoldUpANewTime(t *testing.T) {
+	s := newDesk(t)
+	s.open("bob/b2")
+	m := s.given(bus.SendInput{})
+	s.sleep(m.ID, forMinutes(60), "sleep 1 of 2")
+	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b2", FromSession: "a1", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(t, s.b, "bob", "b2"); len(got) != 1 { // claimed, not confirmed
+		t.Fatalf("the other session got %+v", got)
+	}
+	s.sleep(m.ID, forMinutes(20), "It sleeps until "+s.clock(20*time.Minute))
+}
+
 func TestAReminderGoesOnlyToTheSessionThatPutTheLetterAside(t *testing.T) {
 	s := newDesk(t)
 	picksSession(t, s.st, "bob")
