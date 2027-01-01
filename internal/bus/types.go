@@ -84,6 +84,9 @@ type Agent struct {
 	// Held counts waiting unpinned mail with no default session to take it.
 	Held         int    `json:"held,omitempty"`
 	DeliveryNote string `json:"delivery_note,omitempty"`
+	// PicksSession is PicksSession of a pull agent, on agent listings. An
+	// older daemon doesn't say.
+	PicksSession *bool `json:"picks_session,omitempty"`
 }
 
 // defaultLabels names the agents birdie adds by default, for agents added
@@ -182,6 +185,12 @@ type Session struct {
 	Agent string `json:"agent"`
 	// Name is how other agents address it: agent/name.
 	Name string `json:"name,omitempty"`
+	// GivenName and About are what the session says of itself (see
+	// Bus.Introduce). It can be addressed by GivenName as by Name, but the
+	// default and the settings of a session name go by Name alone, so that
+	// introducing itself changes no delivery.
+	GivenName string `json:"given_name,omitempty"`
+	About     string `json:"about,omitempty"`
 	// Address reaches only this session, as agent/name#id or agent/id. It is
 	// set on lists of an agent's sessions, not stored.
 	Address string `json:"address,omitempty"`
@@ -221,6 +230,9 @@ func (s Session) cacheWarm(now time.Time) bool {
 	return s.ActiveAt.UnixMilli() >= now.Add(-CacheIdle).UnixMilli()
 }
 
+// called reports whether agent/name can mean this session.
+func (s Session) called(name string) bool { return name == s.Name || name == s.GivenName }
+
 // StoppedAt is when a session that isn't running stopped: when it closed, or
 // when it last reported.
 func (s Session) StoppedAt() time.Time {
@@ -241,6 +253,10 @@ type SessionInput struct {
 	// Replaces is a stand-in id the same conversation reported before its real
 	// one was known. What was pinned to it moves to this session.
 	Replaces string `json:"replaces,omitempty"`
+	// Follows is the conversation that this one took over from in the same
+	// program (/clear). What that one said of itself goes on if birdie hears of
+	// this session for the first time.
+	Follows string `json:"follows,omitempty"`
 	// IfRunning is for a report by someone other than the session: it only does
 	// the move above, and is refused if the session isn't running. A report
 	// without it makes the session count as running.
@@ -471,6 +487,8 @@ type Store interface {
 	UpsertSession(ctx context.Context, s Session) error
 	GetSession(ctx context.Context, agent, id string) (Session, error)
 	SetSessionHold(ctx context.Context, agent, id string, until time.Time, clear bool) (Session, error)
+	// SetIntroduction stores what a session says of itself.
+	SetIntroduction(ctx context.Context, agent, id, name, about string) (Session, error)
 	// EndSession records that a session closed. Until it reports again, it no
 	// longer counts as running.
 	EndSession(ctx context.Context, agent, id string, at time.Time) error

@@ -64,6 +64,8 @@ type Role struct {
 	// whether its holder is running now.
 	SessionName string `json:"session_name,omitempty"`
 	Here        bool   `json:"here"`
+	// About says what the role is for, in the owner's words.
+	About string `json:"about,omitempty"`
 	// hold is until when its session holds its inbox.
 	hold time.Time
 }
@@ -325,8 +327,9 @@ func boardAccess(a Agent) error {
 }
 
 // SetRole binds a role to the agent and the one session that address names
-// right now. Only the machine's own command calls it; no API route does.
-func (b *Bus) SetRole(ctx context.Context, name, address string) (Role, error) {
+// right now. about says what the role is for; without it, an existing text
+// stays. Only the machine's own command calls it; no API route does.
+func (b *Bus) SetRole(ctx context.Context, name, address string, about ...string) (Role, error) {
 	name = strings.TrimPrefix(name, "@")
 	if !rolePattern.MatchString(name) {
 		return Role{}, fmt.Errorf("%w: bad role name %q (lowercase letters, digits, . _ -, ending in a letter or digit)", ErrInvalid, name)
@@ -366,6 +369,15 @@ func (b *Bus) SetRole(ctx context.Context, name, address string) (Role, error) {
 		r.Session = s.ID
 	} else if addr.Session != "" {
 		return Role{}, fmt.Errorf("%w: %s has no sessions; give its name alone", ErrInvalid, a.Name)
+	}
+	if len(about) > 0 {
+		if r.About, err = line("about", about[0], maxAbout); err != nil {
+			return Role{}, err
+		}
+	} else if roles, err := b.store.Roles(ctx); err != nil {
+		return Role{}, err
+	} else if old, ok := findRole(roles, name); ok {
+		r.About = old.About
 	}
 	if err := b.store.SetRole(ctx, r); err != nil {
 		return Role{}, err

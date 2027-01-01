@@ -18,11 +18,17 @@ func (b *Bus) UnrankedTarget(ctx context.Context, a Agent, addr Address) (string
 	if err != nil {
 		return "", nil, err
 	}
+	if addr.ID == "" && !slices.ContainsFunc(recent, func(s Session) bool { return s.Name == addr.Session }) {
+		// Settings go by the name a session reports, not by one it gave itself.
+		if i := slices.IndexFunc(recent, func(s Session) bool { return s.GivenName == addr.Session }); i >= 0 {
+			addr.Session = recent[i].ID
+		}
+	}
 	name := addr.Session
 	for _, s := range recent {
 		matchesID := s.ID == addr.Session
 		if addr.ID != "" {
-			matchesID = s.ID == addr.ID && s.Name == addr.Session
+			matchesID = s.ID == addr.ID && s.called(addr.Session)
 		}
 		if matchesID {
 			if s.Name == "" {
@@ -194,9 +200,9 @@ func (b *Bus) findSession(ctx context.Context, to Agent, addr Address) (Session,
 	}
 	matches := func(s Session) bool {
 		if addr.ID != "" {
-			return s.Name == addr.Session && strings.HasPrefix(s.ID, addr.ID)
+			return s.called(addr.Session) && strings.HasPrefix(s.ID, addr.ID)
 		}
-		return s.Name == addr.Session
+		return s.called(addr.Session)
 	}
 	// A whole id, alone or after a name, names one session. A session that
 	// isn't running is never swapped for one whose id merely starts the same.
@@ -208,7 +214,7 @@ func (b *Bus) findSession(ctx context.Context, to Agent, addr Address) (Session,
 		if s.ID != whole {
 			continue
 		}
-		if addr.ID != "" && s.Name != addr.Session {
+		if addr.ID != "" && !s.called(addr.Session) {
 			return fail(RecipientNotFound, fmt.Sprintf("%s has no session %s: %s is the id of %s", to.DisplayName(), addr, addr.ID, addressOf(to, s)))
 		}
 		// A whole id can only mean this session, so one that may still be

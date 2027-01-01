@@ -310,7 +310,11 @@ func printRoles(w io.Writer, roles []bus.Role, now time.Time) {
 		return
 	}
 	for _, r := range roles {
-		fmt.Fprintf(w, "@%s · %s · %s · set %s\n", r.Name, roleAddress(r), show.HereOrAway(r), ago(now, r.SetAt))
+		about := ""
+		if r.About != "" {
+			about = " · " + printable(r.About, false)
+		}
+		fmt.Fprintf(w, "@%s · %s · %s · set %s%s\n", r.Name, roleAddress(r), show.HereOrAway(r), ago(now, r.SetAt), about)
 	}
 }
 
@@ -322,16 +326,23 @@ func roleAddress(r bus.Role) string {
 	return addr.String()
 }
 
-// roleCmd changes the roles in the database, so only this machine can.
+// roleCmd lists and changes the roles in the database, so only this machine can.
 func roleCmd(ctx context.Context, args []string, w io.Writer) error {
-	usage := errors.New("usage: birdie role set NAME ADDRESS | rm NAME [--db PATH] (birdie board roles lists them)")
+	usage := errors.New("usage: birdie role [set NAME ADDRESS [--about TEXT] | rm NAME] [--db PATH] (without set or rm it lists them)")
 	fs := flag.NewFlagSet("role", flag.ContinueOnError)
 	db := fs.String("db", defaultDB(), "SQLite database path")
+	fs.String("about", "", "what the role is for, up to 120 characters (without it, the text there is stays)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if !(len(pos) == 3 && pos[0] == "set") && !(len(pos) == 2 && pos[0] == "rm") {
+	var about []string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "about" {
+			about = []string{f.Value.String()}
+		}
+	})
+	if !(len(pos) == 3 && pos[0] == "set") && (len(about) > 0 || len(pos) > 0 && !(len(pos) == 2 && pos[0] == "rm")) {
 		return usage
 	}
 	st, err := store.Open(*db)
@@ -340,6 +351,14 @@ func roleCmd(ctx context.Context, args []string, w io.Writer) error {
 	}
 	defer st.Close()
 	b := bus.New(st, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if len(pos) == 0 {
+		roles, err := b.Roles(ctx, bus.Agent{})
+		if err != nil {
+			return err
+		}
+		printRoles(w, roles, time.Now())
+		return nil
+	}
 	if pos[0] == "rm" {
 		if err := b.RemoveRole(ctx, pos[1]); err != nil {
 			return err
@@ -347,10 +366,13 @@ func roleCmd(ctx context.Context, args []string, w io.Writer) error {
 		fmt.Fprintf(w, "removed @%s\n", strings.TrimPrefix(pos[1], "@"))
 		return nil
 	}
-	r, err := b.SetRole(ctx, pos[1], pos[2])
+	r, err := b.SetRole(ctx, pos[1], pos[2], about...)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(w, "@%s is held by %s. Only this session is rung for it; a new session needs a new birdie role set\n", r.Name, roleAddress(r))
+	if r.About != "" {
+		fmt.Fprintf(w, "The directory says what it is for: %s\n", printable(r.About, false))
+	}
 	return nil
 }

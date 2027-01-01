@@ -351,3 +351,41 @@ func TestOpeningADecisionLogFromAnEarlierBuildAddsItsAnswerColumns(t *testing.T)
 		t.Fatalf("answer columns after reopening: %d, %v", n, err)
 	}
 }
+
+func TestOpeningAnOlderDatabaseAddsWhatSessionsAndRolesSay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bus.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_, err = raw.Exec(`
+CREATE TABLE sessions (agent TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL DEFAULT '', tier TEXT NOT NULL DEFAULT 'pull',
+	active_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (agent, id));
+CREATE TABLE board_roles (name TEXT PRIMARY KEY, agent TEXT NOT NULL, session TEXT NOT NULL, set_at INTEGER NOT NULL);
+INSERT INTO sessions (agent, id, name, active_at, last_seen) VALUES ('a', 's1', 'desk', ?1, ?1);
+INSERT INTO board_roles VALUES ('lead', 'a', 's1', ?1);`, now.UnixMilli())
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"", "says"} {
+		st, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := st.GetSession(t.Context(), "a", "s1")
+		roles, rolesErr := st.Roles(t.Context())
+		if err != nil || rolesErr != nil || s.Name != "desk" || s.About != want || len(roles) != 1 || roles[0].About != want {
+			t.Errorf("session %+v, %v; roles %+v, %v; want %q", s, err, roles, rolesErr, want)
+		}
+		_, err = st.SetIntroduction(t.Context(), "a", "s1", "", "says")
+		if err == nil {
+			err = st.SetRole(t.Context(), bus.Role{Name: "lead", Agent: "a", Session: "s1", SetAt: now, About: "says"})
+		}
+		st.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}

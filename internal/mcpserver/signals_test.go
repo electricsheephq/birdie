@@ -23,7 +23,7 @@ func TestTheAgentToolDescribesWarmColdAndStoppedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := toolJSON(t, s.call("tools/call", map[string]any{"name": "list_agents"}))
+	got := toolJSON(t, s.call("tools/call", map[string]any{"name": "list_agents", "arguments": map[string]any{"full": true}}))
 	for _, item := range got["agents"].([]any) {
 		a := item.(map[string]any)
 		if a["name"] != "cursor" {
@@ -55,18 +55,19 @@ func TestTheSendToolReturnsTheDeliveryCost(t *testing.T) {
 	}
 }
 
-func TestTheAgentToolExplainsHeldMailOnStoppedRowsAndWarmth(t *testing.T) {
+func TestTheAgentToolSaysInFewWordsWhenToUseIt(t *testing.T) {
 	s, _ := setup(t, false)
 	tools := s.call("tools/list", map[string]any{})["tools"].([]any)
-	if len(tools) != 10 {
+	if len(tools) != 11 {
 		t.Fatalf("got %d tools", len(tools))
 	}
 	for _, item := range tools {
 		tool := item.(map[string]any)
 		if tool["name"] == "list_agents" {
 			desc := tool["description"].(string)
-			if !strings.Contains(desc, "not running") || !strings.Contains(desc, "held") || !strings.Contains(desc, "warm") || !strings.Contains(desc, "50 minutes") {
-				t.Errorf("list_agents description = %q", desc)
+			// 343 characters is what it had when it explained its JSON.
+			if !strings.Contains(desc, "before you write to somebody") || !strings.Contains(desc, "introduce") || len(desc) > 343 {
+				t.Errorf("list_agents description, %d characters = %q", len(desc), desc)
 			}
 			return
 		}

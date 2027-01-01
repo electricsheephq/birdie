@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -115,6 +116,7 @@ type Bus struct {
 	lastExpire    time.Time
 
 	replyMu      sync.Mutex
+	introMu      sync.Mutex
 	boardMu      sync.Mutex
 	mu           sync.Mutex
 	positions    map[[2]string]claimPosition
@@ -189,6 +191,28 @@ func (b *Bus) AgentsWithRecentSessions(ctx context.Context) ([]Agent, error) {
 	return b.listAgents(ctx, true)
 }
 
+// AgentsWithClosedSessions is Agents with all sessions that stopped in the last day.
+func (b *Bus) AgentsWithClosedSessions(ctx context.Context) ([]Agent, error) {
+	agents, err := b.Agents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	recent, err := b.AgentsWithRecentSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i, a := range agents {
+		for _, r := range recent {
+			for _, s := range r.Sessions {
+				if r.Name == a.Name && !slices.ContainsFunc(a.Sessions, func(have Session) bool { return have.ID == s.ID }) {
+					agents[i].Sessions = append(agents[i].Sessions, s)
+				}
+			}
+		}
+	}
+	return agents, nil
+}
+
 func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 	agents, err := b.store.ListAgents(ctx)
 	if err != nil {
@@ -207,6 +231,8 @@ func (b *Bus) listAgents(ctx context.Context, recent bool) ([]Agent, error) {
 		if agents[i].Delivery != DeliveryPull {
 			continue
 		}
+		picks := PicksSession(agents[i])
+		agents[i].PicksSession = &picks
 		sessions, err := b.recentSessions(ctx, agents[i], now, since)
 		if err != nil {
 			return nil, err
@@ -366,8 +392,10 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 	if in.Name != "" && !sessionPattern.MatchString(in.Name) {
 		return fmt.Errorf("%w: bad session name %q", ErrInvalid, in.Name)
 	}
-	if in.Replaces != "" && !sessionPattern.MatchString(in.Replaces) {
-		return fmt.Errorf("%w: bad session id %q", ErrInvalid, in.Replaces)
+	for _, other := range []string{in.Replaces, in.Follows} {
+		if other != "" && !sessionPattern.MatchString(other) {
+			return fmt.Errorf("%w: bad session id %q", ErrInvalid, other)
+		}
 	}
 	switch in.Tier {
 	case TierPush, TierTurn, TierPull:
@@ -397,7 +425,7 @@ func (b *Bus) ReportSession(ctx context.Context, agent, id string, in SessionInp
 			return fmt.Errorf("%w: if_running only goes with replaces, naming another session", ErrInvalid)
 		}
 		liveSince = now.Add(-SessionTTL)
-	} else if err := b.store.UpsertSession(ctx, s); err != nil {
+	} else if err := b.reportFollowing(ctx, s, in.Follows); err != nil {
 		return err
 	}
 	if in.Replaces != "" && in.Replaces != id {
@@ -1557,7 +1585,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 }
 
 // sessionLabel names one of to's sessions as people see it: by its name if
-// birdie still knows it, else by its id.
+// birdie still knows it, first by the one it gave itself, else by its id.
 func (b *Bus) sessionLabel(ctx context.Context, to Agent, id string) string {
 	return formatSessionLabel(to, id, b.recentLabelSessions(ctx, to))
 }
@@ -1573,8 +1601,8 @@ func (b *Bus) recentLabelSessions(ctx context.Context, to Agent) []Session {
 func formatSessionLabel(to Agent, id string, recent []Session) string {
 	label := to.DisplayName() + " · " + id
 	for _, s := range recent {
-		if s.ID == id && s.Name != "" {
-			label = to.DisplayName() + " · " + s.Name
+		if name := cmp.Or(s.GivenName, s.Name); s.ID == id && name != "" {
+			label = to.DisplayName() + " · " + name
 		}
 	}
 	return label

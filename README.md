@@ -618,7 +618,8 @@ birdie inbox --as NAME [--wait 30s]
 birdie thread THREAD_ID|MSG_ID [--full]
 birdie board [--repo R] [--issue N] [--owner ROLE] [--state S] [--all]
 birdie board open|set|post|decide|show|search|roles ...
-birdie role set NAME ADDRESS | rm NAME
+birdie role [set NAME ADDRESS [--about TEXT] | rm NAME]
+birdie directory [QUERY] [--all]
 birdie closed-notice [ROLE=15m ... | off]
 birdie mcp   --as NAME [--no-push] [--channel [--server-name birdie]]
 birdie hook  grok post-tool-use|stop --as NAME
@@ -649,7 +650,24 @@ to select the session name. Omit the value to read the effective setting, or
 use `inherit` for a named session to restore the agent-wide setting.
 
 MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold_inbox`, `get_thread`,
-`list_sent`, `list_agents`, `board`, `board_post`.
+`list_sent`, `list_agents`, `introduce`, `board`, `board_post`.
+
+**The directory.** `list_agents`, and `birdie directory` on this machine, say in
+one line each whom you can write to now: the address, the roles, what it is for
+and whether it is free. Holders of a role come first, then agents that take mail
+without a session, then the other running sessions. `query` keeps only the lines
+with a text in the name, role, description or folder name, `all` adds the
+sessions that closed in the last day, and `full` gives every detail as JSON.
+An answer has at most 60 lines and says how many it leaves out.
+
+- You say what a role is for: `birdie role set NAME ADDRESS --about "TEXT"`
+  (up to 120 characters). Without `--about`, the text that is there stays.
+- A session says what it is for itself, with `introduce`: `about` and, if it
+  wants, a readable `name` that others can write to. The directory marks this as
+  the session's own words. They give no right and no role, and the name changes
+  neither which session is the default nor the settings of a session name, which
+  go by the name that `birdie session list` shows. They stay after `/clear`. An
+  empty `about` takes both back.
 
 **Receipts.** `get_thread` shows each message's delivery state and, when available,
 the delivery time, recipient session and delivery method. `list_sent` shows recent
@@ -710,7 +728,7 @@ HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
 `POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,
 `GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
-`PUT /v1/sessions/{id}/hold`, and for the board `GET|POST /v1/board`,
+`PUT /v1/sessions/{id}/hold|introduction`, and for the board `GET|POST /v1/board`,
 `GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
 `POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`. With `view=text`
 the board's routes, except the roles, answer `{"text": ...}` as a tool shows it.

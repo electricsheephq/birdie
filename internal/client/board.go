@@ -16,13 +16,18 @@ var ErrNoBoard = errors.New("this birdie has no board yet; it needs a newer daem
 
 func (c *Client) board(ctx context.Context, method, path string, body, out any) error {
 	err := c.do(ctx, method, path, body, out)
-	var api *APIError
-	// The board's own "not found" says what is missing. A daemon without the
-	// route answers in plain text, which leaves only the status.
-	if errors.As(err, &api) && api.Status == http.StatusNotFound && api.Message == fmt.Sprintf("%d %s", api.Status, http.StatusText(api.Status)) {
+	if noRoute(err) {
 		return ErrNoBoard
 	}
 	return err
+}
+
+// noRoute reports whether the daemon is older than the route it was asked for.
+// Birdie's own "not found" says what is missing. A daemon without the route
+// answers in plain text, which leaves only the status.
+func noRoute(err error) bool {
+	var api *APIError
+	return errors.As(err, &api) && api.Status == http.StatusNotFound && api.Message == fmt.Sprintf("%d %s", api.Status, http.StatusText(api.Status))
 }
 
 func (c *Client) Board(ctx context.Context, f bus.BoardFilter) (bus.BoardList, error) {
