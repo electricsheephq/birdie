@@ -186,15 +186,16 @@ type Session struct {
 	// Name is how other agents address it: agent/name.
 	Name string `json:"name,omitempty"`
 	// GivenName and About are what the session says of itself (see
-	// Bus.Introduce). It can be addressed by GivenName as by Name, but the
-	// default and the settings of a session name go by Name alone, so that
-	// introducing itself changes no delivery.
+	// Bus.Introduce). They are only shown: no address, setting or default goes
+	// by the GivenName, which several sessions can have.
 	GivenName string `json:"given_name,omitempty"`
 	About     string `json:"about,omitempty"`
 	// Address reaches only this session, as agent/name#id or agent/id. It is
 	// set on lists of an agent's sessions, not stored.
 	Address string `json:"address,omitempty"`
-	Cwd     string `json:"cwd,omitempty"`
+	// ShortAddress is Address with the start of the id, for people and models.
+	ShortAddress string `json:"short_address,omitempty"`
+	Cwd          string `json:"cwd,omitempty"`
 	// Branch is the git branch checked out in Cwd, or the commit when no
 	// branch is.
 	Branch string `json:"branch,omitempty"`
@@ -219,6 +220,8 @@ type Session struct {
 	// checks, never pushed in. Its Tier then reads TierPull.
 	PullOnly  bool      `json:"pull_only,omitempty"`
 	HoldUntil time.Time `json:"hold_until,omitempty,omitzero"`
+	// Follows is SessionInput.Follows, for the store.
+	Follows string `json:"-"`
 }
 
 // Live reports whether the session counts as running at now.
@@ -229,9 +232,6 @@ func (s Session) Live(now time.Time) bool {
 func (s Session) cacheWarm(now time.Time) bool {
 	return s.ActiveAt.UnixMilli() >= now.Add(-CacheIdle).UnixMilli()
 }
-
-// called reports whether agent/name can mean this session.
-func (s Session) called(name string) bool { return name == s.Name || name == s.GivenName }
 
 // StoppedAt is when a session that isn't running stopped: when it closed, or
 // when it last reported.
@@ -254,8 +254,9 @@ type SessionInput struct {
 	// one was known. What was pinned to it moves to this session.
 	Replaces string `json:"replaces,omitempty"`
 	// Follows is the conversation that this one took over from in the same
-	// program (/clear). What that one said of itself goes on if birdie hears of
-	// this session for the first time.
+	// program (/clear). What that one said of itself goes over to this one if
+	// birdie hears of it for the first time. One that birdie knew is an earlier
+	// conversation opened again, which speaks for itself.
 	Follows string `json:"follows,omitempty"`
 	// IfRunning is for a report by someone other than the session: it only does
 	// the move above, and is refused if the session isn't running. A report
@@ -483,7 +484,8 @@ type Store interface {
 	// stopped.
 	ReleaseOutbound(ctx context.Context) error
 
-	// UpsertSession records a report from a running session.
+	// UpsertSession records a report from a running session. If it is the first
+	// one, what s.Follows said of itself goes over to it in the same step.
 	UpsertSession(ctx context.Context, s Session) error
 	GetSession(ctx context.Context, agent, id string) (Session, error)
 	SetSessionHold(ctx context.Context, agent, id string, until time.Time, clear bool) (Session, error)

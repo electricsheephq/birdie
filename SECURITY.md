@@ -44,9 +44,8 @@ trusts that machine's user account. It is not built to separate users.
   readable for every agent on the board, and its sender or its recipient can do
   that. birdie doesn't act on decisions.
 - **What a session says of itself** (`introduce`) is untrusted data, like
-  messages. The directory shows it as the session's own words. It gives no role
-  and no right, and a name that belongs to a role or to another running session
-  of that agent is refused.
+  messages. The directory shows it as the session's own words. It gives no role,
+  no right and no address. The name of a role is refused as a name.
 - **Loops:** one agent may send another 12 messages in 10 minutes
   (`serve --loop-limit`). ACP agents stop answering a thread after 10 replies
   (`agent add --max-replies`).

@@ -374,5 +374,16 @@ func roleCmd(ctx context.Context, args []string, w io.Writer) error {
 	if r.About != "" {
 		fmt.Fprintf(w, "The directory says what it is for: %s\n", printable(r.About, false))
 	}
+	agents, err := b.Agents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range agents {
+		for _, s := range a.Sessions {
+			if s.Running && (a.Name != r.Agent || s.ID != r.Session) && (strings.EqualFold(s.Name, r.Name) || strings.EqualFold(s.GivenName, r.Name)) {
+				fmt.Fprintf(w, "Warning: %s is called %s too, but doesn't hold the role; a letter to it doesn't reach the holder\n", s.Address, r.Name)
+			}
+		}
+	}
 	return nil
 }

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"birdie/internal/bus"
 )
@@ -17,8 +16,9 @@ const (
 	// Codex cuts the middle out of an answer over 10,000 bytes (see
 	// mcpserver.codexPage), and then nobody would know who is missing.
 	directoryBytes = 9000
-	addressWidth   = 30 // what comes after longer addresses isn't lined up
+	addressWidth   = 40 // what comes after longer addresses isn't lined up
 	maxDescription = 120
+	maxAway        = 400
 )
 
 // Directory says whom one can write to, and for what.
@@ -36,32 +36,36 @@ type Directory struct {
 	Now   time.Time
 }
 
-// entry is one line: a reader that can be reached, or a closed session.
+// entry is one line: a reader, or a closed session.
 type entry struct {
 	address string
 	parts   []string
+	state   string
+	texts   []string // what a query looks in, besides the address and the parts
 	closed  bool
-	held    int
+	// later is an agent that gets a letter only when a session of it starts.
+	later bool
+	held  int
 	// group puts holders of a role first, then agents, then other sessions.
 	group int
 }
 
 // Text is the directory as plain text.
 func (d Directory) Text() string {
+	d.Query = strings.ToLower(strings.TrimSpace(d.Query))
 	var open, closed []entry
-	all, waiting := 0, 0
-	d.Query = strings.TrimSpace(d.Query)
+	now, waiting := 0, 0
 	for _, a := range d.Agents {
 		for _, e := range d.entries(a) {
-			found := d.Query == "" || e.contains(d.Query)
+			if !e.closed && !e.later {
+				now++
+			}
 			switch {
+			case !d.matches(slices.Concat(e.texts, e.parts, []string{e.address})):
 			case !e.closed:
-				all++
-				if found {
-					open = append(open, e.entry)
-				}
-			case found:
-				closed = append(closed, e.entry)
+				open = append(open, e)
+			default:
+				closed = append(closed, e)
 				if e.held > 0 {
 					waiting++
 				}
@@ -71,19 +75,15 @@ func (d Directory) Text() string {
 	slices.SortStableFunc(open, func(x, y entry) int { return x.group - y.group })
 	slices.SortStableFunc(closed, func(x, y entry) int { return min(y.held, 1) - min(x.held, 1) })
 
-	query := "`" + strings.ReplaceAll(plain(d.Query), "`", "'") + "`"
-	var head string
-	switch {
-	case all == 0:
-		head = "Nobody else can be reached now."
-	case d.Query == "":
-		head = fmt.Sprintf("Write to the address on the left. %d can be reached now.", all)
-	case len(open) == 0:
-		head = fmt.Sprintf("None of the %d that can be reached now match %s.", all, query)
-	default:
-		head = fmt.Sprintf("Write to the address on the left. %d of the %d that can be reached now match %s.", len(open), all, query)
+	head := d.self()
+	if len(open) > 0 {
+		head += "Write to the address on the left. "
 	}
-	lines, size := []string{head}, len(head)
+	head += fmt.Sprintf("%d can be reached now", now)
+	if d.Query != "" {
+		head += fmt.Sprintf("; lines that match `%s`: %d", strings.ReplaceAll(bus.Plain(d.Query), "`", "'"), len(open))
+	}
+	lines, size := []string{head + "."}, len(head)
 	width := 0
 	for _, e := range slices.Concat(open, closed) {
 		width = max(width, min(len(e.address), addressWidth))
@@ -91,9 +91,9 @@ func (d Directory) Text() string {
 	left := 0
 	add := func(entries []entry) {
 		for _, e := range entries {
-			line := fmt.Sprintf("%-*s  %s", width, e.address, strings.Join(e.parts, " · "))
-			// Two lines stay free: for the closed ones, and for what is left out.
-			if left > 0 || len(lines) >= directoryLines-2 || size+len(line) > directoryBytes {
+			line := fmt.Sprintf("%-*s  %s", width, e.address, strings.Join(append(e.parts, e.state), " · "))
+			// Three lines stay free: for the closed ones, what is left out, and the roles.
+			if left > 0 || len(lines) >= directoryLines-3 || size+len(line) > directoryBytes {
 				left++
 				continue
 			}
@@ -111,6 +111,15 @@ func (d Directory) Text() string {
 	if left > 0 {
 		lines = append(lines, fmt.Sprintf("%d more are left out; %s narrows it.", left, d.words("birdie directory QUERY", "query")))
 	}
+	var away []string
+	for _, r := range d.Roles {
+		if !r.Here && d.matches([]string{"@" + r.Name, r.About, r.Agent + "/" + r.SessionName + "#" + r.Session}) {
+			away = append(away, "@"+r.Name)
+		}
+	}
+	if len(away) > 0 {
+		lines = append(lines, "Not open now: "+Clip(strings.Join(away, ", "), maxAway))
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -118,20 +127,32 @@ func (d Directory) words(command, tools string) string {
 	return Board{Tools: d.Tools}.words(command, tools)
 }
 
-// searchable is an entry with the texts a query looks in.
-type searchable struct {
-	entry
-	texts []string
+func (d Directory) matches(texts []string) bool {
+	return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(strings.ToLower(text), d.Query) })
 }
 
-func (s searchable) contains(query string) bool {
-	query = strings.ToLower(query)
-	return slices.ContainsFunc(s.texts, func(text string) bool { return strings.Contains(strings.ToLower(text), query) })
+// self tells whoever asks its own address.
+func (d Directory) self() string {
+	address := d.Self.Agent
+	if d.Self.Session != "" {
+		address = "" // unless birdie knows the session
+		for _, a := range d.Agents {
+			for _, s := range a.Sessions {
+				if a.Name == d.Self.Agent && s.ID == d.Self.Session {
+					address = sessionAddress(s)
+				}
+			}
+		}
+	}
+	if address == "" {
+		return ""
+	}
+	return "You are " + address + ". "
 }
 
 // entries are the readers of agent a.
-func (d Directory) entries(a bus.Agent) []searchable {
-	var out []searchable
+func (d Directory) entries(a bus.Agent) []entry {
+	var out []entry
 	running := 0
 	for _, s := range a.Sessions {
 		if s.Running {
@@ -142,85 +163,71 @@ func (d Directory) entries(a bus.Agent) []searchable {
 		if a.Name == d.Self.Agent && s.ID == d.Self.Session {
 			continue
 		}
-		// An agent with one session, which takes the letters for the agent
-		// alone, goes by the agent's name.
-		alone := s.Running && s.Default && running == 1 && s.GivenName == ""
-		e := d.entry(a, alone, s.ID)
-		if e.address = a.Name; !alone {
-			e.address = sessionAddress(a, s)
+		e := entry{address: sessionAddress(s), closed: !s.Running, held: s.Held, group: 2,
+			texts: []string{a.Label, a.Description, s.Name, s.Address, s.ID, filepath.Base(s.Cwd)}}
+		if s.GivenName != "" {
+			e.parts = append(e.parts, s.GivenName)
 		}
+		told := d.addRoles(&e, a.Name, s.ID)
 		if s.About != "" {
 			e.parts = append(e.parts, OfItself(s.About))
+		} else if !told && s.Running && (s.Default || running == 1) {
+			e.addDescription(a)
 		}
-		e.texts = append(e.texts, e.address, s.Name, s.GivenName, s.About, filepath.Base(s.Cwd))
-		e.closed, e.held = !s.Running, s.Held
-		e.parts = append(e.parts, d.state(s)+letters(s.Held))
+		e.state = d.state(s) + letters(s.Held)
 		out = append(out, e)
 	}
 	if running > 0 || a.Name == d.Self.Agent {
 		return out
 	}
-	state := "gets letters at once"
+	e := entry{address: a.Name, group: 1, texts: []string{a.Label, a.Description}}
+	e.state = "gets letters at once"
 	if a.Delivery == bus.DeliveryPull {
 		if picks := a.PicksSession; picks != nil && !*picks || picks == nil && !bus.PicksSession(a) {
 			return out // it takes letters only for a session that runs
 		}
-		state = "answers when it looks"
+		e.later, e.state = true, "no open session; gets it when it next checks or starts"
 	}
-	e := d.entry(a, true, "")
-	e.address, e.texts = a.Name, append(e.texts, a.Name)
-	e.parts = append(e.parts, state+letters(a.Held))
+	if !d.addRoles(&e, a.Name, "") {
+		e.addDescription(a)
+	}
+	e.state += letters(a.Held)
 	return append(out, e)
 }
 
-// entry starts the line of a's session id, or of a itself if alone: its roles
-// and what the owner says it is for.
-func (d Directory) entry(a bus.Agent, alone bool, session string) searchable {
-	e := searchable{entry: entry{group: 2}, texts: []string{a.Label}}
+// addRoles adds the roles that agent's session holds, and reports whether the
+// owner says what one of them is for.
+func (d Directory) addRoles(e *entry, agent, session string) bool {
 	var names, abouts []string
 	for _, r := range d.Roles {
-		if r.Agent == a.Name && r.Session == session {
+		if r.Agent == agent && r.Session == session {
 			names = append(names, "@"+r.Name)
 			if r.About != "" {
-				abouts = append(abouts, plain(r.About))
+				abouts = append(abouts, bus.Plain(r.About))
 			}
 		}
 	}
-	description := Clip(plain(a.Description), maxDescription)
-	if a.Name == "me" {
-		description = "the user" // its own text says "You", which a reading agent would take for itself
-	}
-	if alone {
-		e.group = 1
-		if description != "" && len(abouts) == 0 {
-			abouts = []string{description}
-		}
-		e.texts = append(e.texts, a.Description, description)
-	}
 	if len(names) > 0 {
 		e.group = 0
-		e.parts = append(e.parts, strings.Join(names, " "))
+		e.parts = append(append(e.parts, strings.Join(names, " ")), abouts...)
 	}
-	e.parts = append(e.parts, abouts...)
-	e.texts = append(e.texts, e.parts...)
-	return e
+	return len(abouts) > 0
 }
 
-// sessionAddress is the shortest address that reaches only s: by name while no
-// other running session has it, else with the whole id (see bus.Session.Address).
-func sessionAddress(a bus.Agent, s bus.Session) string {
-	name := cmp.Or(s.GivenName, s.Name)
-	if name == "" {
-		return a.Name + "/" + s.ID
+// addDescription adds what the owner says agent a is for.
+func (e *entry) addDescription(a bus.Agent) {
+	text := Clip(bus.Plain(a.Description), maxDescription)
+	if a.Name == "me" {
+		text = "the user" // its own text says "You", which a reading agent would take for itself
 	}
-	shared := slices.ContainsFunc(a.Sessions, func(o bus.Session) bool {
-		return o.ID != s.ID && (o.ID == name || o.Running && (o.Name == name || o.GivenName == name))
-	})
-	if shared || !s.Running {
-		return a.Name + "/" + name + "#" + s.ID
+	if text != "" {
+		e.parts = append(e.parts, text)
 	}
-	return a.Name + "/" + name
 }
+
+// sessionAddress names one session for good. An older daemon gives only the
+// address with the whole id.
+func sessionAddress(s bus.Session) string { return cmp.Or(s.ShortAddress, s.Address) }
 
 // state says in plain words whether s reads a letter soon.
 func (d Directory) state(s bus.Session) string {
@@ -235,6 +242,8 @@ func (d Directory) state(s bus.Session) string {
 		return "working"
 	case s.State == bus.StateWaiting:
 		return "waits for its user"
+	case s.Tier == bus.TierTurn:
+		return "sees it at its next tool call or end of turn; if idle, it waits for its user"
 	case !s.Warm:
 		idle := d.Now.Sub(s.ActiveAt)
 		asleep := fmt.Sprintf("%d min", idle/time.Minute)
@@ -242,8 +251,6 @@ func (d Directory) state(s bus.Session) string {
 			asleep = fmt.Sprintf("%d h", idle/time.Hour)
 		}
 		return "asleep for " + asleep + ", a letter costs it a cold start"
-	case s.Tier == bus.TierTurn:
-		return "reads at its next step"
 	case s.State == bus.StateIdle:
 		return "free"
 	}
@@ -262,20 +269,5 @@ func letters(held int) string {
 
 // OfItself shows what a session says of itself as its own words. As a code
 // span, no link in it works where the reader's client renders Markdown.
-func OfItself(about string) string {
-	return "says of itself: `" + strings.ReplaceAll(plain(about), "`", "'") + "`"
-}
-
-var untag = strings.NewReplacer("<birdie-message", "<_birdie-message", "</birdie-message", "</_birdie-message")
-
-// plain is a text somebody wrote, on one line, without control or invisible
-// characters and without birdie's own tag.
-func plain(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && !unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
-			return -1
-		}
-		return r
-	}, s)
-	return untag.Replace(strings.Join(strings.Fields(s), " "))
-}
+// Bus.Introduce cleaned the text.
+func OfItself(about string) string { return "says of itself: `" + about + "`" }

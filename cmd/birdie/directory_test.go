@@ -60,7 +60,7 @@ func TestWhoeverIsInTheDirectoryGetsTheLetter(t *testing.T) {
 	wantText(t, m.run([]string{"BIRDIE_NAME=bob"}, "board", "roles"), "@guide", "writes the guide")
 
 	directory := bob.says("list_agents", nil)
-	wantText(t, directory, "4 can be reached now", "says of itself: `measures how fast the room is`")
+	wantText(t, directory, "3 can be reached now", "says of itself: `measures how fast the room is`")
 	carol := m.client("carol", "")
 	for text, read := range map[string]func() string{
 		"measures how fast":         func() string { return speed.says("check_inbox", nil) },
@@ -75,12 +75,16 @@ func TestWhoeverIsInTheDirectoryGetsTheLetter(t *testing.T) {
 		}
 	}
 
+	// Another session called like the role is no holder, and the owner hears so.
+	m.report(nameless, "a-other", "Guide")
+	wantText(t, m.run(nil, "role", "set", "guide", "alice/a-nameless"), "Warning: alice/Guide#a-other is called guide too")
+
 	// The command prints the same lines, and lists whoever asked the tool too.
 	shown := m.run(nil, "directory")
 	for _, line := range strings.Split(directory, "\n")[1:] {
 		wantText(t, shown, strings.Join(strings.Fields(line)[1:], " "))
 	}
-	wantText(t, shown, "5 can be reached now", "bob")
+	wantText(t, shown, "5 can be reached now", "bob/")
 	if one := m.run(nil, "directory", "FURNITURE"); strings.Count(one, "\n") != 2 {
 		t.Errorf("directory FURNITURE:\n%s", one)
 	}
@@ -107,22 +111,28 @@ func TestTheDirectoryAcrossVersions(t *testing.T) {
 	m.run(nil, "agent", "add", "bob")
 	stop := m.serve("")
 	alice, bob := m.bridge(old, "alice"), m.bridge("", "bob")
-	bob.says("introduce", map[string]any{"about": "plants flowers", "name": "garden"})
+	bob.says("introduce", map[string]any{"about": "plants flowers", "name": "roses"})
 	wantText(t, alice.says("list_agents", nil), `"you": "alice"`, `"name": "bob"`)
-	alice.says("send_message", map[string]any{"to": "bob/garden", "content": "roses, please", "kind": "fyi"})
+	to := address(t, m.run(nil, "directory"), "plants flowers")
+	alice.says("send_message", map[string]any{"to": to, "content": "roses, please", "kind": "fyi"})
 	wantText(t, bob.says("check_inbox", nil), "roses, please")
 	stop()
 
 	m.serve(old)
 	bob = m.bridge("", "bob")
 	bob.says("check_inbox", nil)
-	m.report(m.client("alice", ""), "a1", "desk")
+	m.report(m.client("alice", ""), "a1-with-a-long-id", "desk")
+	// What the command of this version recommends, the older daemon resolves.
+	to = address(t, m.run(nil, "directory", "a1-with"), "alice/")
+	if to != "alice/desk#a1-with-a-lon" {
+		t.Errorf("address = %s", to)
+	}
 	text := bob.says("list_agents", nil)
 	wantText(t, text, "can be reached now", "answers when it looks")
 	if strings.Contains(text, "says of itself") {
 		t.Error(text)
 	}
-	bob.says("send_message", map[string]any{"to": "alice/desk", "content": "still here", "kind": "fyi"})
+	bob.says("send_message", map[string]any{"to": to, "content": "still here", "kind": "fyi"})
 	if res := bob.tool("introduce", map[string]any{"about": "plants flowers"}); !strings.Contains(res, "older than this tool") {
 		t.Error(res)
 	}

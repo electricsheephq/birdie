@@ -735,6 +735,18 @@ func (h *codexHost) mainChat(meta json.RawMessage, session string) string {
 	return h.mains[cmp.Or(thread, session)]
 }
 
+// subagent reports whether a call comes from a chat's subagent, as far as the
+// call or an earlier one on this bridge says.
+func (h *codexHost) subagent(meta json.RawMessage) bool {
+	main, thread := codexIDs(meta)
+	if main != "" {
+		return thread != "" && thread != main
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return thread == "" && h.root != "" || h.mains[cmp.Or(thread, h.currentLocked())] != ""
+}
+
 // codexConversation is the root conversation that made a call, and whether the
 // call came from one of its subagents, whose thread id differs.
 func codexConversation(meta json.RawMessage) (id string, sub bool) {

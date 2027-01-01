@@ -1249,13 +1249,35 @@ func (s *SQLite) ReleaseOutbound(ctx context.Context) error {
 }
 
 func (s *SQLite) UpsertSession(ctx context.Context, ses bus.Session) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ?`, ses.LastSeen.Add(-bus.SessionKeep).UnixMilli()); err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ?`, ses.LastSeen.Add(-bus.SessionKeep).UnixMilli()); err != nil {
+			return err
+		}
+		known := true
+		if ses.Follows != "" {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE agent = ? AND id = ?)`, ses.Agent, ses.ID).Scan(&known); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions (agent, id, name, cwd, branch, tier, state, active_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(agent, id) DO UPDATE SET name = excluded.name, cwd = excluded.cwd, branch = excluded.branch, tier = excluded.tier,
+				state = excluded.state, active_at = MAX(active_at, excluded.active_at), last_seen = excluded.last_seen, ended_at = 0`,
+			ses.Agent, ses.ID, ses.Name, ses.Cwd, ses.Branch, ses.Tier, ses.State, ses.ActiveAt.UnixMilli(), ses.LastSeen.UnixMilli())
+		if err != nil || known {
+			return err
+		}
+		return moveIntroduction(ctx, tx, ses.Agent, ses.Follows, ses.ID)
+	})
+}
+
+// moveIntroduction gives what agent's session from says of itself to the
+// session to, unless that one says something already.
+func moveIntroduction(ctx context.Context, tx *sql.Tx, agent, from, to string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions AS dst SET given_name = src.given_name, about = src.about
+		FROM sessions AS src WHERE dst.agent = ? AND dst.id = ? AND dst.about = '' AND src.agent = dst.agent AND src.id = ?`, agent, to, from); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (agent, id, name, cwd, branch, tier, state, active_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(agent, id) DO UPDATE SET name = excluded.name, cwd = excluded.cwd, branch = excluded.branch, tier = excluded.tier,
-			state = excluded.state, active_at = MAX(active_at, excluded.active_at), last_seen = excluded.last_seen, ended_at = 0`,
-		ses.Agent, ses.ID, ses.Name, ses.Cwd, ses.Branch, ses.Tier, ses.State, ses.ActiveAt.UnixMilli(), ses.LastSeen.UnixMilli())
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET given_name = '', about = '' WHERE agent = ? AND id = ?`, agent, from)
 	return err
 }
 
@@ -1314,13 +1336,12 @@ func (s *SQLite) MoveSession(ctx context.Context, agent, from, to string, liveSi
 	}
 	// What a subagent said of itself isn't the main chat's (liveSince is set then).
 	if liveSince.IsZero() {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions AS dst SET given_name = src.given_name, about = src.about
-			FROM sessions AS src WHERE dst.agent = ? AND dst.id = ? AND dst.about = '' AND src.agent = dst.agent AND src.id = ?`, agent, to, from); err != nil {
+		if err := moveIntroduction(ctx, tx, agent, from, to); err != nil {
 			return err
 		}
 	}
-	// Both moved with it; left on the stand-in, a later move could bring back what was already cleared.
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET hold_until = 0, given_name = '', about = '' WHERE agent = ? AND id = ?`, agent, from); err != nil {
+	// The hold moved with it; left on the stand-in, a later move could bring back a hold already cleared.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET hold_until = 0 WHERE agent = ? AND id = ?`, agent, from); err != nil {
 		return err
 	}
 	return tx.Commit()

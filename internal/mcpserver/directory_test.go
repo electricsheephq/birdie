@@ -9,30 +9,27 @@ import (
 	"birdie/internal/bus"
 )
 
-func TestASessionThatIntroducesItselfIsFoundAndReachedByItsName(t *testing.T) {
+func TestASessionThatIntroducesItselfIsFoundByWhatItSays(t *testing.T) {
 	r := newBoardRoom(t, nil)
 	h := inConversation("a1")
 	alice, other, bob := r.bridge("alice", h), r.bridge("alice", inConversation("a2")), r.bridge("bob", inConversation("b1"))
 	other.text("check_inbox", false, nil)
 	wants(t, alice.text("introduce", false, map[string]any{"about": "measures how fast the room is", "name": "room-speed"}),
-		"Others write to alice/room-speed", "says of itself: `measures how fast the room is`")
-	line := "alice/room-speed  says of itself: `measures how fast the room is` · answers when it looks"
+		"Stored.", "beside your address: room-speed · says of itself: `measures how fast the room is`")
+	line := "room-speed · says of itself: `measures how fast the room is` · answers when it looks"
 	text := bob.text("list_agents", false, map[string]any{"query": "how fast"})
-	wants(t, text, line, "1 of the 2")
-	if strings.Contains(text, "a2") || strings.Contains(text, "bob") {
+	wants(t, text, "You are bob/api#b1.", "2 can be reached now", "alice/api#a1  "+line)
+	if strings.Contains(text, "a2") || strings.Count(text, "bob") != 1 {
 		t.Errorf("a query for alice's words: %s", text)
 	}
-	wants(t, bob.text("send_message", false, map[string]any{"to": "alice/room-speed", "content": "how fast is it?", "kind": "fyi"}), "alice · room-speed only sees this")
+	bob.text("send_message", false, map[string]any{"to": "alice/api#a1", "content": "how fast is it?", "kind": "fyi"})
+	bob.text("send_message", true, map[string]any{"to": "alice/room-speed", "content": "x", "kind": "fyi"})
 	wants(t, alice.text("check_inbox", false, nil), "how fast is it?")
 
 	// The same place after /clear.
 	h.setID("a3")
 	alice.text("list_agents", false, nil)
-	wants(t, bob.text("list_agents", false, nil), line)
-	bob.text("send_message", false, map[string]any{"to": "alice/room-speed", "content": "and now?", "kind": "fyi"})
-	wants(t, alice.text("check_inbox", false, nil), "and now?")
-
-	wants(t, other.text("introduce", true, map[string]any{"about": "me too", "name": "room-speed"}), "another running session of alice is called room-speed")
+	wants(t, bob.text("list_agents", false, nil), "alice/api#a3  "+line)
 	wants(t, alice.text("introduce", true, map[string]any{"name": "speed"}), "about is required")
 	wants(t, alice.text("introduce", false, map[string]any{"about": ""}), "Taken back")
 	if text := bob.text("list_agents", false, nil); strings.Contains(text, "says of itself") || strings.Contains(text, "room-speed") {
@@ -42,8 +39,11 @@ func TestASessionThatIntroducesItselfIsFoundAndReachedByItsName(t *testing.T) {
 
 func TestFullGivesTheListOfBeforeAsJSON(t *testing.T) {
 	r := newBoardRoom(t, nil)
-	alice := r.bridge("alice", inConversation("a1"))
-	r.bridge("bob", inConversation("b1")).text("check_inbox", false, nil)
+	alice, bob := r.bridge("alice", inConversation("a1")), r.bridge("bob", inConversation("b1"))
+	bob.text("check_inbox", false, nil)
+	alice.text("check_inbox", false, nil)
+	bob.text("send_message", false, map[string]any{"to": "alice/a1", "content": "waits unread", "kind": "fyi"})
+	wants(t, alice.text("list_agents", false, nil), "1 unread birdie message")
 	var got struct {
 		You    string
 		Agents []map[string]any
@@ -85,6 +85,6 @@ func TestABridgeWorksWithAnOlderDaemon(t *testing.T) {
 	r.bridge("bob", inConversation("b1")).text("check_inbox", false, nil)
 	r.role("lead", "bob/b1")
 	text := alice.text("list_agents", false, nil)
-	wants(t, text, "1 can be reached now", "bob  answers when it looks")
+	wants(t, text, "1 can be reached now", "bob/api#b1  answers when it looks")
 	wants(t, alice.text("introduce", true, map[string]any{"about": "x"}), "nothing was stored", "older than this tool")
 }

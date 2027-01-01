@@ -67,6 +67,9 @@ func (s *session) keep(t *testing.T, name, text string) {
 
 func TestTheAnswerForABusyBusStaysShort(t *testing.T) {
 	r := town(t)
+	s := r.bridge("alice", inConversation("a1"))
+	plain := s.text("list_agents", false, nil)
+	s.keep(t, "after-nobody-introduced.txt", plain)
 	abouts := []string{"plans the new kitchen and keeps the list of what is missing", "measures how long the ferries take", "writes the guide for visitors",
 		"repairs the bridge in the harbour and reports on it every evening"}
 	for i, about := range abouts {
@@ -84,12 +87,13 @@ func TestTheAnswerForABusyBusStaysShort(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := r.bridge("alice", inConversation("a1"))
 	s.keep(t, "after-full.json", s.text("list_agents", false, map[string]any{"full": true}))
 	text := s.text("list_agents", false, nil)
 	s.keep(t, "after.txt", text)
-	if n := len([]rune(text)); n > 6000 {
-		t.Errorf("%d characters", n)
+	for _, text := range []string{plain, text} {
+		if n := len([]rune(text)); n > 6000 {
+			t.Errorf("%d characters", n)
+		}
+		wants(t, text, "42 can be reached now")
 	}
-	wants(t, text, "44 can be reached now")
 }

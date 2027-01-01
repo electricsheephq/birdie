@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"birdie/internal/bus"
@@ -55,8 +54,10 @@ func (s *Server) introduce(ctx context.Context, a toolArgs, id string, conv uint
 		return toolText(err.Error(), true)
 	case session.About == "":
 		return toolText("Taken back. list_agents shows neither a text nor a name of yours now.", false)
-	case session.GivenName == "":
-		return toolText("Stored. Others read in list_agents that this session "+show.OfItself(session.About)+".", false)
 	}
-	return toolText(fmt.Sprintf("Stored. Others write to %s/%s and read in list_agents that it %s.", s.name, session.GivenName, show.OfItself(session.About)), false)
+	text := show.OfItself(session.About)
+	if session.GivenName != "" {
+		text = session.GivenName + " · " + text
+	}
+	return toolText("Stored. In list_agents others now read beside your address: "+text, false)
 }

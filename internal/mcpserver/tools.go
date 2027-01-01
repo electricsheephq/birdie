@@ -96,17 +96,17 @@ var tools = []schema{
 		"name":        "list_agents",
 		"description": "The directory: whom you can message now, at which address, what each one is for and whether it is free. Call it before you write to somebody whose address you don't know, or to find who does something (query). What a session says of itself is its own claim. To be found by others, use introduce.",
 		"inputSchema": obj(nil, schema{
-			"query": str("Optional: only lines with this text in the name, role, description or folder name."),
+			"query": str("Optional: only lines with this text in the name, role, description, address, id or folder name."),
 			"all":   schema{"type": "boolean", "description": "Set true to add the sessions that closed in the last day."},
 			"full":  schema{"type": "boolean", "description": "Set true for all details as JSON, for programs. It is long."},
 		}),
 	},
 	{
 		"name":        "introduce",
-		"description": "Say in one line what this session is for, so that others find you in list_agents. Call it when your task is clear, and again when it changes. It changes only your own session, gives no role or right, and ends with the session.",
+		"description": "Say in one line what this session is for, so that others find you in list_agents. Only for the main chat: a subagent must not call it. Call it when your task is clear, and again when it changes. It changes only your own session, gives no role, right or address, and ends with the session.",
 		"inputSchema": obj([]string{"about"}, schema{
 			"about": str("What this session is for, 1 to 120 characters. Empty takes your text and name back."),
-			"name":  str("Optional: a readable name that others write to, for example room-speed. Left out, your name stays."),
+			"name":  str("Optional: a readable name shown beside your address, for example room-speed. Others still write to the address. Left out, your name stays."),
 		}),
 	},
 	boardTool,
@@ -167,6 +167,10 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	}
 	var sessionID string
 	codex, _ := s.currentHost().(*codexHost)
+	if p.Name == "introduce" && codex != nil && codex.subagent(p.Meta) {
+		// Before Observe, which can bind the bridge to the subagent.
+		return toolText("Only the main chat can introduce itself, not its subagents. Nothing was changed.", true), nil
+	}
 	syncSession := s.syncSession
 	if p.Name == "hold_inbox" {
 		s.syncMu.Lock()
@@ -232,12 +236,6 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	case "hold_inbox":
 		return s.holdInbox(ctx, a, sessionID, *shownIn), nil
 	case "introduce":
-		if codex != nil {
-			_, sub := codexConversation(p.Meta)
-			if main := codex.mainChat(p.Meta, sessionID); sub || main != "" && main != sessionID {
-				return toolText("Only the main chat can introduce itself, not its subagents. Nothing was changed.", true), nil
-			}
-		}
 		return s.introduce(ctx, a, sessionID, *shownIn), nil
 	case "send_message":
 		meta := map[string]string{}
@@ -407,9 +405,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			}
 			return toolText(text+s.unreadNotice(ctx), false), nil
 		}
-		var agents []bus.Agent
-		agents, err = s.c.Agents(ctx)
-		out = map[string]any{"you": s.name, "agents": agents}
+		agents, err := s.c.Agents(ctx)
+		if err != nil {
+			return toolText(err.Error(), true), nil
+		}
+		// A program reads this, so no reminder of unread mail follows.
+		b, _ := json.MarshalIndent(map[string]any{"you": s.name, "agents": agents}, "", "  ")
+		return toolText(string(b), false), nil
 	case "board":
 		ctx, cancel := context.WithTimeout(ctx, boardTimeout)
 		defer cancel()

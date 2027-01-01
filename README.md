@@ -654,20 +654,26 @@ MCP tools: `send_message`, `ack_message`, `wait_for_reply`, `check_inbox`, `hold
 
 **The directory.** `list_agents`, and `birdie directory` on this machine, say in
 one line each whom you can write to now: the address, the roles, what it is for
-and whether it is free. Holders of a role come first, then agents that take mail
-without a session, then the other running sessions. `query` keeps only the lines
-with a text in the name, role, description or folder name, `all` adds the
-sessions that closed in the last day, and `full` gives every detail as JSON.
-An answer has at most 60 lines and says how many it leaves out.
+and whether it is free. Holders of a role come first, then agents without a
+session, then the other running sessions. The first line tells the asking
+session its own address. `query` keeps only the lines with a text in the name,
+role, description, address, id or folder name, `all` adds the sessions that
+closed in the last day, and `full` gives every detail as JSON. An answer has at
+most 60 lines and says how many it leaves out. Roles whose holder isn't running
+are named at the end.
 
+- The address on the left, `agent/name#` and the start of the id, names one
+  session for good. Once that session has closed, a new letter to it is refused
+  and goes to no other.
 - You say what a role is for: `birdie role set NAME ADDRESS --about "TEXT"`
-  (up to 120 characters). Without `--about`, the text that is there stays.
+  (up to 120 characters). Without `--about`, the text that is there stays. The
+  command warns when another running session is called like the role.
 - A session says what it is for itself, with `introduce`: `about` and, if it
-  wants, a readable `name` that others can write to. The directory marks this as
-  the session's own words. They give no right and no role, and the name changes
-  neither which session is the default nor the settings of a session name, which
-  go by the name that `birdie session list` shows. They stay after `/clear`. An
-  empty `about` takes both back.
+  wants, a readable `name`. Both are only shown, the text as the session's own
+  words: they give no right, no role and no address, and several sessions can
+  have the same name. In Claude Code, `/clear` hands both on to the new
+  conversation; roles stay with the session you gave them to. An empty `about`
+  takes both back.
 
 **Receipts.** `get_thread` shows each message's delivery state and, when available,
 the delivery time, recipient session and delivery method. `list_sent` shows recent
