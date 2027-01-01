@@ -166,11 +166,12 @@ func TestAP3ThatCannotWaitDoesNotWaitForABundle(t *testing.T) {
 		p := newBundled(t, "bob#desk=30m")
 		*p.now = time.Now().Truncate(time.Minute).Add(time.Hour)
 		p.report(t, *p.now)
+		p.claim(t, at)
 		answer, update := p.sendToDesk(t, "alice", "p1", "answer"), p.sendToDesk(t, "alice", "p3", "update")
 		near, err := p.Send(t.Context(), "alice", bus.SendInput{To: "bob/desk", Content: "I go on then", Priority: "p3",
 			ProceedAt: p.now.Add(12 * time.Minute).Format(time.RFC3339)})
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || !strings.HasPrefix(near.Note, "goes now") {
+			t.Fatalf("%q, %v", near.Note, err)
 		}
 		p.pass(t, bus.Coalesce)
 		p.ack(t, p.claim(t, at, near.ID)) // without the tag, answer takes it along

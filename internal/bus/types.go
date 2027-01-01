@@ -462,7 +462,8 @@ type Store interface {
 	// CountInbox counts what ClaimInbox would take.
 	CountInbox(ctx context.Context, f ClaimFilter, now time.Time) (InboxCounts, error)
 	// InboxAllowsHeld checks the position gate without claiming or settling mail.
-	// If the message id waits in a bundle, bundled is when that goes.
+	// It is open, too, if only the message id passes. If that waits in a bundle,
+	// bundled is when the bundle goes.
 	InboxAllowsHeld(ctx context.Context, f ClaimFilter, id string, now time.Time) (open bool, bundled time.Time, err error)
 	// CountSent counts messages between the two agents since a time. The
 	// sender session must match, including an empty session. The recipient

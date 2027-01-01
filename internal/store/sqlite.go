@@ -1059,7 +1059,7 @@ func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, id stri
 	if !alone {
 		bundled = due
 	}
-	return false, bundled, err
+	return alone, bundled, err
 }
 
 func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (bus.InboxCounts, error) {
