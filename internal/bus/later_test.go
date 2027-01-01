@@ -921,6 +921,13 @@ func TestAReminderGoesOnlyToTheSessionThatPutTheLetterAside(t *testing.T) {
 			}
 		}
 	}
+	// So does any other notice, also one without a mark of its kind.
+	if err := s.st.InsertMessage(t.Context(), bus.Message{ID: "msg_plain", ThreadID: m.ThreadID, From: bus.SystemSender, To: "bob", ToSession: "b1", Content: "a notice", Status: bus.StatusQueued, CreatedAt: s.now}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.b.ReceiveFor(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "b2", Thread: m.ThreadID}); err != nil || len(got) != 2 {
+		t.Errorf("held mail and a notice: %+v, %v", got, err)
+	}
 	s.open("bob/b1")
 	if got := s.notices("bob/b1"); len(got) != 1 || got[0].InReplyTo != m.ID {
 		t.Fatalf("the reader itself: %+v", got)
@@ -988,11 +995,13 @@ func TestTheCleanUpSparesWhatIsStillNeeded(t *testing.T) {
 	s.open("bob/b1", "alice/a1")
 	s.refused(twice.ID, bus.LaterInput{}, bus.ErrInvalid, "slept twice") // the row that is about to change
 
-	m := s.given(bus.SendInput{})
-	s.sleep(m.ID, bus.LaterInput{}, "")
+	// Waking or telling about one of these must not cost the other its row.
+	for range 2 {
+		s.sleep(s.given(bus.SendInput{}).ID, bus.LaterInput{}, "")
+	}
 	s.end("bob/b1")
-	s.pass(20*time.Minute, "alice/a1") // its reminder waits, and alice knows
-	if got := s.notices("alice/a1"); len(got) != 1 {
+	s.pass(20*time.Minute, "alice/a1") // the reminders wait, and alice knows
+	if got := s.notices("alice/a1"); len(got) != 2 {
 		t.Fatalf("alice got %+v", got)
 	}
 	if err := s.exec(`UPDATE sleeps SET told = 0`); err != nil { // as if birdie had been stopped before that
@@ -1000,11 +1009,11 @@ func TestTheCleanUpSparesWhatIsStillNeeded(t *testing.T) {
 	}
 	s.pass(31*24*time.Hour, "alice/a1")
 	s.pass(time.Minute, "alice/a1")
-	if got := s.notices("alice/a1"); len(got) != 1 {
+	if got := s.notices("alice/a1"); len(got) != 2 {
 		t.Errorf("after a month alice got %+v", got)
 	}
 	s.open("bob/b1")
-	if got := s.back(time.Minute); len(got) != 1 || !strings.Contains(got[0].Content, "sleep 1 of 2") {
+	if got := s.back(time.Minute); len(got) != 2 || !strings.Contains(got[0].Content, "sleep 1 of 2") || !strings.Contains(got[1].Content, "sleep 1 of 2") {
 		t.Fatalf("bob got %+v", got)
 	}
 }
