@@ -30,7 +30,6 @@ const (
 	minSleep     = 5 * time.Minute
 	defaultSleep = 20 * time.Minute
 	maxSleep     = 120 * time.Minute
-	sleepKeep    = 30 * 24 * time.Hour // how long birdie remembers a sleep that is over
 	// clockSlack is how far the clock may be set back before a sleep counts as
 	// one from the future.
 	clockSlack = time.Minute
@@ -54,6 +53,7 @@ type Sleep struct {
 	Notice                  string // the id of the notice that brought it back; one that is Queued goes if this changes
 	Queued                  bool   // nobody has taken Notice yet
 	Gone                    bool   // the reader isn't running
+	Shared                  bool   // the letter or Notice is on its way together with other letters
 	Told                    bool   // its sender knows that the reader closed without taking Notice
 	Refused                 int    // calls after the last sleep it may have
 }
@@ -63,9 +63,8 @@ type SleepStore interface {
 	// ChangeSleep stores in one transaction what change makes of a letter's
 	// latest sleep, and the notice it returns. change must not use the store.
 	// If it makes a claimed letter delivered, or replaces a claimed notice,
-	// that settles the claim. Sleeps that ended before forget go, unless
-	// their notice still waits.
-	ChangeSleep(ctx context.Context, id string, now, forget time.Time, change func(*Sleep) (*Message, error)) error
+	// that settles the claim. Sleeps stay as long as their letter.
+	ChangeSleep(ctx context.Context, id string, now time.Time, change func(*Sleep) (*Message, error)) error
 	// DueSleeps lists the letters to wake at now. Those put to sleep after
 	// future are due as well: the clock was set back since.
 	DueSleeps(ctx context.Context, now, future time.Time) ([]string, error)
@@ -163,6 +162,9 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 		if l.Answered {
 			return nil, fmt.Errorf("%w: you have answered this letter already", ErrInvalid)
 		}
+		if l.Shared { // settling it now would settle the others too, though nobody may have seen them
+			return nil, fmt.Errorf("%w: it is just being delivered together with other letters; try again in a minute", ErrInvalid)
+		}
 		switch {
 		case l.Number > 0 && (l.WokeAt.IsZero() || l.Queued): // still the same sleep, so only the time changes
 			last := l.SleptAt.Add(maxSleep)
@@ -211,7 +213,7 @@ func (b *Bus) Later(ctx context.Context, agent, session, id string, in LaterInpu
 func (b *Bus) changeSleep(ctx context.Context, id string, change func(*Sleep) (*Message, error)) error {
 	var notice *Message
 	now := b.now()
-	err := b.store.ChangeSleep(ctx, id, now, now.Add(-sleepKeep), func(l *Sleep) (m *Message, err error) {
+	err := b.store.ChangeSleep(ctx, id, now, func(l *Sleep) (m *Message, err error) {
 		if notice, err = change(l); err == nil && l.Number == 0 {
 			err = errNeverSlept
 		}

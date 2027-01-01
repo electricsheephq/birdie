@@ -33,9 +33,10 @@ const slept = `(m.sender = '` + bus.SystemSender + `' AND json_extract(m.meta, '
 // answered is the condition for an answer by the session reader to a letter in
 // m's thread. It names the letter or one of its reminders: other mail in the
 // thread says nothing about this letter, which must not vanish for it. No
-// notice is made for a letter that has an answer, so both come after m.
+// notice is made for a letter that has an answer, so both come after m. Their
+// thread is mostly shorter than what that session has sent since.
 func answered(letter, reader string) string {
-	return `EXISTS (SELECT 1 FROM messages r WHERE r.sender = m.recipient AND r.from_session = ` + reader + ` AND r.seq > m.seq AND r.thread_id = m.thread_id
+	return `EXISTS (SELECT 1 FROM messages r INDEXED BY messages_thread WHERE r.sender = m.recipient AND r.from_session = ` + reader + ` AND r.seq > m.seq AND r.thread_id = m.thread_id
 		AND (r.in_reply_to = ` + letter + ` OR EXISTS (SELECT 1 FROM messages n WHERE n.id = r.in_reply_to AND n.in_reply_to = ` + letter + ` AND n.sender = '` + bus.SystemSender + `')))`
 }
 
@@ -44,10 +45,10 @@ func answered(letter, reader string) string {
 // program stored the answer. Its argument is the session that reads.
 var notForMe = `(` + slept + ` AND (m.to_session != ? OR ` + answered("m.in_reply_to", "m.to_session") + `))`
 
-func (s *SQLite) ChangeSleep(ctx context.Context, id string, now, forget time.Time, change func(*bus.Sleep) (*bus.Message, error)) error {
+func (s *SQLite) ChangeSleep(ctx context.Context, id string, now time.Time, change func(*bus.Sleep) (*bus.Message, error)) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		// This write comes first: it keeps other programs from writing between the read and the change.
-		if _, err := tx.ExecContext(ctx, forgetSleeps, forget.UnixMilli(), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sleeps SET told = told WHERE message_id = ?`, id); err != nil {
 			return err
 		}
 		msgs, err := collectTraced(tx.QueryContext(ctx, `SELECT `+msgCols+`, `+traceCols+` FROM messages m WHERE m.id = ?`, id))
@@ -62,9 +63,10 @@ func (s *SQLite) ChangeSleep(ctx context.Context, id string, now, forget time.Ti
 				`+answered("m.id", "m.taken_by")+`,
 				EXISTS (SELECT 1 FROM messages m WHERE m.id = z.notice_id AND `+waiting+`),
 				NOT EXISTS (SELECT 1 FROM sessions WHERE agent = m.recipient AND id = m.taken_by AND ended_at = 0 AND last_seen >= ?),
+				EXISTS (SELECT 1 FROM messages f WHERE f.recipient = m.recipient AND f.status = 'claimed' AND f.lease_until > ? AND f.folded_into IN (m.id, z.notice_id)),
 				COALESCE(z.number, 0), COALESCE(z.slept_at, 0), COALESCE(z.wake_at, 0), COALESCE(z.woke_at, 0), COALESCE(z.notice_id, ''), COALESCE(z.told, 0), COALESCE(z.refused, 0)
-			FROM messages m LEFT JOIN sleeps z ON z.message_id = m.id WHERE m.id = ? ORDER BY z.number DESC LIMIT 1`, now.UnixMilli(), now.Add(-bus.SessionTTL).UnixMilli(), id).
-			Scan(&l.FromName, &l.Answered, &l.Queued, &l.Gone, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told, &l.Refused); err != nil {
+			FROM messages m LEFT JOIN sleeps z ON z.message_id = m.id WHERE m.id = ? ORDER BY z.number DESC LIMIT 1`, now.UnixMilli(), now.Add(-bus.SessionTTL).UnixMilli(), now.UnixMilli(), id).
+			Scan(&l.FromName, &l.Answered, &l.Queued, &l.Gone, &l.Shared, &l.Number, &slept, &wake, &woke, &l.Notice, &l.Told, &l.Refused); err != nil {
 			return err
 		}
 		l.SleptAt, l.WakeAt, l.WokeAt = unixMilli(slept), unixMilli(wake), unixMilli(woke)
@@ -107,11 +109,6 @@ func (s *SQLite) DueSleeps(ctx context.Context, now, future time.Time) ([]string
 	return settledIDs(s.db.QueryContext(ctx, `SELECT message_id FROM sleeps WHERE woke_at = 0 AND (wake_at <= ? OR slept_at > ?) ORDER BY wake_at`,
 		now.UnixMilli(), future.UnixMilli()))
 }
-
-// forgetSleeps spares the letter that is about to change, and those whose
-// reminder nobody has confirmed.
-const forgetSleeps = `DELETE FROM sleeps WHERE woke_at > 0 AND woke_at < ? AND message_id != ?
-	AND NOT EXISTS (SELECT 1 FROM messages WHERE id = notice_id AND status IN ('queued', 'claimed'))`
 
 // Every reply asks this, so it reads by primary key only.
 const remindersQuery = `SELECT z.message_id FROM sleeps z CROSS JOIN messages m ON m.id = z.notice_id

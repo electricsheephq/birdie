@@ -680,26 +680,40 @@ func TestOnlyLettersThatCanSleepOfferIt(t *testing.T) {
 	}
 }
 
-func TestOldSleepsAreForgottenButNotOnesThatLast(t *testing.T) {
+// Letters stay, so their count does too: another letter's sleep must not give
+// this one a third.
+func TestTheCountLastsAsLongAsItsLetter(t *testing.T) {
 	s := newDesk(t)
-	old, late := s.given(bus.SendInput{}), s.given(bus.SendInput{Content: "second"})
-	s.sleep(old.ID, bus.LaterInput{}, "")
-	s.back(20 * time.Minute)
-	s.sleep(late.ID, bus.LaterInput{}, "") // birdie is stopped for a month
-	s.now = s.now.Add(29 * 24 * time.Hour)
-	s.open("bob/b1", "alice/a1")
-	s.sleep(s.given(bus.SendInput{}).ID, bus.LaterInput{}, "")
-	if n := s.count("sleeps"); n != 3 {
-		t.Errorf("%d sleeps within the month", n)
+	twice := s.given(bus.SendInput{Content: "twice"})
+	for range 2 {
+		s.sleep(twice.ID, bus.LaterInput{Until: bus.NextPause}, "")
+		s.notices("bob/b1")
 	}
-	s.now = s.now.Add(2 * 24 * time.Hour)
+	s.now = s.now.Add(400 * 24 * time.Hour)
 	s.open("bob/b1", "alice/a1")
-	s.sleep(s.given(bus.SendInput{}).ID, bus.LaterInput{}, "")
-	if n := s.count("sleeps"); n != 3 {
-		t.Errorf("%d sleeps after it", n)
+	s.sleep(s.given(bus.SendInput{}).ID, bus.LaterInput{}, "sleep 1 of 2")
+	s.refused(twice.ID, bus.LaterInput{}, bus.ErrInvalid, "slept twice")
+}
+
+// birdie was stopped for a month before it could tell the sender.
+func TestAReminderThatWaitedForAMonthKeepsItsCount(t *testing.T) {
+	s := newDesk(t)
+	for range 2 {
+		s.sleep(s.given(bus.SendInput{}).ID, bus.LaterInput{}, "")
 	}
-	if got := s.back(0); len(got) != 2 {
-		t.Errorf("%d came back late", len(got))
+	s.end("bob/b1")
+	s.pass(20*time.Minute, "alice/a1") // the reminders wait, and alice knows
+	if got := s.notices("alice/a1"); len(got) != 2 {
+		t.Fatalf("alice got %+v", got)
+	}
+	s.pass(31*24*time.Hour, "alice/a1")
+	s.pass(time.Minute, "alice/a1")
+	if got := s.notices("alice/a1"); len(got) != 0 {
+		t.Errorf("after a month alice got %+v", got)
+	}
+	s.open("bob/b1")
+	if got := s.back(time.Minute); len(got) != 2 || !strings.Contains(got[0].Content, "sleep 1 of 2") || !strings.Contains(got[1].Content, "sleep 1 of 2") {
+		t.Fatalf("bob got %+v", got)
 	}
 }
 
@@ -861,30 +875,83 @@ func TestALetterAsleepIsNotDeliveredAgainWhenItsClaimRunsOut(t *testing.T) {
 	}
 }
 
-func TestWhatWasFoldedIntoALetterGoesWithIt(t *testing.T) {
-	s := newDesk(t)
-	if err := s.st.SetAgentConfig(t.Context(), "bob", "triage", "on"); err != nil {
-		t.Fatal(err)
-	}
-	var thread, lead string
-	for _, text := range []string{"one", "two"} {
-		m, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b1", FromSession: "a1", ThreadID: thread, Priority: "p3", Kind: "status", State: "running", Content: text})
-		if err != nil {
-			t.Fatal(err)
+// One claim can hold others under a letter or its reminder. Until the bridge has
+// confirmed it, nobody can say that they were seen.
+func TestWhatIsFoldedIntoALetterOnItsWayIsNotLost(t *testing.T) {
+	for _, reminder := range []bool{false, true} {
+		for _, stops := range []bool{false, true} { // the bridge, before it confirms
+			t.Run(fmt.Sprintf("reminder %v, stops %v", reminder, stops), func(t *testing.T) {
+				s := newDesk(t)
+				if err := s.st.SetAgentConfig(t.Context(), "bob", "triage", "on"); err != nil {
+					t.Fatal(err)
+				}
+				send := func(thread, prio, text string) bus.Message {
+					t.Helper()
+					m, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b1", FromSession: "a1", ThreadID: thread, Priority: prio, Kind: "fyi", Content: text})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return m
+				}
+				var letter bus.Message
+				if reminder {
+					letter = s.given(bus.SendInput{})
+					s.sleep(letter.ID, forMinutes(20), "sleep 1 of 2")
+				}
+				waiting := map[string]bool{}
+				for i := range 12 {
+					m := send(letter.ThreadID, "p3", fmt.Sprint("news ", i))
+					letter.ThreadID, waiting[m.ID] = m.ThreadID, true
+				}
+				if !reminder {
+					letter = send(letter.ThreadID, "p1", "see to it")
+				}
+				s.pass(21*time.Minute, "bob/b1", "alice/a1")
+				if err := s.b.WakeLetters(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				s.now = s.now.Add(time.Minute)
+				s.open("bob/b1", "alice/a1")
+				in := bus.ReceiveInput{Agent: "bob", Session: "b1", Push: true, At: bus.Turn, Triage: true, Lease: time.Minute}
+				claim := func() (got []bus.Message, folded int) {
+					t.Helper()
+					got, err := s.b.ReceiveFor(t.Context(), in)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, m := range got {
+						folded += m.More
+						delete(waiting, m.ID)
+					}
+					return got, folded
+				}
+				got, folded := claim()
+				if folded == 0 || len(waiting) != folded {
+					t.Fatalf("%d folded, %d not shown: %+v", folded, len(waiting), got)
+				}
+				s.refused(letter.ID, forMinutes(20), bus.ErrInvalid, "try again in a minute")
+				if stops {
+					s.now = s.now.Add(2 * time.Minute)
+					s.open("bob/b1", "alice/a1")
+					in.Triage = false
+					again, _ := claim()
+					if len(waiting) != 0 || len(again) != len(got)+folded {
+						t.Fatalf("%d of %d came again, %d are lost", len(again), len(got)+folded, len(waiting))
+					}
+					got = again
+				}
+				for _, m := range got {
+					if err := s.b.Ack(t.Context(), "bob", m.ID, m.LeaseUntil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := "sleep 1 of 2"
+				if reminder {
+					want = "sleep 2 of 2"
+				}
+				s.sleep(letter.ID, forMinutes(20), want)
+			})
 		}
-		thread, lead = m.ThreadID, m.ID
-	}
-	s.now = s.now.Add(21 * time.Minute)
-	s.open("bob/b1")
-	in := bus.ReceiveInput{Agent: "bob", Session: "b1", Push: true, At: bus.Turn, Triage: true, Lease: time.Minute}
-	if got, err := s.b.ReceiveFor(t.Context(), in); err != nil || len(got) != 1 || got[0].ID != lead || got[0].Folded != 1 {
-		t.Fatalf("the digest: %+v, %v", got, err)
-	}
-	s.sleep(lead, forMinutes(60), "")
-	s.now = s.now.Add(21 * time.Minute)
-	s.open("bob/b1")
-	if got := take(t, s.b, "bob", "b1"); len(got) != 0 {
-		t.Errorf("came again: %+v", got)
 	}
 }
 
@@ -981,40 +1048,6 @@ func TestAnAnsweredReminderIsNeverHandedOver(t *testing.T) {
 				t.Errorf("after the sweep it is %s, %v", status, err)
 			}
 		})
-	}
-}
-
-func TestTheCleanUpSparesWhatIsStillNeeded(t *testing.T) {
-	s := newDesk(t)
-	twice := s.given(bus.SendInput{Content: "twice"})
-	for range 2 {
-		s.sleep(twice.ID, bus.LaterInput{Until: bus.NextPause}, "")
-		s.notices("bob/b1")
-	}
-	s.now = s.now.Add(31 * 24 * time.Hour)
-	s.open("bob/b1", "alice/a1")
-	s.refused(twice.ID, bus.LaterInput{}, bus.ErrInvalid, "slept twice") // the row that is about to change
-
-	// Waking or telling about one of these must not cost the other its row.
-	for range 2 {
-		s.sleep(s.given(bus.SendInput{}).ID, bus.LaterInput{}, "")
-	}
-	s.end("bob/b1")
-	s.pass(20*time.Minute, "alice/a1") // the reminders wait, and alice knows
-	if got := s.notices("alice/a1"); len(got) != 2 {
-		t.Fatalf("alice got %+v", got)
-	}
-	if err := s.exec(`UPDATE sleeps SET told = 0`); err != nil { // as if birdie had been stopped before that
-		t.Fatal(err)
-	}
-	s.pass(31*24*time.Hour, "alice/a1")
-	s.pass(time.Minute, "alice/a1")
-	if got := s.notices("alice/a1"); len(got) != 2 {
-		t.Errorf("after a month alice got %+v", got)
-	}
-	s.open("bob/b1")
-	if got := s.back(time.Minute); len(got) != 2 || !strings.Contains(got[0].Content, "sleep 1 of 2") || !strings.Contains(got[1].Content, "sleep 1 of 2") {
-		t.Fatalf("bob got %+v", got)
 	}
 }
 

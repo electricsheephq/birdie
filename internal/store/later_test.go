@@ -29,9 +29,8 @@ func TestTheQueriesForSleepsGoByIndex(t *testing.T) {
 	}{
 		{"a reply", store.RemindersQuery, []any{"x", 1}, []string{"SEARCH z USING INDEX sqlite_autoindex_sleeps_1 (message_id=?)", "SEARCH m USING INDEX sqlite_autoindex_messages_1 (id=?)"}},
 		{"a report", store.HoldsQuery, []any{"x", "y", "z"}, []string{"SEARCH board_roles USING INDEX sqlite_autoindex_board_roles_1 (name=?)"}},
-		{"the minute sweep", store.IdleQuery, []any{1, 1}, []string{"SEARCH m USING INDEX messages_", "(recipient=?", "SEARCH z USING INDEX sqlite_autoindex_sleeps_1 (message_id=?)", "messages_sent (sender=? AND from_session=? AND seq>?)"}},
-		{"a reminder that is read", store.NotForMe, []any{"x", "y"}, []string{"messages_sent (sender=? AND from_session=? AND seq>?)", "SEARCH n USING INDEX sqlite_autoindex_messages_1 (id=?)"}},
-		{"the clean-up", store.ForgetSleeps, []any{1, "x"}, []string{"SEARCH sleeps USING INDEX sleeps_due (woke_at>? AND woke_at<?)", "SEARCH messages USING INDEX sqlite_autoindex_messages_1 (id=?)"}},
+		{"the minute sweep", store.IdleQuery, []any{1, 1}, []string{"SEARCH m USING INDEX messages_", "(recipient=?", "SEARCH z USING INDEX sqlite_autoindex_sleeps_1 (message_id=?)", "SEARCH r USING INDEX messages_thread (thread_id=? AND seq>?)"}},
+		{"a reminder that is read", store.NotForMe, []any{"x", "y"}, []string{"SEARCH r USING INDEX messages_thread (thread_id=? AND seq>?)", "SEARCH n USING INDEX sqlite_autoindex_messages_1 (id=?)"}},
 	} {
 		rows, err := raw.Query(`EXPLAIN QUERY PLAN `+tc.query, tc.args...)
 		if err != nil {

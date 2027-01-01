@@ -9,7 +9,6 @@ const (
 	GotThroughQuery = gotThroughQuery
 	RemindersQuery  = remindersQuery
 	HoldsQuery      = holdsQuery
-	ForgetSleeps    = forgetSleeps
 )
 
 var (
