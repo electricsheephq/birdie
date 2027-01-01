@@ -84,7 +84,7 @@ func TestANameASessionGivesItselfIsNoAddress(t *testing.T) {
 	}
 	d.introduce("alice", "alice-2", "kitchen", "cooks")
 	d.introduce("alice", "alice-1", "kitchen", "cooks too")
-	for _, to := range []string{"alice/kitchen", "alice/kitchen#alice-2"} {
+	for _, to := range []string{"alice/kitchen", "alice/kitchen#alice-2", "alice/kitchen#alice"} {
 		if m, err := d.b.Send(t.Context(), "carol", bus.SendInput{To: to, Content: "x"}); !isAddressError(err, bus.RecipientNotFound) {
 			t.Errorf("%s reached %q, %v", to, m.ToSession, err)
 		}
