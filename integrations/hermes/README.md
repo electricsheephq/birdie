@@ -25,9 +25,19 @@ birdie setup hermes --wake=false
 
 A wake is a queued turn, not a steer. The message joins the conversation's queue
 like one typed into it: it starts a turn if the conversation is idle, and waits
-behind a turn already running. It never changes a turn in progress.
+behind a turn already running. It never changes a turn in progress, except in the
+plain CLI, where Hermes interrupts the turn to show it.
 `birdie session pull-only hermes/NAME on` stops one conversation from being woken,
 with no restart. It then reads its messages with `birdie_check_inbox`.
+
+Messages that are ready together go in as one push, and so start one turn. Above
+256 KB they take more. While a turn runs, all but a p0 stay in birdie, where
+`birdie_check_inbox` can read them, and go in together when it ends. A p0 goes in at
+once and takes the waiting ones along; with a birdie from before 2027 it may wait too.
+If Hermes never says that the turn ended, they go in when the next one begins, when
+the turn has been silent for 30 minutes, or 50 minutes after it began. In the plain
+CLI, on a Hermes without an end hook and with a birdie that doesn't know turn claims,
+messages go in as they come.
 
 A pushed message normally counts as delivered when the turn that shows it finishes.
 A failed turn puts it back in the inbox for up to two retries. An interruption, a
