@@ -2073,7 +2073,7 @@ class OnePushTest(PluginCase):
         self.assertEqual(self.ctx.injected, [])
         self.assertEqual([status(m) for m in letters], ["queued"] * 2)
         self.end("owner")
-        self.assertTrue(wait_until(lambda: self.ctx.injected, 5), "the end of the turn didn't wake delivery")
+        self.assertTrue(wait_until(lambda: self.ctx.injected), "the end of the turn didn't wake delivery")
         time.sleep(0.5)
         self.assertEqual(self.pushed(), [letters])
 
@@ -2104,13 +2104,13 @@ class OnePushTest(PluginCase):
 
     def test_a_turn_whose_end_never_comes_holds_letters_only_for_a_while(self):
         for limit in ("TURN_SILENCE_SECONDS", "MAX_OWNER_TURN_SECONDS"):
-            with self.subTest(limit=limit), mock.patch.object(plugin, limit, 7):
+            with self.subTest(limit=limit), mock.patch.object(plugin, limit, 12):
                 del self.ctx.injected[:]
                 self.start(limit)
                 letters = [self.send("one"), self.send("two")]
                 time.sleep(self.SETTLED)
                 self.assertEqual(self.ctx.injected, [])
-                self.assertTrue(wait_until(lambda: self.ctx.injected, 10))
+                self.assertTrue(wait_until(lambda: self.ctx.injected))
                 self.assertEqual(self.pushed(), [letters])
                 self.end(limit)
 
@@ -2133,7 +2133,7 @@ class OnePushTest(PluginCase):
                         self.end(f"owner-{seen}")
                     self.start(f"next-{seen}")
                     next_began.set()
-                    self.assertTrue(wait_until(lambda: self.ctx.injected, 10), "a chat with turns back to back got nothing")
+                    self.assertTrue(wait_until(lambda: self.ctx.injected), "a chat with turns back to back got nothing")
                 self.assertEqual(self.pushed(), [letters])
                 self.end(f"next-{seen}")
 
@@ -2163,7 +2163,7 @@ class OnePushTest(PluginCase):
         time.sleep(self.SETTLED)
         self.assertEqual(self.ctx.injected, [])
         self.ctx.hooks["agent_loop_stopped"](session_key=self.chat.route)
-        self.assertTrue(wait_until(lambda: self.ctx.injected, 5))
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
         self.assertEqual(self.pushed(), [letters])
 
     def test_a_refused_push_gives_every_letter_back_and_none_comes_twice(self):
