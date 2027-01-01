@@ -846,7 +846,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 		}
 		m.Meta["proceed_at"] = proceed.UTC().Format(time.RFC3339)
 	}
-	formNote, questionLift, err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName), in.KindAware)
+	formNote, raised, err := b.saveSend(ctx, &m, parent, unranked, to.ReplyLift(targetName), in.KindAware)
 	if err != nil {
 		return Message{}, err
 	}
@@ -869,8 +869,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 			m.Note += "; it may arrive after your deadline: move it or send p1"
 		}
 	}
-	if questionLift && !m.Defaulted {
-		m.Note = "raised from p3 to p1 because kind=question; " + m.Note
+	if raised != "" && !m.Defaulted {
+		m.Note = "raised from p3 to p1 because " + raised + "; " + m.Note
 	}
 	if m.Defaulted {
 		setting := unranked + " by the recipient's setting for unranked mail"
@@ -916,7 +916,8 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked string, replyLift, kindAware bool) (string, bool, error) {
+// It returns the decision form's note and why m was raised from p3, if it was.
+func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked, replyLift string, kindAware bool) (formNote, raised string, err error) {
 	if parent.ID != "" {
 		b.replyMu.Lock()
 		defer b.replyMu.Unlock()
@@ -925,34 +926,41 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 	if m.Priority == "" && m.From != "me" && !IsSystemSender(m.From) && (unranked == "p1" || unranked == "p3") {
 		m.Priority, m.Defaulted = unranked, true
 	}
-	if replyLift && m.Priority == "p3" {
+	if replyLift != "off" && m.Priority == "p3" {
 		liftReply := false
 		if parent.ID != "" && parent.From == m.To && m.ToSession != "" && parent.FromSession == m.ToSession {
 			liftReply = m.Defaulted
-			if !liftReply {
+			if !liftReply && (replyLift == "all" || !askedNothing(parent)) {
 				current, err := b.store.GetMessage(ctx, parent.ID)
 				if err != nil {
-					return "", false, err
+					return "", "", err
 				}
 				liftReply = current.Status != StatusReplied
 			}
 		}
-		if liftReply || AsksQuestions(*m) {
+		if liftReply {
+			raised = "it is the first answer to a message of that session"
+			if parent.Meta["kind"] == "question" {
+				raised = "it is the first answer to a question of that session"
+			}
+		} else if AsksQuestions(*m) {
+			raised = "it asks a question"
+		}
+		if raised != "" {
 			m.Priority = "p1"
 		}
 	}
 	// A question the sender declared has someone waiting on the answer, so it never waits in a digest.
 	// A kind read from the first line is a guess and keeps the sender's priority.
-	questionLift := m.Priority == "p3" && m.Meta["kind"] == "question" && m.Meta["kind_source"] != "prefix"
-	if questionLift {
-		m.Priority = "p1"
+	if m.Priority == "p3" && m.Meta["kind"] == "question" && m.Meta["kind_source"] != "prefix" {
+		m.Priority, raised = "p1", "kind=question"
 	}
-	formNote, err := b.recordDecisionForm(ctx, m, kindAware)
+	formNote, err = b.recordDecisionForm(ctx, m, kindAware)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	if err := b.store.InsertMessage(ctx, *m); err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	select {
 	case b.decisionKick <- struct{}{}:
@@ -966,7 +974,7 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			b.emitMessage(StatusReplied, parent, "", "")
 		}
 	}
-	return formNote, questionLift, nil
+	return formNote, raised, nil
 }
 
 // Receive claims queued messages for agent, long-polling up to wait when the
