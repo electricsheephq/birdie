@@ -140,6 +140,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{-32602, "invalid params"}
 	}
+	if p.Name == "long_turn_hint" {
+		if h := notifyHost(s.currentHost()); h != nil && h.long != nil {
+			return toolText(s.longTurnHint(p), false), nil
+		}
+	}
 	if p.Name == "register_session" {
 		return s.registerCodex(ctx, p), nil
 	}
@@ -222,6 +227,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 			Meta: meta, Priority: a.Priority, Kind: a.Kind, State: a.State, KindAware: true, ProceedAt: a.ProceedAt})
 		if err == nil {
 			s.sentOn(m.ThreadID)
+			if a.InReplyTo != "" {
+				codex.hintRead(sessionID, m.ThreadID)
+			}
 		}
 		result := map[string]any{"message_id": m.ID, "thread_id": m.ThreadID, "status": m.Status, "note": m.Note, "priority": m.Priority}
 		result["receipt"] = "get_thread shows when it is delivered; don't wait for it."
@@ -314,6 +322,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 				}
 			}
 		}
+		if err == nil {
+			notify.hintRead(sessionID, "")
+		}
 		if notify != nil && notify.pending == sessionID {
 			notify.pending = ""
 		}
@@ -342,6 +353,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if codex != nil && err == nil {
 			*taken = s.codexMail(ctx, codex, reply, msgs, *taken, "wait_for_reply")
+			codex.hintRead(sessionID, a.ThreadID)
 		}
 		out = reply
 	case "get_thread":
@@ -353,6 +365,9 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage, taken *[]bus
 		}
 		if codex != nil && err == nil {
 			err = codex.codexThread(thread, msgs, a)
+			if err == nil {
+				codex.hintRead(sessionID, a.ThreadID)
+			}
 		}
 		out = thread
 	case "list_sent":
