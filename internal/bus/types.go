@@ -153,9 +153,15 @@ func ReplyLiftKey(name string) string {
 	return "reply_lift:" + name
 }
 
-// ReplyLift reports whether qualifying p3 mail is raised to p1.
-func (a Agent) ReplyLift(name string) bool {
-	return cmp.Or(a.Config[ReplyLiftKey(name)], a.Config[ReplyLiftKey("")]) != "off"
+// ReplyLift returns the effective setting for raising p3 mail to p1: "on" leaves out a first reply
+// to a message that asked nothing, "all" doesn't, and "off" raises no reply.
+func (a Agent) ReplyLift(name string) string {
+	switch value := cmp.Or(a.Config[ReplyLiftKey(name)], a.Config[ReplyLiftKey("")]); value {
+	case "off", "all":
+		return value
+	default:
+		return "on"
+	}
 }
 
 // TriageKey is the config key for an agent or one of its session names.
