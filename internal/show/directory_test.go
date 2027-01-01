@@ -87,8 +87,10 @@ func TestSessionsThatShareANameShowTheWholeAddress(t *testing.T) {
 		running("c1", "room"), running("c2", "room"), running("c3", "hall", func(s *bus.Session) { s.GivenName = "room" }),
 		running("c4", "attic"), running("c5", "attic", func(s *bus.Session) { s.Running = false }),
 		running("c6", "c4"), running("c7", ""),
+		running("c8", "yard"), running("c9", "shed", func(s *bus.Session) { s.GivenName = "yard" }),
 	)}}
-	same(t, d.lines(t), "claude/room#c1 free", "claude/room#c2 free", "claude/room#c3 free", "claude/attic free", "claude/c4#c6 free", "claude/c7 free")
+	same(t, d.lines(t), "claude/room#c1 free", "claude/room#c2 free", "claude/room#c3 free", "claude/attic free", "claude/c4#c6 free", "claude/c7 free",
+		"claude/yard#c8 free", "claude/yard#c9 free")
 }
 
 func TestAStateIsSaidInPlainWords(t *testing.T) {

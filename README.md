@@ -727,7 +727,8 @@ turn recording back on. Shadow is the default.
 HTTP API (Bearer token): `POST /v1/messages`, `GET /v1/inbox?wait=30s`,
 `GET /v1/unread`, `GET /v1/sent`, `POST /v1/messages/{id}/ack|nack`,
 `POST /v1/messages/{id}/acknowledge`, `GET /v1/threads/{id}`,
-`GET /v1/agents`, `GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
+`GET /v1/agents` (`closed=1` adds the sessions that stopped in the last day),
+`GET /v1/me`, `PUT|DELETE /v1/sessions/{id}`,
 `PUT /v1/sessions/{id}/hold|introduction`, and for the board `GET|POST /v1/board`,
 `GET /v1/board/search?q=`, `GET|POST /v1/board/{number}`,
 `POST /v1/board/{number}/posts|decisions` and `GET /v1/roles`. With `view=text`
