@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,15 +63,17 @@ type Refusal struct {
 	FromName                string // the sender's session name now, looked up when read
 	To, ToSession, Asked    string
 	Times                   int // how often the same letter was refused, until a session is told
+	Urgent                  int // how many of those may not be able to wait
 	StoppedAt               time.Time
 	Kind, Priority, Subject string
 }
 
 // Wanted says who wrote to a session that isn't running: letters refused, and
-// messages that wait for it. Only the sender and the time of Last are set.
+// messages that wait for it. Urgent counts those of both that may not be able
+// to wait. Only the sender and the time of Last are set.
 type Wanted struct {
-	Refused, Waiting int
-	Last             Refusal
+	Refused, Waiting, Urgent int
+	Last                     Refusal
 }
 
 // RefusalStore keeps what birdie knows about letters to closed sessions.
@@ -147,10 +150,15 @@ func (b *Bus) keepOutline(ctx context.Context, from string, in SendInput, to Age
 		m := Message{From: from, To: to.Name, Content: in.Content, Priority: in.Priority}
 		b.recordKind(ctx, &m, in, true)
 		// Before the write, which can keep the database to itself for long.
-		if kind := m.Meta["kind"]; in.Priority == "p0" || in.Priority == "p1" || kind == "question" || kind == "decision" || in.ProceedAt != "" {
+		kind, urgent := m.Meta["kind"], 0
+		if in.Priority == "p0" || in.Priority == "p1" || kind == "question" || kind == "decision" || in.ProceedAt != "" {
+			urgent = 1
 			tail <- elsewhere(b.noticeHolders(ctx), Writer{from, in.FromSession}, Writer{to.Name, e.ended.ID})
 		} else {
 			tail <- ""
+		}
+		if from == "me" || AsksQuestions(m) {
+			urgent = 1
 		}
 		session := in.FromSession
 		if !sessionPattern.MatchString(session) { // the sender reports it, so it can be anything
@@ -162,7 +170,7 @@ func (b *Bus) keepOutline(ctx context.Context, from string, in SendInput, to Age
 		}
 		err := b.store.AddRefusal(ctx, Refusal{
 			At: now, From: from, FromSession: session, To: to.Name, ToSession: e.ended.ID, Asked: asked, StoppedAt: stopped,
-			Kind: m.Meta["kind"], Priority: in.Priority, Subject: subjectOf(in.Content),
+			Kind: kind, Priority: in.Priority, Subject: subjectOf(in.Content), Urgent: urgent,
 		})
 		if err != nil {
 			b.log.Error("keep the outline of a refused letter", "to", to.Name, "session", e.ended.ID, "err", err)
@@ -564,6 +572,9 @@ func (b *Bus) tellClosed(ctx context.Context) error {
 	return nil
 }
 
+// claudeID is a conversation of Claude Code, not a name birdie made up for one.
+var claudeID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 func closedText(closed []closedSession, cases []refusedCase) string {
 	var text strings.Builder
 	n := len(closed)
@@ -577,9 +588,13 @@ func closedText(closed []closedSession, cases []refusedCase) string {
 		if c.EndedAt.IsZero() {
 			how = "silent"
 		}
-		fmt.Fprintf(&text, "- %s: %s, %s since %s. Refused: %s. Waiting for it: %d. The last one came from %s, %s.\n",
+		fmt.Fprintf(&text, "- %s: %s, %s since %s. Refused: %s. Waiting for it: %d. Urgent among them: %d. The last of all came from %s, %s.",
 			strings.Join(c.roles, ", "), addressOf(Agent{Name: c.Agent}, c.Session), how, c.StoppedAt().Local().Format(noticeTime),
-			letters(c.wanted.Refused), c.wanted.Waiting, c.wanted.Last.sender(), c.wanted.Last.At.Local().Format(noticeTime))
+			letters(c.wanted.Refused), c.wanted.Waiting, c.wanted.Urgent, c.wanted.Last.sender(), c.wanted.Last.At.Local().Format(noticeTime))
+		if c.Agent == "claude" && claudeID.MatchString(c.ID) {
+			text.WriteString(" Its link in the Claude desktop app: claude://resume?session=" + c.ID)
+		}
+		text.WriteString("\n")
 	}
 	text.WriteString("Birdie opened nothing and resent nothing. Open a session if it should run, or bind its role to another one: birdie role set NAME ADDRESS.")
 	if len(cases) > 0 {

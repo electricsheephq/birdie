@@ -744,7 +744,10 @@ birdie closed-notice off
 
 When a session that holds a role has been closed for 15 minutes and somebody
 wrote to it, the holder of `@rm` gets one p1 message that names every such
-session, how many letters were refused and how many messages wait. If they are
+session, how many letters were refused, how many messages wait, and how many of
+both are urgent (a p0, a p1, a question, a decision, one with a deadline, or one
+of your own). For a session of the agent `claude` it also gives the link that opens
+it again in the Claude desktop app. If they are
 still closed after an hour, `@coordinator` is told too. Each role hears once
 about each time a session stops, and gets at most one such message an hour (or
 in the time it was told after, if that is longer); what comes up in between waits for the next
