@@ -180,6 +180,83 @@ func TestAP3ThatCannotWaitDoesNotWaitForABundle(t *testing.T) {
 	}
 }
 
+func TestAP1FromAnotherLeadTakesTheBundleAlong(t *testing.T) {
+	for _, at := range atRest {
+		for _, tag := range []string{"carol#boss=0", "carol#boss=10m", "chief=0"} {
+			p := newBundled(t)
+			report(t, p.Bus, "carol", "boss", "boss", bus.TierPush, *p.now)
+			report(t, p.Bus, "carol", "aide", "aide", bus.TierPush, *p.now)
+			if _, err := p.SetRole(t.Context(), "chief", "carol/boss"); err != nil {
+				t.Fatal(err)
+			}
+			p.tag(t, "bob#desk=10m", tag)
+			p.claim(t, at)
+			write := func(session, priority string) bus.Message {
+				t.Helper()
+				m, err := p.Send(t.Context(), "carol", bus.SendInput{To: "bob/desk", Content: "text", Priority: priority, FromSession: session})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			waiting, aide, news, plain := p.sendToDesk(t, "alice", "p1", "answer"), write("aide", "p1"), write("boss", "p3"), write("boss", "")
+			p.pass(t, time.Minute)
+			p.claim(t, at) // another chat of the same agent is no lead, and a lead must rank its letter p1
+			urgent := write("boss", "p1")
+			if strings.Contains(urgent.Note, "held") {
+				t.Errorf("%s %s: %s", at, tag, urgent.Note)
+			}
+			p.pass(t, bus.Coalesce)
+			p.ack(t, p.claim(t, at, waiting.ID, aide.ID, plain.ID, urgent.ID, news.ID))
+
+			// Its own letters come as they come with 0. Otherwise they wait, but not those of bob's chat.
+			report(t, p.Bus, "carol", "boss", "boss", bus.TierPush, *p.now)
+			own := holdSend(t, p.Bus, "alice", bus.SendInput{To: "carol/boss", Content: "answer", Priority: "p1"})
+			p.pass(t, time.Minute)
+			report(t, p.Bus, "carol", "boss", "boss", bus.TierPush, *p.now)
+			boss := bus.ReceiveInput{Agent: "carol", Session: "boss", Push: true, At: at}
+			if strings.HasSuffix(tag, "=0") {
+				holdClaim(t, p.Bus, boss, own.ID)
+				continue
+			}
+			holdClaim(t, p.Bus, boss)
+			m, err := p.Send(t.Context(), "bob", bus.SendInput{To: "carol/boss", Content: "urgent", Priority: "p1", FromSession: "desk"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.pass(t, bus.Coalesce)
+			holdClaim(t, p.Bus, boss, own.ID, m.ID)
+		}
+	}
+}
+
+func TestAFullBundleGoesBeforeItsTime(t *testing.T) {
+	for _, at := range atRest {
+		p := newBundled(t, "bob#desk=20m")
+		p.claim(t, at)
+		half := strings.Repeat("x", bus.BundleFull/2)
+		first, update := p.sendToDesk(t, "alice", "p1", half), p.sendToDesk(t, "alice", "p3", "update")
+		p.pass(t, time.Minute)
+		p.claim(t, at)
+		last := p.sendToDesk(t, "carol", "p1", half)
+		if strings.Contains(last.Note, "held") {
+			t.Errorf("%s: %s", at, last.Note)
+		}
+		p.pass(t, bus.Coalesce)
+		got := p.claim(t, at, first.ID, last.ID, update.ID)
+		if got[0].Content != half || got[1].Content != half {
+			t.Errorf("%s: a letter isn't whole", at)
+		}
+		p.ack(t, got)
+
+		next := p.sendToDesk(t, "carol", "p1", "next") // the next one starts anew
+		p.pass(t, 19*time.Minute)
+		p.claim(t, at)
+		p.pass(t, time.Minute)
+		p.claim(t, at, next.ID)
+	}
+}
+
 // A host gives letters back, or lets their claim run out, while it may still have them in its own queue.
 func TestALetterHandedOutBeforeWaitsInNoOtherBundle(t *testing.T) {
 	for _, at := range atRest {
@@ -569,6 +646,7 @@ func TestTheOwnersListOfBundlesIsChecked(t *testing.T) {
 		"lead=10m":                    "lead=10m",
 		"bob/desk=1m lead=30m":        "bob#desk=1m lead=30m",
 		"bob#desk=90s":                "bob#desk=90s",
+		"lead=10m bob#desk=0":         "lead=10m bob#desk=0",
 		"bob/twin#lab=5m bob#den=10m": "bob#lab=5m bob#den=10m",
 	} {
 		if got, err := p.BundleSetting(t.Context(), strings.Fields(entries)); err != nil || got != want {

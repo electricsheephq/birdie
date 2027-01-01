@@ -560,7 +560,8 @@ func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 // birdie's own, any with a deadline too near to wait, and any that was handed out
 // before and came back: its host may still show it. due is when the bundle goes,
 // zero without one. Until then pass is the condition for what goes alone, p3 too,
-// since without a tag the bundle would have taken it along at once.
+// since without a tag the bundle would have taken it along at once. It is due as
+// soon as another tagged chat's p1 waits in it, or what waits is enough for one turn.
 func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string, args []any, now time.Time) (pass string, due time.Time, err error) {
 	if f.Bundle <= 0 || f.Thread != "" || f.At == bus.Midturn {
 		return "", due, nil
@@ -571,12 +572,22 @@ func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string,
 			bus.SystemSender, bus.LegacySystemSender, goes, bus.BundleDeadline.Milliseconds())
 	}
 	own := fmt.Sprintf("m.created_at + %d", f.Bundle.Milliseconds())
+	lead, leads := "0", []any{}
+	for _, l := range f.Leads {
+		lead += " OR (m.sender = ? AND m.from_session = ?)"
+		leads = append(leads, l.Agent, l.Session)
+	}
 	var oldest sql.NullInt64
-	var p0 bool
+	var p0, fromLead bool
+	var size int64
 	err = q.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (-1, 1) AND NOT (1`+alone(own)+`) THEN m.created_at END),
-		COALESCE(MAX(m.priority = 0), 0) FROM messages m WHERE`+where, args...).Scan(&oldest, &p0)
+		COALESCE(MAX(m.priority = 0), 0), COALESCE(MAX(m.priority = 1 AND (`+lead+`)), 0), COALESCE(SUM(`+contentSize+`), 0)
+		FROM messages m WHERE`+where, append(leads, args...)...).Scan(&oldest, &p0, &fromLead, &size)
 	if err != nil || !oldest.Valid {
 		return "", due, err
+	}
+	if fromLead || size >= bus.BundleFull {
+		return "", now, nil
 	}
 	due = time.UnixMilli(oldest.Int64).Add(f.Bundle)
 	// A letter from the future means that the clock was set back: don't wait for it to catch up.

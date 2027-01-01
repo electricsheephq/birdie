@@ -11,7 +11,8 @@ import (
 
 // A chat that many agents write to is torn out of its work by every letter. The owner can tag it with
 // a time: its ordinary letters, p1 and unranked, then wait until the oldest is that old, and all go as
-// one delivery. The store's positionGate decides that.
+// one delivery. The store's positionGate decides that. Tagged chats lead others: what one of them
+// ranks p1 for another doesn't wait, and takes along what does.
 
 const (
 	// BundleKey holds the tagged chats, as parseBundles reads them. Empty means none.
@@ -19,12 +20,16 @@ const (
 	// BundleDeadline: a letter whose deadline comes before its bundle, or less than this after it, doesn't
 	// wait. Later, its reader's silence wouldn't count; the minute covers a bundle that takes a moment.
 	BundleDeadline = MinNotice + time.Minute
-	maxBundles     = 20
-	minBundle      = time.Minute
-	maxBundle      = 30 * time.Minute
+	// BundleFull: a bundle goes before its time once the letters that wait hold this much text, so
+	// that no chat gets too much at once.
+	BundleFull = 29_000
+	maxBundles = 20
+	minBundle  = time.Minute
+	maxBundle  = 30 * time.Minute
 )
 
-// Bundle is a tagged chat: a session, or whoever holds Role. Typed is the time as the owner wrote it.
+// Bundle is a tagged chat: a session, or whoever holds Role. Typed is the time as the owner wrote it;
+// 0 means that the chat leads, too, but gets its own letters one by one.
 type Bundle struct {
 	Role string
 	Writer
@@ -47,8 +52,8 @@ func parseBundles(entries []string) (list []Bundle, err error) {
 		if err != nil || !ok {
 			return nil, fmt.Errorf("%w: %q should be a role or a chat's address, and a time, such as lead=10m", ErrInvalid, entry)
 		}
-		if d < minBundle || d > maxBundle {
-			return nil, fmt.Errorf("%w: the time in %q must be from 1m to 30m", ErrInvalid, entry)
+		if d != 0 && (d < minBundle || d > maxBundle) {
+			return nil, fmt.Errorf("%w: the time in %q must be from 1m to 30m, or 0", ErrInvalid, entry)
 		}
 		if slices.ContainsFunc(list, func(o Bundle) bool { return o.Role == e.Role && o.Writer == e.Writer }) {
 			return nil, fmt.Errorf("%w: name %s once", ErrInvalid, who)
@@ -118,17 +123,22 @@ func (b *Bus) Bundles(ctx context.Context) ([]Bundle, error) {
 	return list, err
 }
 
-// bundleOf is how old a chat's letters get before they go together, or zero without a tag. Of two tags the shorter counts.
-func (b *Bus) bundleOf(ctx context.Context, agent, session string) (after time.Duration, err error) {
+// bundleOf is how old a chat's letters get before they go together, or zero without a tag, and the other
+// tagged chats, whose p1 doesn't wait. Of two tags the shorter time counts.
+func (b *Bus) bundleOf(ctx context.Context, agent, session string) (after time.Duration, leads []Writer, err error) {
 	list, err := b.Bundles(ctx)
 	if errors.Is(err, ErrInvalid) {
 		b.log.Error("read whose letters go together; birdie bundle sets it anew", "err", err)
 		err = nil // a setting nobody can read must not stop the mail
 	}
 	for _, e := range list {
-		if session != "" && e.Writer == (Writer{agent, session}) && (after == 0 || e.After < after) {
+		switch {
+		case e.Session == "" || session == "":
+		case e.Writer != (Writer{agent, session}):
+			leads = append(leads, e.Writer)
+		case e.After > 0 && (after == 0 || e.After < after):
 			after = e.After
 		}
 	}
-	return after, err
+	return after, leads, err
 }

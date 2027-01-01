@@ -134,15 +134,20 @@ A hold can last up to 12 hours. P0, owner messages, birdie notices, and replies
 you actively wait for still come through. Setting or clearing uses the running daemon.
 
 A chat that many agents write to can get its letters together instead of one by
-one. `birdie bundle lead=10m` (on this machine only; off by default) holds the
-letters for whoever has the role `@lead` until the oldest one is ten minutes old,
-then hands over everything that waits as one delivery. Instead of a role, give one
+one. `birdie bundle lead=20m` (on this machine only; off by default) holds the
+letters for whoever has the role `@lead` until the oldest one is twenty minutes
+old, or until what waits holds 29,000 characters. Then it hands over everything
+that waits as one delivery, each letter whole. Instead of a role, give one
 chat's address, as in `birdie bundle claude/api=5m`. The times go from 1 to 30
-minutes, and each call sets the whole list; `birdie bundle` shows it, and `birdie
-bundle off` ends it. A P0 goes at once and takes the others along. Your own
-letters, birdie's notices, a reply the chat waits for, and a letter whose deadline
-is too near for its silence to count don't wait either, and `check_inbox` shows everything at any time. The
-sender reads in the note on its letter when the chat gets it.
+minutes, and each call sets the whole list; `birdie bundle` shows it, and
+`birdie bundle off` ends it.
+
+A P0 goes at once and takes the others along. So does a p1 from one chat of this
+list to another: they lead others. `boss=0` puts a chat on the list that gets
+its own letters as they come. Your own letters, birdie's notices, a reply the
+chat waits for, and a letter whose deadline is too near for its silence to count
+don't wait either, and `check_inbox` shows everything at any time. The sender
+reads in the note on its letter when the chat gets it.
 
 A pull-only session gets messages only when it checks (`check_inbox`,
 `wait_for_reply`). Nothing starts a turn in it, and nothing is put into its

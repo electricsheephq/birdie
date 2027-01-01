@@ -1162,7 +1162,7 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 	}
 	var a Agent
 	var err error
-	if f.Bundle, err = b.bundleOf(ctx, in.Agent, in.Session); err != nil {
+	if f.Bundle, f.Leads, err = b.bundleOf(ctx, in.Agent, in.Session); err != nil {
 		return f, err
 	}
 	if in.Triage && in.At != "" {
@@ -1552,11 +1552,11 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 		if cost == "" && m.Priority != "p3" && at != Midturn {
 			cost = "wakes_cold"
 		}
-		bundle, err := b.bundleOf(ctx, to.Name, target.ID)
+		bundle, leads, err := b.bundleOf(ctx, to.Name, target.ID)
 		if err != nil {
 			return "queued", "", due
 		}
-		f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true, Bundle: bundle,
+		f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true, Bundle: bundle, Leads: leads,
 			Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
 			open, _, err := b.store.InboxAllowsHeld(ctx, f, m.ID, now)

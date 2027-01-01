@@ -403,6 +403,8 @@ type ClaimFilter struct {
 	// Bundle is how old the chat's ordinary letters get before they go
 	// together, or zero if they don't wait for each other (see Bundle).
 	Bundle time.Duration
+	// Leads are the other tagged chats. Their p1 doesn't wait.
+	Leads []Writer
 	// RespectHold applies the session's focus hold.
 	RespectHold bool
 	// Unpinned also takes messages not pinned to any session.
