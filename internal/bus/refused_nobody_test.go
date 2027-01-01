@@ -428,6 +428,21 @@ func TestAHolderIsntToldOfItsOwnLetters(t *testing.T) {
 	s.quietDesk("its own letter makes no case news", "bob/b1")
 }
 
+// A day after the role was told, the next sender gets the role's time to correct
+// its address, too, although the first letter still lies unread.
+func TestALaterRefusalGetsTheRolesTimeAgain(t *testing.T) {
+	s := newBot(t)
+	s.nobody("alice", "a1", "carol", "first")
+	s.pass(15*time.Minute, "bob/b1")
+	s.contains(s.letter("bob/b1"), "carol: once")
+	s.pass(25*time.Hour, "bob/b1")
+	s.nobody("bob", "b2", "carol", "second")
+	s.pass(10*time.Minute, "bob/b1")
+	s.quietDesk("within the role's time", "bob/b1")
+	s.pass(5*time.Minute, "bob/b1")
+	s.contains(s.letter("bob/b1"), "carol: 2 times since")
+}
+
 func TestARefusalFromBeforeTheClockWasSetBackIsToldInTimeAndOnce(t *testing.T) {
 	setBack := func(s *shop, back time.Duration) {
 		s.now = s.now.Add(-back)

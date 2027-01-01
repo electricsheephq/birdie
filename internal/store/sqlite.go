@@ -918,6 +918,12 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 		args = append(args, q.Before.UnixMilli(), q.Before.UnixMilli())
 	} else {
 		where += ` AND m.held_at = 0`
+		if !q.StoppedBefore.IsZero() {
+			// A stop in the future means that the clock was set back since.
+			where += ` AND (m.to_session = '' OR s.id IS NULL OR m.priority = 0 OR COALESCE(json_extract(m.meta, '$.proceed_at'), '') != ''
+				OR CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END NOT BETWEEN ? AND ?)`
+			args = append(args, q.StoppedBefore.UnixMilli()+1, q.Now.Add(time.Minute).UnixMilli())
+		}
 	}
 	args = append(args, q.Limit)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -929,7 +935,7 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	// Notices need routing details, not full content or caller-supplied metadata.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.thread_id, m.in_reply_to, m.sender, m.recipient,
 		m.from_session, m.to_session, substr(CAST(m.content AS BLOB), 1, ?), '{}',
-		m.status, m.attempts, m.created_at, m.priority, COALESCE(s.name, ''), `+pressing+` FROM messages m
+		m.status, m.attempts, m.created_at, m.priority, COALESCE(s.name, ''), COALESCE(CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END, 0), `+pressing+` FROM messages m
 		LEFT JOIN sessions s ON s.agent = m.recipient AND s.id = m.to_session
 		WHERE `+where+` ORDER BY m.seq LIMIT ?`, append([]any{4 * bus.PreviewRunes}, args...)...)
 	if err != nil {
@@ -938,12 +944,14 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	var held []bus.HeldMessage
 	for rows.Next() {
 		var h bus.HeldMessage
-		m, err := scanMessage(withMore{rows, []any{&h.SessionName, &h.Pressing}})
+		var stopped int64
+		m, err := scanMessage(withMore{rows, []any{&h.SessionName, &stopped, &h.Pressing}})
 		if err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
 		h.Message = m
+		h.StoppedAt = unixMilli(stopped)
 		held = append(held, h)
 	}
 	rows.Close()

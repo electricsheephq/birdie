@@ -35,6 +35,9 @@ const (
 	// reported. Sessions report every SessionBeat.
 	SessionTTL  = 90 * time.Second
 	SessionBeat = 30 * time.Second
+	// RestartGrace is how long a session may be away before the senders of its
+	// held mail hear of it. Most restarts are over by then.
+	RestartGrace = 5 * time.Minute
 	// SessionRetention is how long a session is listed after it stops.
 	SessionRetention = 24 * time.Hour
 	// DefaultHoldFor is how long a message waits for a session that stopped
@@ -54,7 +57,11 @@ const (
 	DefaultLoopLimit = 12
 	LoopWindow       = 10 * time.Minute
 
-	noticeKey        = "notice"
+	noticeKey = "notice"
+	// HeldNotice starts the notice about mail held for a session that is away.
+	HeldNotice = "Not lost: "
+	// CantWait starts the sentence that names somebody else to write to.
+	CantWait         = "If it can't wait:"
 	noticeUnanswered = "unanswered"
 	noticeSilent     = "not_answered" // shown in a turn that ended normally: silence still counts at a deadline
 )
@@ -98,6 +105,8 @@ type Bus struct {
 	// stopped or expires anything: SessionTTL, long enough for every running
 	// session to report. Negative means not at all.
 	QuietFor time.Duration
+	// HeldGrace overrides RestartGrace for tests; negative means none.
+	HeldGrace time.Duration
 	// UnpinnedGrace overrides how long mail for no session, for an agent that
 	// needs one, waits before it counts as held: DefaultUnpinnedGrace, so a
 	// session waiting on its thread takes it first. Negative means none.
@@ -484,6 +493,18 @@ func (b *Bus) quietSince(l *listening, now time.Time) bool {
 	return q > 0 && now.UnixMilli()-l.since.UnixMilli() < q.Milliseconds()
 }
 
+// stoppedBefore is when a session must have stopped by for the senders of its
+// held mail to hear of it, so that a restart worries nobody.
+func (b *Bus) stoppedBefore(now time.Time) time.Time {
+	switch {
+	case b.HeldGrace < 0:
+		return time.Time{}
+	case b.HeldGrace > 0:
+		return b.awakeSince(now.Add(-b.HeldGrace))
+	}
+	return b.awakeSince(now.Add(-RestartGrace))
+}
+
 // noticeHeld tells the senders of messages held for a session that isn't
 // running, once each, that they are held. It also takes back what such a
 // session was told of refused letters and never read. Only the sweep, which notices a
@@ -492,7 +513,7 @@ func (b *Bus) quietSince(l *listening, now time.Time) bool {
 func (b *Bus) noticeHeld(ctx context.Context, lapsed bool) {
 	now := time.Now()
 	lapsed = lapsed && !b.quiet(now)
-	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Now: now, Limit: inboxBatch})
+	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), StoppedBefore: b.stoppedBefore(now), Now: now, Limit: inboxBatch})
 	now = b.now()
 	liveSince := time.UnixMilli(0)
 	if lapsed {
@@ -626,8 +647,16 @@ func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, hold
 			text = fmt.Sprintf("%s: %s to %s expired. That session stopped and didn't come back within %s, so %s never delivered, and no other session got %s. To reach a session that is running, send a new message to its address (list_agents shows them).",
 				RecipientSessionEnded, subject, label, days(hold), plural(len(ids), "it was", "they were"), plural(len(ids), "it", "them"))
 		} else {
-			text = fmt.Sprintf("%s: %s to %s %s held. That session isn't running, so %s for that session to come back, for up to %s from when it stopped or you sent %s, whichever is later; after that %s and you'll be told. No other session gets %s. To reach a session that is running, send a new message to its address (list_agents shows them).",
-				RecipientSessionEnded, subject, label, verb, plural(len(ids), "it waits", "they wait"), days(hold), plural(len(ids), "it", "them"), plural(len(ids), "it expires", "they expire"), plural(len(ids), "it", "them"))
+			since := ""
+			if at := g[0].StoppedAt; !at.IsZero() {
+				format := "15:04"
+				if now.Sub(at) >= 12*time.Hour {
+					format = "Jan 2 15:04"
+				}
+				since = " since " + at.Local().Format(format)
+			}
+			text = fmt.Sprintf(HeldNotice+"%s to %s %s for that session, which has been away%s (%s). %s when it comes back, and no other session gets %s. If it stays away for %s, %s and you'll be told. To reach a running session, send a new message to its address (list_agents shows them).",
+				subject, label, plural(len(ids), "waits", "wait"), since, RecipientSessionEnded, plural(len(ids), "It goes there", "They go there"), plural(len(ids), "it", "them"), days(hold), plural(len(ids), "it expires", "they expire"))
 		}
 		if slices.ContainsFunc(g, func(h HeldMessage) bool { return h.Pressing }) {
 			text += elsewhere(holders, Writer{k.from, k.fromSession}, Writer{k.to, k.toSession})
