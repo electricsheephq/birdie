@@ -555,13 +555,62 @@ func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 	return q, args
 }
 
+// goesAlone is the condition for a letter that doesn't wait in a bundle which goes at goes.
+func goesAlone(goes string) string {
+	return fmt.Sprintf(` AND (m.taken_by != '' OR m.sender IN ('me', '%s', '%s')
+		OR COALESCE(unixepoch(json_extract(m.meta, '$.proceed_at')) * 1000 < %s + %d, 0))`,
+		bus.SystemSender, bus.LegacySystemSender, goes, bus.BundleDeadline.Milliseconds())
+}
+
+// heldBundle finds the bundle that a tagged chat's ordinary letters wait in: p1
+// and unranked ones, but not those that go alone, which are the owner's,
+// birdie's own, any with a deadline too near to wait, and any that was handed out
+// before and came back: its host may still show it. due is when the bundle goes,
+// zero without one. Until then pass is the condition for what goes alone, p3 too,
+// since without a tag the bundle would have taken it along at once. It is due as
+// soon as another tagged chat's p1 waits in it, or what waits is enough for one turn.
+func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string, args []any, now time.Time) (pass string, due time.Time, err error) {
+	if f.Bundle <= 0 || f.Thread != "" || f.At == bus.Midturn {
+		return "", due, nil
+	}
+	own := fmt.Sprintf("m.created_at + %d", f.Bundle.Milliseconds())
+	lead, leads := "0", []any{}
+	for _, l := range f.Leads {
+		lead += " OR (m.sender = ? AND m.from_session = ?)"
+		leads = append(leads, l.Agent, l.Session)
+	}
+	var oldest sql.NullInt64
+	var p0, fromLead bool
+	var size int64
+	err = q.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (-1, 1) AND NOT (1`+goesAlone(own)+`) THEN m.created_at END),
+		COALESCE(MAX(m.priority = 0), 0), COALESCE(MAX(m.priority = 1 AND (`+lead+`)), 0), COALESCE(SUM(length(m.content)), 0)
+		FROM messages m WHERE`+where, append(leads, args...)...).Scan(&oldest, &p0, &fromLead, &size)
+	if err != nil || !oldest.Valid {
+		return "", due, err
+	}
+	if fromLead || size >= bus.BundleFull {
+		return "", now, nil
+	}
+	due = time.UnixMilli(oldest.Int64).Add(f.Bundle)
+	// A letter from the future means that the clock was set back: don't wait for it to catch up.
+	if left := due.Sub(now); p0 || left <= 0 || left > f.Bundle+time.Minute {
+		return "", due, nil
+	}
+	return goesAlone(fmt.Sprintf("MIN(%s, %d)", own, due.UnixMilli())), due, nil
+}
+
 // positionGate runs in the claim transaction so overlapping polls cannot
 // both reserve the same digest window. The age checks use the same inbox
 // predicate as the claim, including leases that have run out.
 func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where string, args []any, now time.Time) (gate string, carry bool, err error) {
+	held, midturn := "1, 3", " AND m.priority IN (-1, 0)"
+	if f.Bundle > 0 && f.Thread == "" {
+		// A tagged chat's unranked letters wait for the end of its turn as well, but not those that go alone.
+		held, midturn = "-1, 1, 3", " AND (m.priority = 0 OR (m.priority = -1"+goesAlone(fmt.Sprintf("m.created_at + %d", f.Bundle.Milliseconds()))+"))"
+	}
 	var oldestHeld, oldestP3 sql.NullInt64
 	var ready, p0 bool
-	err = tx.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (1, 3) THEN m.created_at END),
+	err = tx.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (`+held+`) THEN m.created_at END),
 		MIN(CASE WHEN m.priority = 3 THEN m.created_at END),
 		COALESCE(MAX(m.priority IN (-1, 0, 1)), 0),
 		COALESCE(MAX(m.priority = 0), 0) FROM messages m WHERE`+where, args...).Scan(&oldestHeld, &oldestP3, &ready, &p0)
@@ -574,15 +623,25 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 	if p0 && f.Thread == "" {
 		return "", true, nil
 	}
-	if (f.At == bus.Boundary || f.At == bus.Turn) && (ready || !oldestP3.Valid) {
-		return "", false, nil
+	hold := " AND m.priority != 3"
+	if f.At == bus.Boundary || f.At == bus.Turn {
+		pass, due, err := heldBundle(ctx, tx, f, where, args, now)
+		if err != nil {
+			return "", false, err
+		}
+		if (ready && pass == "") || !oldestP3.Valid {
+			return pass, pass == "" && !due.IsZero(), nil // a bundle goes whole
+		}
+		if pass != "" {
+			hold = pass // unless a digest is due, which takes the bundle along
+		}
 	}
 	// A turn host shouldn't keep overdue mail behind the digest clock or an idle cache.
 	if f.At == bus.Turn && oldestP3.Int64 <= now.Add(-bus.HoldCeiling).UnixMilli() {
 		return "", false, nil
 	}
 	if f.At == bus.Midturn && (!oldestHeld.Valid || oldestHeld.Int64 > now.Add(-bus.Valve).UnixMilli()) {
-		return " AND m.priority IN (-1, 0)", false, nil
+		return midturn, false, nil
 	}
 
 	var lastRelease, lastDigest int64
@@ -596,9 +655,8 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		if lastRelease == 0 || lastRelease <= now.Add(-bus.Valve).UnixMilli() {
 			return "", false, nil
 		}
-		return " AND m.priority IN (-1, 0)", false, nil
+		return midturn, false, nil
 	}
-	const holdP3 = " AND m.priority != 3"
 	if f.At == bus.Turn {
 		var activeAt sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT MAX(active_at) FROM sessions
@@ -615,11 +673,11 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 			if oldestP3.Int64 <= now.Add(-bus.IdleRelease).UnixMilli() {
 				return "", false, nil
 			}
-			return holdP3, false, nil
+			return hold, false, nil
 		}
 		cutoff := now.Add(-f.Digest).UnixMilli()
 		if oldestP3.Int64 > cutoff || lastDigest > cutoff {
-			return holdP3, false, nil
+			return hold, false, nil
 		}
 		lastWarm := activeAt.Int64
 		if ownerWarm && (!activeAt.Valid || f.OwnerAt.UnixMilli() > lastWarm) {
@@ -629,7 +687,7 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		if f.Triage && (f.OwnerBusy || (ownerWarm && ownerAge < bus.QuietGap)) &&
 			lastWarm > now.Add(-(bus.CacheIdle-bus.QuietGap)).UnixMilli() &&
 			oldestP3.Int64 > now.Add(-bus.MaxDigest).UnixMilli() {
-			return holdP3, false, nil
+			return hold, false, nil
 		}
 		return "", false, nil
 	}
@@ -647,7 +705,7 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 			return "", false, err
 		}
 	}
-	return holdP3, false, nil
+	return hold, false, nil
 }
 
 type settleKey struct{ agent, session, predicate string }
@@ -721,7 +779,7 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		}
 	}
 	where, args := inboxWhere(f, now)
-	order, cols := "m.seq", msgCols
+	all, order, cols := where, "m.seq", msgCols
 	positioned := f.At != ""
 	limit := f.Limit
 	if positioned {
@@ -798,6 +856,13 @@ func (s *SQLite) ClaimInbox(ctx context.Context, f bus.ClaimFilter, now time.Tim
 		return nil, 0, err
 	}
 	if len(ids) == 0 {
+		_, due, err := heldBundle(ctx, tx, f, all, args, now)
+		if err != nil {
+			return nil, 0, err
+		}
+		if left := due.Sub(now); left > 0 && (wake == 0 || left < wake) {
+			wake = left // nothing else tells a waiting claim that the bundle is due
+		}
 		return []bus.Message{}, wake, tx.Commit()
 	}
 	if positioned && f.Triage {
@@ -992,21 +1057,37 @@ type withMore struct {
 
 func (w withMore) Scan(dest ...any) error { return w.r.Scan(append(dest, w.more...)...) }
 
-func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now time.Time) (bool, error) {
+func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, id string, now time.Time) (open bool, bundled time.Time, err error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return false, err
+		return false, bundled, err
 	}
 	defer tx.Rollback()
 	where, args := inboxWhere(f, now)
 	gate, _, err := positionGate(ctx, tx, f, where, args, now)
-	return gate == "", err
+	if err != nil || gate == "" || f.Bundle == 0 {
+		return gate == "" && err == nil, bundled, err
+	}
+	_, due, err := heldBundle(ctx, tx, f, where, args, now)
+	if err != nil {
+		return false, bundled, err
+	}
+	var alone bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages m WHERE`+where+gate+` AND m.id = ?)`, append(args, id)...).Scan(&alone)
+	if !alone {
+		bundled = due
+	}
+	return alone, bundled, err
 }
 
 func (s *SQLite) CountInbox(ctx context.Context, f bus.ClaimFilter, now time.Time) (bus.InboxCounts, error) {
 	where, args := inboxWhere(f, now)
 	var counts bus.InboxCounts
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1) THEN 1 END),
+	pass, _, err := heldBundle(ctx, s.db, f, where, args, now)
+	if err != nil {
+		return counts, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.priority IN (-1, 0, 1)`+pass+` THEN 1 END),
 		COALESCE(MAX(CASE WHEN m.priority = 0 THEN m.created_at END), 0)
 		FROM messages m WHERE`+where, args...).Scan(&counts.Unread, &counts.Urgent, &counts.NewestP0)
 	return counts, err

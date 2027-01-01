@@ -1131,7 +1131,8 @@ type InboxCounts struct {
 	NewestP0 int64 // when the newest p0 was sent, in Unix milliseconds, or 0
 }
 
-// UnreadCounts also counts the ready mail within the same inbox: p0, p1 and unranked, which no digest holds.
+// UnreadCounts also counts the ready mail within the same inbox: p0, p1 and unranked, which neither a digest
+// nor a bundle holds.
 func (b *Bus) UnreadCounts(ctx context.Context, in ReceiveInput) (InboxCounts, error) {
 	now := b.now()
 	f, err := b.claimFilter(ctx, in, now)
@@ -1139,6 +1140,11 @@ func (b *Bus) UnreadCounts(ctx context.Context, in ReceiveInput) (InboxCounts, e
 		return InboxCounts{}, err
 	}
 	f.RespectHold = in.Session != ""
+	b.mu.Lock()
+	if b.positions[[2]string{in.Agent, in.Session}].at == "" {
+		f.Bundle = 0 // a client that doesn't say where its turn is gets its letters one by one
+	}
+	b.mu.Unlock()
 	return b.store.CountInbox(ctx, f, now)
 }
 
@@ -1156,6 +1162,9 @@ func (b *Bus) claimFilter(ctx context.Context, in ReceiveInput, now time.Time) (
 	}
 	var a Agent
 	var err error
+	if f.Bundle, f.Leads, err = b.bundleOf(ctx, in.Agent, in.Session); err != nil {
+		return f, err
+	}
 	if in.Triage && in.At != "" {
 		a, err = b.store.GetAgent(ctx, in.Agent)
 		if err != nil {
@@ -1543,10 +1552,14 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 		if cost == "" && m.Priority != "p3" && at != Midturn {
 			cost = "wakes_cold"
 		}
+		bundle, leads, err := b.bundleOf(ctx, to.Name, target.ID)
+		if err != nil {
+			return "queued", "", due
+		}
+		f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true, Bundle: bundle, Leads: leads,
+			Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
 		if at != "" && (m.Priority == "p3" || (at == Midturn && m.Priority == "p1")) {
-			f := ClaimFilter{Agent: to.Name, Session: target.ID, Unpinned: target.Default, At: at, RespectHold: true,
-				Digest: position.digest, Triage: position.triage, OwnerAt: position.ownerAt, OwnerBusy: position.ownerBusy}
-			open, err := b.store.InboxAllowsHeld(ctx, f, now)
+			open, _, err := b.store.InboxAllowsHeld(ctx, f, m.ID, now)
 			if err != nil {
 				return "queued", "", due
 			}
@@ -1560,6 +1573,27 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 					cost = "wakes_cold"
 				}
 				return "goes now; it can go with the next batch", cost, due
+			}
+		}
+		if bundle > 0 && at != "" && (m.Priority == "p1" || m.Priority == "" || (m.Priority == "p3" && at != Midturn)) {
+			if at == Midturn {
+				f.At = Boundary // where it goes once the turn has ended
+			}
+			_, until, err := b.store.InboxAllowsHeld(ctx, f, m.ID, now)
+			if err != nil {
+				return "queued", "", due
+			}
+			digest := DigestEvery
+			if at == Turn {
+				digest = position.digest
+			}
+			// A p3 goes with the bundle or in its digest, whichever comes first.
+			if !until.IsZero() && (m.Priority != "p3" || until.Before(anchor.Add(digest))) {
+				until = until.Add(time.Minute - time.Millisecond).Truncate(time.Minute) // never a minute too early
+				if at == Midturn {
+					return fmt.Sprintf("held: %s takes its letters together, when its turn ends but not before about %s, or during a long turn after about 40 minutes; p0 goes through", name, until.Local().Format("15:04")), "held", due
+				}
+				return fmt.Sprintf("held: %s takes its letters together, about %s; p0 goes through; if it is in a turn then, it sees them when that ends", name, until.Local().Format("15:04")), "held", until
 			}
 		}
 		if at == Turn {
@@ -1585,7 +1619,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 			switch {
 			case m.Priority == "p0":
 				return "p0: offered after a short batching window; its host may hold peer messages for its user first", cost, due
-			case m.Priority == "p1" && at == Midturn:
+			case at == Midturn && (m.Priority == "p1" || (m.Priority == "" && bundle > 0)):
 				return "held: sees this when its turn ends, or during a long turn after about 40 minutes", "held", due
 			case m.Priority == "p3":
 				due = anchor.Add(DigestEvery)

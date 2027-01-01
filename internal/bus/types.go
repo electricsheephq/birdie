@@ -400,6 +400,11 @@ type ClaimFilter struct {
 	OwnerAt                time.Time
 	OwnerBusy              bool
 	DeadlineShown          bool
+	// Bundle is how old the chat's ordinary letters get before they go
+	// together, or zero if they don't wait for each other (see Bundle).
+	Bundle time.Duration
+	// Leads are the other tagged chats. Their p1 doesn't wait.
+	Leads []Writer
 	// RespectHold applies the session's focus hold.
 	RespectHold bool
 	// Unpinned also takes messages not pinned to any session.
@@ -459,7 +464,9 @@ type Store interface {
 	// CountInbox counts what ClaimInbox would take.
 	CountInbox(ctx context.Context, f ClaimFilter, now time.Time) (InboxCounts, error)
 	// InboxAllowsHeld checks the position gate without claiming or settling mail.
-	InboxAllowsHeld(ctx context.Context, f ClaimFilter, now time.Time) (bool, error)
+	// It is open, too, if only the message id passes. If that waits in a bundle,
+	// bundled is when the bundle goes.
+	InboxAllowsHeld(ctx context.Context, f ClaimFilter, id string, now time.Time) (open bool, bundled time.Time, err error)
 	// CountSent counts messages between the two agents since a time. The
 	// sender session must match, including an empty session. The recipient
 	// session must match when one is given.
