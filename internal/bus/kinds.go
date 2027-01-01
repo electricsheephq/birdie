@@ -136,6 +136,16 @@ func NeedsNoReply(m Message) bool {
 	return Informational(m) && m.Meta["wanted"] == "" && m.Priority != "p0" && state != "blocked" && state != "failing"
 }
 
+// askedNothing reports whether m's sender chose a kind that asks nothing, and nothing in m suggests
+// that it may need an answer. A result is judged as an fyi is.
+func askedNothing(m Message) bool {
+	if m.Meta["kind"] == "result" {
+		m.Meta = maps.Clone(m.Meta)
+		m.Meta["kind"] = "fyi"
+	}
+	return NeedsNoReply(m) && m.Meta["kind_source"] != "prefix" && !startsDecision(m.Content)
+}
+
 // WantsAnswer reports whether m asks its recipient something: a question, a decision, or a deadline
 // to object by. A decision that one of owners sends is an answer.
 func WantsAnswer(m Message, owners []string) bool {

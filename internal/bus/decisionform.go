@@ -298,6 +298,12 @@ func (cfg DecisionFormConfig) checkBlock(m Message, block decisionBlock) formChe
 	return check
 }
 
+// startsDecision reports whether content starts with a decision block, whatever kind its sender gave it.
+func startsDecision(content string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(content), "\n")
+	return strings.HasPrefix(strings.ToUpper(plainLine(first)), "DECISION:")
+}
+
 func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool) (string, error) {
 	kind := m.Meta["kind"]
 	if m.From == "me" || IsSystemSender(m.From) || kind == "incident" {
@@ -305,8 +311,7 @@ func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool
 	}
 	// A kind the bus read from the first line isn't the sender's choice: such a message is only told to set it.
 	declared := kind == "decision" && m.Meta["kind_source"] != "prefix"
-	first, _, _ := strings.Cut(strings.TrimSpace(m.Content), "\n")
-	looksLikeOne := (kind == "decision" && !declared) || strings.HasPrefix(strings.ToUpper(plainLine(first)), "DECISION:")
+	looksLikeOne := (kind == "decision" && !declared) || startsDecision(m.Content)
 	if !declared && !looksLikeOne {
 		return "", nil
 	}

@@ -14,8 +14,9 @@ func TestSessionReplyLiftSetsAndReadsTheEffectiveSetting(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"claude"}, "claude: reply lift is on"},
-		{[]string{"claude", "off"}, "claude: reply lift is off"},
+		{[]string{"claude"}, "claude: reply lift is on: a first reply sent as p3 is raised to p1, unless it answers"},
+		{[]string{"claude", "all"}, "claude: reply lift is all: every first reply sent as p3 is raised to p1"},
+		{[]string{"claude", "off"}, "claude: reply lift is off: a reply sent as p3 stays p3"},
 		{[]string{"claude/lcm-x"}, "claude/lcm-x: reply lift is off"},
 		{[]string{"claude/a1b2", "on"}, "claude/lcm-x: reply lift is on"},
 		{[]string{"claude/lcm-x#a1b2"}, "claude/lcm-x: reply lift is on"},
@@ -51,7 +52,7 @@ func TestSessionReplyLiftRejectsBadTargetsAndValues(t *testing.T) {
 		{[]string{"reply-lift", "claude/lcm-x@"}, "usage: birdie session reply-lift"},
 		{[]string{"reply-lift", "claude/lcm-x#missing", "off"}, "no recent session matches"},
 		{[]string{"reply-lift", "claude/unnamed", "off"}, "has no name; set reply lift for claude instead"},
-		{nil, "reply-lift AGENT[/NAME] [on|off|inherit]"},
+		{nil, "reply-lift AGENT[/NAME] [on|all|off|inherit]"},
 		{[]string{"reply-lift", "claude", "inherit"}, "usage: birdie session reply-lift"},
 	} {
 		out, err := run(tc.args...)
@@ -63,7 +64,7 @@ func TestSessionReplyLiftRejectsBadTargetsAndValues(t *testing.T) {
 	if err != nil || len(a.Config) != 0 {
 		t.Errorf("config = %v, err = %v", a.Config, err)
 	}
-	if !strings.Contains(usage, "birdie session reply-lift AGENT[/NAME] [on|off|inherit]") {
+	if !strings.Contains(usage, "birdie session reply-lift AGENT[/NAME] [on|all|off|inherit]") {
 		t.Error("birdie help omits the session reply-lift command")
 	}
 }
