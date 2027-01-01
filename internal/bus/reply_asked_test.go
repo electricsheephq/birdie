@@ -12,6 +12,7 @@ const (
 	firstAnswer   = "raised from p3 to p1 because it is the first answer to a message of that session; "
 	firstToAsk    = "raised from p3 to p1 because it is the first answer to a question of that session; "
 	askedByKind   = "raised from p3 to p1 because kind=question; "
+	askedInText   = "raised from p3 to p1 because it asks a question; "
 	replyUnranked = "p3 by the recipient's setting for unranked mail, raised to p1 for a reply to its own message or a question; "
 )
 
@@ -47,7 +48,9 @@ func TestOnlyAnAnswerToAMessageThatAskedSomethingIsRaised(t *testing.T) {
 		{"a status read from the first line", bus.SendInput{Content: "Status: are the tests green?"}, p3, nil, "p1", firstAnswer},
 		{"a result read from the first line", bus.SendInput{Content: "Result - do you have it?"}, p3, nil, "p1", firstAnswer},
 
-		{"a result, answered with questions", result, bus.SendInput{Priority: "p3", Kind: "result", Content: bus.ClarifyMarker + " 1. Which?"}, nil, "p1", ""},
+		{"a result, answered with questions", result, bus.SendInput{Priority: "p3", Kind: "result", Content: bus.ClarifyMarker + " 1. Which?"}, nil, "p1", askedInText},
+		{"a result, answered with questions as kind=question", result, bus.SendInput{Priority: "p3", Kind: "question", Content: bus.ClarifyMarker + " 1. Which?"}, nil, "p1", askedInText},
+		{"a question, answered with questions", bus.SendInput{Kind: "question", Content: "Which port?"}, bus.SendInput{Priority: "p3", Kind: "result", Content: bus.ClarifyMarker + " 1. Which host?"}, nil, "p1", firstToAsk},
 		{"a result, answered with kind=question", result, bus.SendInput{Priority: "p3", Kind: "question", Content: "Which one?"}, nil, "p1", askedByKind},
 		{"a question, answered with kind=question", bus.SendInput{Kind: "question", Content: "Which port?"}, bus.SendInput{Priority: "p3", Kind: "question", Content: "Which host?"}, nil, "p1", firstToAsk},
 		{"a result, answered as p1", result, bus.SendInput{Priority: "p1", Kind: "result", Content: "8080"}, nil, "p1", ""},

@@ -916,7 +916,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 }
 
 // Serialize the first-reply check with the insert and the existing replied mark.
-// It returns the decision form's note and why m was raised as a reply or a declared question.
+// It returns the decision form's note and why m was raised from p3, if it was.
 func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked, replyLift string, kindAware bool) (formNote, raised string, err error) {
 	if parent.ID != "" {
 		b.replyMu.Lock()
@@ -943,8 +943,10 @@ func (b *Bus) saveSend(ctx context.Context, m *Message, parent Message, unranked
 			if parent.Meta["kind"] == "question" {
 				raised = "it is the first answer to a question of that session"
 			}
+		} else if AsksQuestions(*m) {
+			raised = "it asks a question"
 		}
-		if liftReply || AsksQuestions(*m) {
+		if raised != "" {
 			m.Priority = "p1"
 		}
 	}
