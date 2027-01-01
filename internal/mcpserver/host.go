@@ -377,9 +377,10 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	if len(shown) == 0 {
 		return nil, returned, nil
 	}
-	text = claimFrame(shown, text, bus.MaxPushFrameBytes)
+	text = claimFrame(shown, text, bus.MaxPushFrameBytes-len(asksLine(shown)))
 	returned = append(returned, shown[len(text):]...)
 	shown = shown[:len(text)]
+	text[len(text)-1] += asksLine(shown)
 	frame, err := encodeClaudeFrame(text)
 	if err != nil {
 		return nil, nil, err
@@ -415,6 +416,28 @@ func claimFrame(shown []bus.Message, text []string, limit int) []string {
 		text[first] = header + ".\n" + text[first]
 	}
 	return text
+}
+
+// asksLine names the letters of one delivery that ask their reader something: in big deliveries
+// questions got a direct answer less often than alone. It stands at the end, where the reader goes on.
+func asksLine(shown []bus.Message) string {
+	const fewest, most = 3, 10
+	var asks []string
+	for _, m := range shown {
+		// Not a letter that only has a deadline: its sender goes on if nobody objects, and any reply stops that.
+		kind := m.Meta["kind"]
+		if !bus.IsSystemSender(m.From) && (m.Meta["wanted"] != "" || bus.AsksQuestions(m) || kind == "question" || (kind == "decision" && m.InReplyTo == "")) {
+			asks = append(asks, m.ID+" from "+m.From)
+		}
+	}
+	if len(shown) < fewest || len(asks) == 0 {
+		return ""
+	}
+	n, more := len(asks), ""
+	if n > most {
+		asks, more = asks[:most], fmt.Sprintf(" and %d more", n-most)
+	}
+	return fmt.Sprintf("\n\n%d of these %d letters are marked as asking you something. Leave none of them without an answer, even if it is a short no: %s%s.", n, len(shown), strings.Join(asks, ", "), more)
 }
 
 func digestCount(msgs []bus.Message) (count int) {
