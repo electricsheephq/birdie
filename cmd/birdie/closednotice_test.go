@@ -245,7 +245,7 @@ func TestTheWholeWayOfALetterThatNoSessionTakes(t *testing.T) {
 		t.Fatalf("codex got %+v", got)
 	}
 	t.Logf("the session reads:\n%s", got[0].Content)
-	wantText(t, got[0].Content, "While no session of codex took letters, from ", "2 letters to codex were refused", `search-bot, question: "Is the index ready?", 2 times, the last at `)
+	wantText(t, got[0].Content, "While no session of codex took letters, from ", "2 letters to codex were refused", "search-bot, question: `\"Is the index ready?\"`, 2 times, the last at ")
 	if strings.Contains(got[0].Content, "more about it") {
 		t.Errorf("more than the first line: %s", got[0].Content)
 	}

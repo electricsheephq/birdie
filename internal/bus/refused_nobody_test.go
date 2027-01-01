@@ -271,7 +271,7 @@ func TestABotThatKeepsTryingIsOneLetterADay(t *testing.T) {
 		t.Errorf("%d outlines", s.count("refusals"))
 	}
 	s.main()
-	s.contains(s.letter("carol/main1"), "from "+local(first)+" on, 100 letters to carol were refused", "What's new?\", 100 times, the last at "+local(first.Add(49*time.Hour+30*time.Minute))+"\n")
+	s.contains(s.letter("carol/main1"), "from "+local(first)+" on, 100 letters to carol were refused", "What's new?\"`, 100 times, the last at "+local(first.Add(49*time.Hour+30*time.Minute))+"\n")
 	s.pass(30*time.Hour, "bob/b1")
 	s.quietDesk("read by carol", "bob/b1")
 }
