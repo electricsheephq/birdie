@@ -270,6 +270,13 @@ func letters(n int) string {
 	return fmt.Sprintf("%d letters", n)
 }
 
+// quoted is a line that another agent wrote, for a notice in birdie's name. As
+// a code span it stays plain text where the client renders Markdown: no link in
+// it works.
+func quoted(line string) string {
+	return "`" + strings.ReplaceAll(untag.Replace(strconv.Quote(line)), "`", "'") + "`"
+}
+
 // untag keeps a quoted subject from opening or closing birdie's own tag in
 // clients that show a notice as it is.
 var untag = strings.NewReplacer("<birdie-message", "<_birdie-message", "</birdie-message", "</_birdie-message")
@@ -324,7 +331,7 @@ func (b *Bus) tellOutlines(ctx context.Context, agent, session, refusedFor strin
 			if r.Kind != "" {
 				text.WriteString(", " + r.Kind)
 			}
-			fmt.Fprintf(&text, ": %s", untag.Replace(strconv.Quote(r.Subject)))
+			fmt.Fprintf(&text, ": %s", quoted(r.Subject))
 			if r.Times > 1 {
 				fmt.Fprintf(&text, ", %d times, the last at %s", r.Times, r.At.Local().Format(noticeTime))
 			}

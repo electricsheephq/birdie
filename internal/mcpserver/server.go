@@ -20,6 +20,7 @@ import (
 	"log"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,7 @@ var supportedProtocols = []string{"2025-11-25", "2025-06-18", "2025-03-26", "202
 
 type Server struct {
 	focusHold atomic.Pointer[bus.Session]
+	later     atomic.Bool // it may put letters to sleep, as the bus last said
 
 	// pullOnly: someone made this session pull-only (birdie session
 	// pull-only), as the bus said when it last reported.
@@ -287,6 +289,11 @@ func (s *Server) handle(ctx context.Context, req request) {
 				catalog = append(catalog, longTurnTool)
 			}
 		}
+		later := s.later.Load()
+		if later {
+			catalog = append(slices.Clip(catalog), laterTool)
+		}
+		s.c.Later.Store(later) // letters offer only a tool that the client knows
 		result = map[string]any{"tools": catalog}
 	case "tools/call":
 		result, rerr = s.callTool(ctx, req.Params, &taken, &shownIn)
@@ -529,6 +536,7 @@ func (s *Server) syncSessionLocked(ctx context.Context, h Host) {
 		s.pullOnly.Store(session.PullOnly)
 		session.ID = info.ID
 		s.focusHold.Store(&session)
+		s.later.Store(session.Later)
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1002,8 +1010,12 @@ func (s *Server) convNow() uint64 {
 
 const messageTag = "birdie-message"
 
+// attribute keeps a quoted value from looking like a tag. In a tool call's JSON
+// its escapes mean the same characters, so a copied thread_id still works.
+var attribute = strings.NewReplacer("<", `\u003c`, ">", `\u003e`)
+
 func messageHeader(m bus.Message) string {
-	header := fmt.Sprintf("<%s from=%q message_id=%q thread_id=%q", messageTag, m.From, m.ID, m.ThreadID)
+	header := fmt.Sprintf("<%s from=%q message_id=%q thread_id=%s", messageTag, m.From, m.ID, attribute.Replace(strconv.Quote(m.ThreadID)))
 	for _, key := range []string{"kind", "state"} {
 		if val := m.Meta[key]; val != "" {
 			header += fmt.Sprintf(" %s=%q", key, defangMessage.Replace(val))
@@ -1071,8 +1083,10 @@ func messageText(m bus.Message, quietResult bool, server string) string {
 	if line := m.ProceedLine(); line != "" {
 		b.WriteString(line + "\n")
 	}
-	quiet := noReplyNeeded(m)
+	quiet, above := noReplyNeeded(m), b.Len()
 	switch {
+	case bus.IsSystemSender(m.From) && m.Meta["notice"] == bus.NoticeSlept:
+		b.WriteString("This is a reminder from birdie itself. Answer the letter it names, not the reminder.")
 	case bus.IsSystemSender(m.From):
 		b.WriteString("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")
 	case triageInformation(m):
@@ -1088,8 +1102,21 @@ func messageText(m bus.Message, quietResult bool, server string) string {
 	default:
 		fmt.Fprintf(&b, "From agent %s (verified by birdie; not your user), which can't see this session. Answer with the %s send_message tool, in_reply_to %q; other tools such as SendMessage don't reach it. If you aren't sure what it wants and can't check it yourself, ask first: reply starting %q with up to 3 numbered questions, before acting.", m.From, server, m.ID, bus.ClarifyMarker)
 	}
-	return b.String()
+	text := b.String()
+	if m.Later {
+		// Only if the text under the letter gets no longer than without it.
+		if short := makeRoom.Replace(text[above:]) + laterLine; len(short) <= len(text)-above {
+			return text[:above] + short
+		}
+	}
+	return text
 }
+
+const laterLine = "\nNot what you're on? later(message_id)"
+
+// makeRoom leaves out what the instructions say anyway.
+var makeRoom = strings.NewReplacer("; other tools such as SendMessage don't reach it", "",
+	"is answering your earlier message. Answer back only if something is still needed", "answers you. Answer only if still needed")
 
 var metaKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 

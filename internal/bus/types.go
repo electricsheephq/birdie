@@ -226,6 +226,8 @@ type Session struct {
 	// checks, never pushed in. Its Tier then reads TierPull.
 	PullOnly  bool      `json:"pull_only,omitempty"`
 	HoldUntil time.Time `json:"hold_until,omitempty,omitzero"`
+	// Later, only on the answer to its report: it may put letters to sleep.
+	Later bool `json:"later,omitempty"`
 	// Follows is SessionInput.Follows, for the store.
 	Follows string `json:"-"`
 }
@@ -281,6 +283,7 @@ type Trace struct {
 	TakenBy          string
 	Released, Folded bool
 	DeadlineShown    bool
+	SleepsUntil      time.Time // when its reader gets it back (see Bus.Later)
 }
 
 type Receipt struct {
@@ -320,6 +323,8 @@ type Message struct {
 	Folded int    `json:"folded,omitempty"`
 	More   int    `json:"more,omitempty"`
 	Digest bool   `json:"digest,omitempty"`
+	// Later says that the session taking it may put it to sleep.
+	Later bool `json:"later,omitempty"`
 	// Note says when the recipient will see the message. Only set on the
 	// result of a send.
 	Note string `json:"note,omitempty"`
@@ -422,6 +427,7 @@ type Outbound struct {
 type Store interface {
 	BoardStore
 	RefusalStore
+	SleepStore
 	UnreadStore
 	GetState(ctx context.Context, key string) (string, error)
 	CreateAgent(ctx context.Context, a Agent) error

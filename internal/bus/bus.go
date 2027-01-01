@@ -885,6 +885,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if err != nil {
 		return Message{}, err
 	}
+	b.dropReminders(ctx, m) // not in saveSend, whose lock other answers wait for
 	var due time.Time
 	m.Note, m.Cost, due = b.deliveryNote(ctx, to, m, b.sessionLabel)
 	if !proceed.IsZero() {
@@ -1671,6 +1672,9 @@ func (b *Bus) RunDelivery(ctx context.Context) {
 	if err := b.store.ReleaseOutbound(ctx); err != nil {
 		b.log.Error("release unfinished deliveries", "err", err)
 	}
+	var sleeps sync.WaitGroup
+	defer sleeps.Wait()
+	sleeps.Go(func() { b.runSleeps(ctx) })
 	t := time.NewTicker(sweepInterval)
 	defer t.Stop()
 	// After a sleep, sessions may not have reported since, so the bus listens
@@ -1697,6 +1701,9 @@ func (b *Bus) RunDelivery(ctx context.Context) {
 			}
 			if err := b.tellUnread(ctx); err != nil && ctx.Err() == nil {
 				b.log.Error("tell about unread letters", "err", err)
+			}
+			if err := b.tellSlept(ctx); err != nil && ctx.Err() == nil {
+				b.log.Error("tell about letters put to sleep", "err", err)
 			}
 		}
 		last = time.Now()

@@ -108,9 +108,9 @@ type oldBridge struct {
 	id  int
 }
 
-func (m *machine) bridge(bin, agent string) *oldBridge {
+func (m *machine) bridge(bin, agent string, env ...string) *oldBridge {
 	m.t.Helper()
-	cmd := m.command(bin, nil, "mcp", "--as", agent)
+	cmd := m.command(bin, env, "mcp", "--as", agent)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		m.t.Fatal(err)

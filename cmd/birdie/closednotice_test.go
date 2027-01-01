@@ -45,7 +45,7 @@ func TestAClosedSessionReadsWhatWasRefusedOnARealDaemon(t *testing.T) {
 	if len(got) != 1 || got[0].From != bus.SystemSender {
 		t.Fatalf("back again, bob got %+v", got)
 	}
-	wantText(t, got[0].Content, "1 letter to it was refused", `alice/a1-desk#a1, fyi: "FYI: the build is red"`)
+	wantText(t, got[0].Content, "1 letter to it was refused", "alice/a1-desk#a1, fyi: `\"FYI: the build is red\"`")
 	if strings.Contains(got[0].Content, "more about it") {
 		t.Errorf("more than the first line: %s", got[0].Content)
 	}
@@ -94,7 +94,7 @@ func TestTheWholeWayOfALetterToAClosedSession(t *testing.T) {
 		t.Fatalf("back again, bob got %+v", got)
 	}
 	t.Logf("back again:\n%s", got[0].Content)
-	wantText(t, got[0].Content, `alice/a1-desk#a1: "Please publish the guide"`)
+	wantText(t, got[0].Content, "alice/a1-desk#a1: `\"Please publish the guide\"`")
 	if msgs := m.inbox(bob); len(msgs) != 0 {
 		t.Errorf("told twice: %+v", msgs)
 	}
@@ -245,7 +245,7 @@ func TestTheWholeWayOfALetterThatNoSessionTakes(t *testing.T) {
 		t.Fatalf("codex got %+v", got)
 	}
 	t.Logf("the session reads:\n%s", got[0].Content)
-	wantText(t, got[0].Content, "While no session of codex took letters, from ", "2 letters to codex were refused", `search-bot, question: "Is the index ready?", 2 times, the last at `)
+	wantText(t, got[0].Content, "While no session of codex took letters, from ", "2 letters to codex were refused", "search-bot, question: `\"Is the index ready?\"`, 2 times, the last at ")
 	if strings.Contains(got[0].Content, "more about it") {
 		t.Errorf("more than the first line: %s", got[0].Content)
 	}

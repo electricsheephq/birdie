@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,6 +37,9 @@ type Client struct {
 	// Leased claims messages under a lease even without a session, so each
 	// must be confirmed with Ack or given back with Nack. Set it before use.
 	Leased bool
+	// Later says that the session has the later tool, so letters pushed to it
+	// may offer it.
+	Later atomic.Bool
 
 	mu      sync.RWMutex
 	session string
@@ -180,6 +184,9 @@ func (c *Client) inbox(ctx context.Context, threadID string, wait time.Duration,
 	q.Set("deadlines", "1")
 	if push {
 		q.Set("push", "1")
+		if c.Later.Load() {
+			q.Set("later", "1")
+		}
 		if at != "" {
 			q.Set("at", at)
 			if triage {
@@ -254,6 +261,14 @@ func (c *Client) Acknowledge(ctx context.Context, id, note string) error {
 		path += "?session=" + url.QueryEscape(session)
 	}
 	return c.do(ctx, http.MethodPost, path, map[string]string{"note": note}, nil)
+}
+
+// Sleep puts a letter this client's session was given to sleep.
+func (c *Client) Sleep(ctx context.Context, id string, in bus.LaterInput) (string, error) {
+	var out struct{ Text string }
+	path := "/v1/messages/" + url.PathEscape(id) + "/later?session=" + url.QueryEscape(c.Session())
+	err := c.do(ctx, http.MethodPost, path, in, &out)
+	return out.Text, err
 }
 
 // Unread counts messages waiting for this client's session.

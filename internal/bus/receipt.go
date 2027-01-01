@@ -61,6 +61,9 @@ func (b *Bus) receipt(ctx context.Context, m Message, to Agent, labelSession fun
 			r.State = "acked"
 		}
 	}
+	if until := m.Trace.SleepsUntil; !until.IsZero() && state != StatusQueued { // another session may have answered
+		r.State, r.Note = "sleeping", "read, sleeping until "+until.Local().Format("15:04")
+	}
 	if state == StatusClaimed || state == StatusDelivered || state == StatusReplied {
 		id := m.Trace.TakenBy
 		if id == "" {

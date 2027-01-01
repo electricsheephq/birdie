@@ -174,8 +174,11 @@ const (
 	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until, given_name, about`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
-	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.lease_until, m.acked_at, m.ack_note, m.deadline_shown`
 )
+
+// A letter sleeps until its reader answers it or one of its reminders, whenever the sleep itself ends.
+var traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.lease_until, m.acked_at, m.ack_note, m.deadline_shown,
+		COALESCE((SELECT wake_at FROM sleeps WHERE message_id = m.id AND woke_at = 0 AND NOT ` + answered("m.id", "m.taken_by") + `), 0)`
 
 type SQLite struct {
 	db *sql.DB
@@ -201,7 +204,7 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	if _, err := db.Exec(boardSchema + refusalSchema); err != nil {
+	if _, err := db.Exec(boardSchema + refusalSchema + sleepSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -460,11 +463,12 @@ type traceScanner struct {
 }
 
 func (s *traceScanner) Scan(dest ...any) error {
-	var delivered, leaseUntil, acked int64
-	err := s.rows.Scan(append(dest, &delivered, &s.trace.TakenBy, &s.trace.Released, &s.trace.Folded, &leaseUntil, &acked, &s.trace.AckNote, &s.trace.DeadlineShown)...)
+	var delivered, leaseUntil, acked, sleeps int64
+	err := s.rows.Scan(append(dest, &delivered, &s.trace.TakenBy, &s.trace.Released, &s.trace.Folded, &leaseUntil, &acked, &s.trace.AckNote, &s.trace.DeadlineShown, &sleeps)...)
 	s.trace.DeliveredAt = unixMilli(delivered)
 	s.trace.LeaseUntil = unixMilli(leaseUntil)
 	s.trace.AckedAt = unixMilli(acked)
+	s.trace.SleepsUntil = unixMilli(sleeps)
 	return err
 }
 
@@ -552,7 +556,7 @@ func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 			args = append(args, f.Session)
 		}
 	}
-	return q, args
+	return q + ` AND NOT ` + notForMe, append(args, f.Session)
 }
 
 // positionGate runs in the claim transaction so overlapping polls cannot
@@ -1080,7 +1084,13 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 	if !ok {
 		return s.returnClaim(ctx, id, agent, leaseUntil)
 	}
-	return settledIDs(s.db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
+	return settleClaim(ctx, s.db, id, agent, leaseUntil, at)
+}
+
+func settleClaim(ctx context.Context, db interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, id, agent string, leaseUntil int64, at time.Time) ([]string, error) {
+	return settledIDs(db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 

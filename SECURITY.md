@@ -36,7 +36,8 @@ trusts that machine's user account. It is not built to separate users.
   of itself. birdie takes the agent from its token.
 - **Roles are set only with `birdie role`**, which opens the database. No API
   route sets one. The same goes for whom birdie tells about closed sessions
-  (`birdie closed-notice`). While that is on, a sender whose urgent letter
+  (`birdie closed-notice`) and who may put letters to sleep (`birdie later`).
+  While the first is on, a sender whose urgent letter
   nobody takes reads the address of a role's holder; `list_agents` shows every
   agent the same address.
 - **Decisions on the board** name the agent that recorded them, or name the
