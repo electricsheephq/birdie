@@ -249,7 +249,7 @@ func (b *Bus) dropReminders(ctx context.Context, m Message) {
 		}))
 	}
 	if err != nil { // nobody gets it all the same, and the sweep tries again
-		b.log.Error("take back a reminder", "thread", m.ThreadID, "err", err)
+		b.log.Error("take back a reminder", "answer", m.ID, "err", err)
 	}
 }
 

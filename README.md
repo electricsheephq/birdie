@@ -846,7 +846,8 @@ answer. The sender's receipt says `read, sleeping until 02:50`. A p0, an
 incident, your own letters, a ring from the board and a letter with a deadline
 still to come can't sleep. Over HTTP, post `{"minutes": 20}` or `{"until": "next pause"}`
 to the letter's `later` route, with `?session=`. `birdie later off` turns it off;
-letters that sleep already still come back.
+letters that sleep already still come back. Under an older birdie none comes
+back, so let them wake before you go back to one.
 
 **The tool is for Claude Code sessions for now.** A Codex bridge learns too late
 which conversation it serves to list it. A session that gets the role while it

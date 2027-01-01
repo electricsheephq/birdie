@@ -170,9 +170,11 @@ const (
 	sessionCols = `agent, id, name, cwd, branch, tier, state, active_at, last_seen, ended_at, pull_only, hold_until`
 	// trackCols follow msgCols for the delivery details birdie's own commands show.
 	trackCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.last_error, m.error_at, m.next_attempt_at`
-	traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.lease_until, m.acked_at, m.ack_note, m.deadline_shown,
-		COALESCE((SELECT wake_at FROM sleeps WHERE message_id = m.id AND woke_at = 0), 0)`
 )
+
+// A letter sleeps until its reader answers it or one of its reminders, whenever the sleep itself ends.
+var traceCols = `COALESCE(m.delivered_at, 0), m.taken_by, m.release_id > 0, m.folded_into != '', m.lease_until, m.acked_at, m.ack_note, m.deadline_shown,
+		COALESCE((SELECT wake_at FROM sleeps WHERE message_id = m.id AND woke_at = 0 AND NOT ` + answered("m.id", "m.taken_by") + `), 0)`
 
 type SQLite struct {
 	db *sql.DB

@@ -471,6 +471,9 @@ func TestAnAnswerAtTheMomentOfWaking(t *testing.T) {
 			}
 		})
 		at.Wait()
+		if got := s.notices("bob/b1"); len(got) != 0 { // the answer is stored, so nothing may come any more
+			t.Fatalf("right after the answer bob got %+v", got)
+		}
 		got := s.back(time.Hour)
 		var notice string
 		if err := s.query(`SELECT notice_id FROM sleeps WHERE woke_at > 0 AND message_id = '`+m.ID+`'`, &notice); err != nil {
@@ -656,6 +659,27 @@ func TestTheSenderSeesUntilWhenItsLetterSleeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("replied", "")
+
+	// An answer to the first reminder ends the second sleep, too.
+	m = s.given(bus.SendInput{})
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	first := s.back(20 * time.Minute)
+	if len(first) != 1 {
+		t.Fatalf("the first reminder: %+v", first)
+	}
+	s.sleep(m.ID, forMinutes(60), "sleep 2 of 2")
+	want("sleeping", "read, sleeping until "+s.clock(time.Hour))
+	if _, err := s.b.Send(t.Context(), "bob", bus.SendInput{To: "alice/a1", InReplyTo: first[0].ID, FromSession: "b1", Content: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	want("delivered", "")
+
+	// Another session's answer doesn't: the one that put it aside still has it.
+	m = s.given(bus.SendInput{})
+	s.open("bob/b2")
+	s.reply("b2", m.ID)
+	s.sleep(m.ID, bus.LaterInput{}, "sleep 1 of 2")
+	want("sleeping", "read, sleeping until "+s.clock(20*time.Minute))
 }
 
 func TestOnlyLettersThatCanSleepOfferIt(t *testing.T) {
