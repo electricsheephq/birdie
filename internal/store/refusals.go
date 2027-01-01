@@ -52,10 +52,14 @@ func (s *SQLite) AddRefusal(ctx context.Context, r bus.Refusal) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error { return addRefusal(ctx, tx, r, nil) })
 }
 
+// urgentSoFar is a row's count of urgent letters. An older birdie left it at 0,
+// so its rows go by their priority and kind.
+const urgentSoFar = `(CASE WHEN urgent = 0 AND (priority IN ('p0', 'p1') OR kind IN ('question', 'decision')) THEN times ELSE urgent END)`
+
 // addRefusal adds r to the row of the same letter that no session was told
 // about, or as a new one. after is its after_seq, nil for the last message now.
 func addRefusal(ctx context.Context, tx *sql.Tx, r bus.Refusal, after any) error {
-	res, err := tx.ExecContext(ctx, `UPDATE refusals SET times = times + ?1, urgent = urgent + ?11, after_seq = MAX(after_seq, COALESCE(?2, `+lastSeq+`)),
+	res, err := tx.ExecContext(ctx, `UPDATE refusals SET times = times + ?1, urgent = `+urgentSoFar+` + ?11, after_seq = MAX(after_seq, COALESCE(?2, `+lastSeq+`)),
 			at = CASE to_session WHEN '' THEN MAX(at, ?3) ELSE ?3 END, stopped_at = CASE to_session WHEN '' THEN MIN(stopped_at, ?4) ELSE ?4 END
 		WHERE id = (SELECT id FROM refusals WHERE recipient = ?5 AND to_session = ?6 AND asked = ?7 AND told = 0
 			AND sender = ?8 AND from_session = ?9 AND subject = ?10 ORDER BY at DESC, id DESC LIMIT 1)`,
@@ -186,7 +190,7 @@ func (s *SQLite) Wanted(ctx context.Context, agent, session string, since, now t
 	var at int64
 	err := s.db.QueryRowContext(ctx, `WITH w AS (
 			SELECT at, sender, from_session, times AS refused, 0 AS waiting,
-				CASE WHEN urgent = 0 AND (priority IN ('p0', 'p1') OR kind IN ('question', 'decision')) THEN times ELSE urgent END AS urgent -- an older birdie's row
+				`+urgentSoFar+` AS urgent
 			FROM refusals WHERE recipient = ?1 AND to_session = ?2 AND (at >= ?3
 				OR EXISTS (SELECT 1 FROM messages m WHERE m.id = refusals.notice AND (m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?4))))
 			UNION ALL

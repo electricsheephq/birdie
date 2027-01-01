@@ -243,4 +243,13 @@ func TestAnOlderRowStillCountsAsUrgent(t *testing.T) {
 	if err != nil || w.Refused != 3 || w.Urgent != 2 {
 		t.Fatalf("wanted = %+v, %v", w, err)
 	}
+	// The first of them refused twice more, and one of those times urgent.
+	for _, urgent := range []int{1, 0} {
+		if err := st.AddRefusal(ctx, bus.Refusal{At: now, StoppedAt: now, From: "alice", To: "bob", ToSession: "b1", Subject: "a", Urgent: urgent}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w, err = st.Wanted(ctx, "bob", "b1", now.Add(-time.Hour), now); err != nil || w.Refused != 5 || w.Urgent != 3 {
+		t.Fatalf("after two repeats: wanted = %+v, %v", w, err)
+	}
 }
