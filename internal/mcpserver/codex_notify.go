@@ -91,6 +91,9 @@ func (s *Server) notifyCodex(ctx context.Context, h *codexHost, session string, 
 			// The try that failed did hand it over.
 			s.remember(m, conv)
 			b.ack(m)
+			if h.long != nil {
+				h.long.queuedP0(session, []bus.Message{m})
+			}
 		case m.Priority == "p0" && (due || !failed) || s.wasPushed(m.ID):
 			direct = append(direct, m)
 		case s.check(session, conv) == nil && s.route(m):

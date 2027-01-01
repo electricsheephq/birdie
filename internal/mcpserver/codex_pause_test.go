@@ -297,7 +297,10 @@ func TestAP0ThatCodexTookBeforeFailingIsQueuedOnce(t *testing.T) {
 			}
 		}
 	}
-	wait("the first try", func() bool { return len(c.frames()) == 1 })
+	wait("the first try", func() bool {
+		failed, _ := c.h.urgentState(m.ID) // its pause must start before the clock moves on
+		return failed && len(c.frames()) == 1
+	})
 	c.listing("something else", c.frames()[0])
 	c.advance(4 * time.Second)
 	wait("the handover", func() bool { return status(t, c.st, m.ID) == bus.StatusDelivered })

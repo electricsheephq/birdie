@@ -601,3 +601,38 @@ func TestLongTurnRetiresOnlyStopsOlderThanPreviousCheckpoint(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// `codex queue` said it failed, but Codex has the P0. The check that finds
+// it there is the only one that can keep its pointer.
+func TestLongTurnPointsToAStopFoundInTheQueueAfterAFailure(t *testing.T) {
+	t.Setenv("BIRDIE_CODEX_LONG_TURN", "1")
+	t.Setenv("BIRDIE_CODEX_PAIR", "")
+	c := newCodexChat(t, HostOptions{})
+	c.h.Observe(json.RawMessage(`{"threadId":"desk"}`))
+	hook := func(call string) string {
+		p := hintCall("Bash", "turn", call)
+		p.Meta = json.RawMessage(`{"threadId":"desk"}`)
+		p.Arguments, _ = json.Marshal(hintEvent{Session: "desk", Tool: "Bash", Turn: "turn", Call: call})
+		return c.s.longTurnHint(p)
+	}
+	hook("start")
+	c.advance(longTurnMinimum)
+	c.s.syncSession(t.Context(), c.h)
+	c.set("uncertain", true)
+	c.listing()
+	m := c.send("p0", "stop")
+	c.poll()
+	if got := hook("unknown"); got != "{}" {
+		t.Fatal("pointer before Codex is known to have it", got)
+	}
+	c.listing("something else", c.frames()[0])
+	c.advance(4 * time.Second)
+	c.poll()
+	c.want(m, bus.StatusDelivered)
+	if got := hook("found"); !strings.Contains(got, m.ThreadID) || !strings.Contains(got, "get_thread") {
+		t.Fatal("no pointer to the queued P0", got)
+	}
+	if got := hook("again"); got != "{}" {
+		t.Fatal("repeated pointer", got)
+	}
+}
