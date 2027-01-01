@@ -2026,8 +2026,16 @@ class OnePushTest(PluginCase):
         step.start()
         self.addCleanup(step.stop)
 
+    def send_together(self, count, content="a letter", **fields):
+        """Letters that are all there when delivery looks, however slowly a busy machine sends them."""
+        chat = fields.get("chat") or self.chat
+        chat.quiet_until = float("inf")
+        letters = [self.send(content, **fields) for _ in range(count)]
+        chat.quiet_until = 0.0
+        return letters
+
     def push_three(self, **fields):
-        letters = [self.send(f"letter {i}", **fields) for i in range(3)]
+        letters = self.send_together(3, **fields)
         self.assertTrue(wait_until(lambda: self.ctx.injected))
         time.sleep(0.5)
         self.assertEqual(self.pushed(), [letters])
@@ -2190,7 +2198,7 @@ class OnePushTest(PluginCase):
 
     def test_a_refused_push_gives_every_letter_back_and_none_comes_twice(self):
         self.ctx.accept = False
-        letters = [self.send(f"letter {i}") for i in range(3)]
+        letters = self.send_together(3)
         self.assertTrue(wait_until(lambda: not self.chat.wake))
         self.assertTrue(wait_until(lambda: [status(m) for m in letters] == ["queued"] * 3))
         self.assertEqual(self.pushed(), [letters])
@@ -2208,7 +2216,7 @@ class OnePushTest(PluginCase):
         size = len(plugin.push_frame({"id": "msg_" + "0" * 24, "thread_id": "thr_" + "0" * 24, "from": "peer",
                                       "content": "x" * 5000, "priority": "p1"}).encode())
         with mock.patch.object(plugin, "MAX_DIGEST_PUSH_BYTES", int(size * 2.5) + len(plugin.END_ANSWER)):
-            letters = [self.send("x" * 5000) for _ in range(5)]
+            letters = self.send_together(5, "x" * 5000)
             self.assertTrue(wait_until(lambda: sum(map(len, self.pushed())) == 5))
         self.assertEqual(self.pushed(), [letters[:2], letters[2:4], letters[4:]])
 
@@ -2276,7 +2284,7 @@ class OnePushTest(PluginCase):
     def test_a_plain_cli_gets_a_letter_during_its_turn_because_hermes_shows_it_there(self):
         chat = self.open("s2", surface="cli")
         self.start("owner", "s2")
-        letters = [self.send(f"letter {i}", chat=chat) for i in range(2)]
+        letters = self.send_together(2, chat=chat)
         self.assertTrue(wait_until(lambda: self.ctx.injected))
         self.assertEqual(self.pushed(), [letters])
 
