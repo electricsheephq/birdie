@@ -48,6 +48,8 @@ func TestOnlyAnAnswerToAMessageThatAskedSomethingIsRaised(t *testing.T) {
 		{"a result with a decision block in italics", bus.SendInput{Kind: "result", Priority: "p1", Content: "*DECISION:* ship it. Reply: yes | no"}, p3, nil, "p1", firstAnswer},
 		{"a result that asks in its text", bus.SendInput{Kind: "result", Priority: "p1", Content: "Done. **Shall I merge it?** The tests are green."}, p3, nil, "p1", firstAnswer},
 		{"an fyi that asks at its end", bus.SendInput{Kind: "fyi", Priority: "p3", Content: "The port is open. Is that fine?"}, p3, nil, "p1", firstAnswer},
+		{"an fyi that asks with more marks", bus.SendInput{Kind: "fyi", Priority: "p3", Content: "Done. Can you check?! Then I go on."}, p3, nil, "p1", firstAnswer},
+		{"an fyi that asks before a no-break space", bus.SendInput{Kind: "fyi", Priority: "p3", Content: "Done. Can you check?\u00a0Then I go on."}, p3, nil, "p1", firstAnswer},
 		{"a result with a link", bus.SendInput{Kind: "result", Priority: "p1", Content: "Done: https://example.com/x?page=2&all=1 has it."}, p3, nil, "p3", ""},
 		{"a status read from the first line", bus.SendInput{Content: "Status: are the tests green?"}, p3, nil, "p1", firstAnswer},
 		{"a result read from the first line", bus.SendInput{Content: "Result - do you have it?"}, p3, nil, "p1", firstAnswer},

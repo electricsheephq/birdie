@@ -136,9 +136,9 @@ func NeedsNoReply(m Message) bool {
 	return Informational(m) && m.Meta["wanted"] == "" && m.Priority != "p0" && state != "blocked" && state != "failing"
 }
 
-// askedInProse finds a question mark that ends a word, so none within a link. One in eight letters
-// sent as an fyi, a status or a result holds one.
-var askedInProse = regexp.MustCompile("\\?[\"'”’»)\\]*_`]*(\\s|$)")
+// askedInProse finds a question mark that ends a word, with any punctuation after it, so none within
+// a link. One in fourteen letters sent as an fyi, a status or a result holds one.
+var askedInProse = regexp.MustCompile(`\?[\pP\pS]*([\s\pZ]|$)`)
 
 // askedNothing reports whether m's sender chose a kind that asks nothing, and nothing in m suggests
 // that it may need an answer. A result is judged as an fyi is.
