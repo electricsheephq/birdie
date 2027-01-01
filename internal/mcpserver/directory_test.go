@@ -69,6 +69,10 @@ func TestAllAddsTheSessionsThatClosed(t *testing.T) {
 		t.Error(text)
 	}
 	wants(t, alice.text("list_agents", false, map[string]any{"all": true}), "bob/desk#b1", "closed 0s ago")
+	if text := alice.text("list_agents", false, map[string]any{"full": true}); strings.Contains(text, "b1") {
+		t.Error(text)
+	}
+	wants(t, alice.text("list_agents", false, map[string]any{"full": true, "all": true}), `"bob/desk#b1"`)
 }
 
 // Without the routes of this version, the directory lacks roles and

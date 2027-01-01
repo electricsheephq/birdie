@@ -22,7 +22,19 @@ func running(id, name string, change ...func(*bus.Session)) bus.Session {
 }
 
 func agent(name, description string, sessions ...bus.Session) bus.Agent {
-	return bus.Agent{Name: name, Description: description, Label: bus.LabelOf(name, nil), Delivery: bus.DeliveryPull, Sessions: sessions}
+	a := bus.Agent{Name: name, Description: description, Label: bus.LabelOf(name, nil), Delivery: bus.DeliveryPull, Sessions: sessions}
+	picks := bus.PicksSession(a)
+	a.PicksSession = &picks
+	return a
+}
+
+func TestAnOlderDaemonsSilenceIsNoPromise(t *testing.T) {
+	a := agent("searcher", "searches the web")
+	a.PicksSession = nil
+	got := Directory{Agents: []bus.Agent{a}}.lines(t)
+	if len(got) != 1 || !strings.Contains(got[0], "may take no letters now") || strings.Contains(got[0], "gets it when") {
+		t.Errorf("got %q", got)
+	}
 }
 
 // lines are the directory's lines after the first, with single spaces.
