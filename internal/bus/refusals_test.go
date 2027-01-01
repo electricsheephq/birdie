@@ -437,6 +437,82 @@ func (s *shop) quietDesk(when string, sessions ...string) {
 	}
 }
 
+// Whoever hears of a closed session decides by this whether to bring it back.
+func TestTheLetterSaysWhatIsUrgent(t *testing.T) {
+	soon := func(s *shop) string { return s.now.Add(time.Hour).Format(time.RFC3339) }
+	for name, tc := range map[string]struct {
+		in   []bus.SendInput
+		me   bool
+		soon bool
+		want int
+	}{
+		"news":                 {in: []bus.SendInput{{Priority: "p3", Kind: "fyi"}}},
+		"no priority":          {in: []bus.SendInput{{}}},
+		"p1":                   {in: []bus.SendInput{{Priority: "p1"}}, want: 1},
+		"p0":                   {in: []bus.SendInput{{Priority: "p0"}}, want: 1},
+		"a question":           {in: []bus.SendInput{{Priority: "p3", Kind: "question"}}, want: 1},
+		"a decision":           {in: []bus.SendInput{{Priority: "p3", Kind: "decision"}}, want: 1},
+		"asks in its text":     {in: []bus.SendInput{{Priority: "p3", Content: bus.ClarifyMarker + " which one?"}}, want: 1},
+		"a deadline":           {in: []bus.SendInput{{Priority: "p3"}}, soon: true, want: 1},
+		"from the user":        {in: []bus.SendInput{{}}, me: true, want: 1},
+		"repeated, now urgent": {in: []bus.SendInput{{Priority: "p3"}, {Priority: "p0"}}, want: 1},
+		"urgent, repeated":     {in: []bus.SendInput{{Priority: "p0"}, {Priority: "p3"}}, want: 1},
+	} {
+		for _, refused := range []bool{true, false} {
+			s := newRoles(t)
+			addAgent(t, s.st, "me", nil)
+			if err := s.st.SetAgentConfig(t.Context(), "dave", "reply_lift", "off"); err != nil { // nothing is raised to p1 for asking
+				t.Fatal(err)
+			}
+			if refused {
+				s.end("dave/d1")
+			}
+			for _, in := range tc.in {
+				in.To, in.FromSession = "dave/d1", "a1"
+				if in.Content == "" {
+					in.Content = "hello"
+				}
+				if tc.soon {
+					in.ProceedAt = soon(s)
+				}
+				from := "alice"
+				if tc.me {
+					from, in.FromSession = "me", ""
+				}
+				if _, err := s.b.Send(t.Context(), from, in); refused != isAddressError(err, bus.RecipientSessionEnded) || (!refused && err != nil) {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			if !refused {
+				s.end("dave/d1")
+			}
+			s.pass(15*time.Minute, "alice/a1", "bob/b1", "carol/c1")
+			if text, want := s.letter("bob/b1"), fmt.Sprintf("Urgent among them: %d. The last of all", tc.want); !strings.Contains(text, want) || strings.Contains(text, "claude://") {
+				t.Errorf("%s, refused %v: want %q in %q", name, refused, want, text)
+			}
+		}
+	}
+}
+
+func TestAClosedClaudeSessionComesWithItsLink(t *testing.T) {
+	s := newRoles(t)
+	const id = "0a1b2c3d-1111-2222-3333-444455556666"
+	addAgent(t, s.st, "claude", nil)
+	s.open("claude/"+id, "claude/proc-12")
+	s.role("guide", "claude/"+id)
+	s.role("other", "claude/proc-12")
+	for _, session := range []string{id, "proc-12"} {
+		s.end("claude/" + session)
+		s.refuse("alice", "a1", "claude/"+session, "hello")
+	}
+	s.pass(15*time.Minute, "alice/a1", "bob/b1", "carol/c1")
+	text := s.letter("bob/b1")
+	s.contains(text, "claude://resume?session="+id+"\n", "claude/desk#proc-12")
+	if strings.Count(text, "claude://") != 1 {
+		t.Errorf("a link for a name birdie made up: %s", text)
+	}
+}
+
 func TestARoleHearsOnceAfterItsTimeAndTheNextAfterIts(t *testing.T) {
 	s := newRoles(t)
 	open := []string{"alice/a1", "bob/b1", "carol/c1"}
@@ -452,7 +528,7 @@ func TestARoleHearsOnceAfterItsTimeAndTheNextAfterIts(t *testing.T) {
 		t.Fatalf("after 15 minutes: %+v", got)
 	}
 	at := func(t time.Time) string { return t.Local().Format("Jan 2 15:04") }
-	s.contains(got[0].Content, "1 session that holds a role is closed", "@docs: dave/desk#d1, closed since "+at(stopped), "Refused: 1 letter. Waiting for it: 0.",
+	s.contains(got[0].Content, "1 session that holds a role is closed", "@docs: dave/desk#d1, closed since "+at(stopped), "Refused: 1 letter. Waiting for it: 0. Urgent among them: ",
 		"alice/desk#a1, "+at(stopped.Add(time.Minute)), "opened nothing and resent nothing", "birdie role set")
 	if strings.Contains(got[0].Content, "secret") {
 		t.Errorf("a subject in the letter: %s", got[0].Content)
@@ -553,7 +629,7 @@ func TestMailThatWaitsForASessionCountsButNotBirdiesOwn(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %+v", got)
 	}
-	s.contains(got[0].Content, "silent since", "Refused: 0 letters. Waiting for it: 1.", "from alice,")
+	s.contains(got[0].Content, "silent since", "Refused: 0 letters. Waiting for it: 1. Urgent among them: ", "from alice,")
 }
 
 func TestWhenAHolderIsClosedTheNextRoleHearsAtItsTime(t *testing.T) {

@@ -161,6 +161,7 @@ var addedColumns = []struct{ table, column, def string }{
 	// it to a session.
 	{"refusals", "times", "INTEGER NOT NULL DEFAULT 1"},
 	{"refusals", "notice", "TEXT NOT NULL DEFAULT ''"},
+	{"refusals", "urgent", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 const (
