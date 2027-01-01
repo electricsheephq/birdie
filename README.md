@@ -641,7 +641,7 @@ to p1 when it is the first reply, or when it was sent without a priority and too
 raised too. The note on the sent message says when a reply was raised, and why. With `on`, the default, a first reply
 that its sender marked p3 stays p3 if the message it answers asked nothing: its sender sent it as `fyi`, `status`
 or `result`, without `wanted` or `proceed_at`, not as p0, `blocked` or `failing`, and it starts neither with
-`(question / not a steer)` nor with a decision block. Set it to `all` to raise every first
+`(question / not a steer)` nor with a decision block, and no question mark ends a word in it. Set it to `all` to raise every first
 reply, or to `off` to keep all of them at p3, except a message sent as
 `kind=question`, which always goes as at least p1. Omit the
 value to read the effective setting, and use `inherit` for a named session to restore the agent-wide setting.

@@ -301,7 +301,8 @@ func (cfg DecisionFormConfig) checkBlock(m Message, block decisionBlock) formChe
 // startsDecision reports whether content starts with a decision block, whatever kind its sender gave it.
 func startsDecision(content string) bool {
 	first, _, _ := strings.Cut(strings.TrimSpace(content), "\n")
-	return strings.HasPrefix(strings.ToUpper(plainLine(first)), "DECISION:")
+	field, _, hasColon := strings.Cut(plainLine(first), ":")
+	return hasColon && strings.ToUpper(strings.Trim(field, "*` ")) == "DECISION" // as readDecisionBlock reads it
 }
 
 func (b *Bus) recordDecisionForm(ctx context.Context, m *Message, kindAware bool) (string, error) {
