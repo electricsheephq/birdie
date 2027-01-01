@@ -2170,24 +2170,48 @@ class OnePushTest(PluginCase):
         self.start("other", "s2")
         self.make_default(self.chat)
         with mock.patch.object(self, "send", side_effect=lambda *_, **__: self.to_any_chat()):
-            letter, sent = self.held()
-        time.sleep(max(0, sent + 8 - time.monotonic()))
+            letter, sent = self.held(limit=20)
+        time.sleep(max(0, sent + 16 - time.monotonic()))
+        moved = time.monotonic()
         self.make_default(other)
         self.assertTrue(wait_until(lambda: self.ctx.injected))
         self.assertEqual((self.ctx.injected[0][0], self.pushed()), ("route-s2", [[letter]]))
-        self.assertLess(time.monotonic() - sent, 17, "its three minutes began anew in the other chat")
+        self.assertLess(time.monotonic() - moved, 15, "its three minutes began anew in the other chat")
 
     def test_a_letter_that_was_gone_for_a_while_keeps_its_three_minutes(self):
-        letter, sent = self.held()
+        letter, sent = self.held(limit=20)
         with mock.patch.object(self.network.bus, "urgent_counts", return_value={"unread": 0, "urgent": 0}):
-            time.sleep(3)
+            time.sleep(max(0, sent + 16 - time.monotonic()))
+        back = time.monotonic()
         self.assertTrue(wait_until(lambda: self.ctx.injected))
         self.assertEqual(self.pushed(), [[letter]])
-        self.assertLess(time.monotonic() - sent, 17)
+        self.assertLess(time.monotonic() - back, 15)
+
+    def test_a_letter_that_is_back_after_its_three_minutes_goes_in_at_once(self):
+        letter, sent = self.held()
+        with mock.patch.object(self.network.bus, "urgent_counts", return_value={"unread": 0, "urgent": 0}):
+            time.sleep(max(0, sent + 15 - time.monotonic()))
+            self.assertEqual(self.ctx.injected, [])
+        back = time.monotonic()
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [[letter]])
+        self.assertLess(time.monotonic() - back, 10)
+
+    def test_letters_after_one_that_the_turn_read_itself_get_their_own_three_minutes(self):
+        letter, sent = self.held()
+        self.assertTrue(wait_until(lambda: letter in self.call(self.ctx, "birdie_check_inbox")))
+        time.sleep(max(0, sent + 15 - time.monotonic()))
+        letters = [self.send("two")]
+        time.sleep(self.SETTLED + 2)
+        self.assertEqual(self.ctx.injected, [])
+        letters.append(self.send("three"))
+        self.end("owner")
+        self.assertTrue(wait_until(lambda: self.ctx.injected))
+        self.assertEqual(self.pushed(), [letters])
 
     def test_a_letter_read_in_one_turn_takes_no_time_from_those_of_the_next(self):
-        self.held()
-        self.call(self.ctx, "birdie_check_inbox")
+        letter, _ = self.held()
+        self.assertTrue(wait_until(lambda: letter in self.call(self.ctx, "birdie_check_inbox")))
         self.end("owner")
         time.sleep(plugin.POLL_SECONDS + 1)
         self.held()

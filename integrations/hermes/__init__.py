@@ -761,6 +761,7 @@ class Conversation:
         # When delivery first saw a letter wait for the turn's end, by the monotonic clock and the one on the wall.
         # It runs on while the letter counts for another chat, the default one for mail to the bare agent name.
         self.waits_since = None
+        self.clock_in_doubt = False  # it may be that of a letter which has been read since
         self.count_failed = False  # birdie may have been replaced since it last told a p0 apart
         self.ran_out = 0  # the newest run-out lease of a push that delivery went to claim again
         self.waiting = {}  # thread id -> queue, for a wait_for_reply in progress
@@ -848,6 +849,16 @@ class Conversation:
         # The caller holds the lock. A push from before a restart may be gone.
         return (sees_turn_end and self.surface != "cli"
                 and (self.turn_runs is not None or any("_frame" not in m for m, _ in self.pending.values())))
+
+    def check_clock(self, letters):
+        """Letters that all came after a clock in doubt began get their own. An older one keeps it, for it may
+        have been gone for a while with the default chat."""
+        # The caller holds the lock.
+        sent = [local_time(m.get("created_at")) for m in letters if m.get("priority") != "p3"]
+        if self.waits_since and self.clock_in_doubt and sent and None not in sent:
+            later = max(0, min(sent).timestamp() - self.waits_since[1])
+            self.waits_since = (self.waits_since[0] + later, self.waits_since[1] + later)
+            self.clock_in_doubt = False
 
     def claim_ran_out(self):
         """Whether the claim of a push has run out since delivery last went to claim one again. Until then another
@@ -1701,9 +1712,9 @@ class Network:
             conversation.count_failed = False
         if conversation.waits_since is None:
             with self.lock:
-                clocks = [c.waits_since for c in self.conversations.values()]
-            conversation.waits_since = min((clock for clock in clocks if clock and waited(clock) < MAX_HOLD_SECONDS
-                                            + BEAT_SECONDS), default=(time.monotonic(), time.time()))
+                clocks = [clock for c in self.conversations.values() if (clock := c.waits_since)]
+            conversation.waits_since = min(clocks, default=(time.monotonic(), time.time()))
+            conversation.clock_in_doubt = bool(clocks)
         return waited(conversation.waits_since) < MAX_HOLD_SECONDS
 
     def claim_wait(self, conversation):
@@ -1720,6 +1731,7 @@ class Network:
             conversation.count_failed = True
             return POLL_SECONDS
         if counts.get("urgent") == 0:
+            conversation.clock_in_doubt = True
             return 0 if counts.get("unread") else None
         return None if not counts.get("newest_p0") and self.may_hold(conversation) else POLL_SECONDS
 
@@ -1787,6 +1799,7 @@ class Network:
                 return messages
             new = [m for m in messages if m["id"] not in conversation.pending and m["id"] not in conversation.unsettled
                    and m["id"] not in conversation.delivered and m.get("thread_id", "") not in conversation.waiting]
+            conversation.check_clock(new)
         ranks = {m.get("priority") for m in new}
         if ranks <= {"p3"}:
             return messages

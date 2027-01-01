@@ -31,7 +31,8 @@ older Hermes, whose plain CLI runs its own plugins and interrupts the turn to sh
 with no restart. It then reads its messages with `birdie_check_inbox`.
 
 Messages that are ready together go in as one push, and so start one turn. Above
-256 KB they take more, and a message that two failed turns showed goes in alone. While a
+256 KB they take more, and a message that two failed turns showed goes in alone. So good
+messages that share a push with one that fails its turns are shown up to three times. While a
 turn runs, or a push waits for its turn, p1 and unranked ones stay in birdie for up to
 three minutes, where `birdie_check_inbox` can read them, and go in together when the turn
 ends. After three minutes they go in all the same and wait in Hermes's queue. What is
@@ -199,7 +200,8 @@ wait runs until its timeout, at most 400 seconds.
 
 - At gateway startup, birdie gives adapters time to connect, then restores
   saved messaging conversations on connected adapters without updating
-  their last activity. Late adapters get another check when they reconnect.
+  their last activity. Messages that waited in birdie for a turn's end are shown
+  about 20 seconds after the gateway is back. Late adapters get another check when they reconnect.
   Saved conversations expire 30 days after their last turn. A route-less turn
   finds its conversation by its saved ID or, for a conversation restored after
   a restart, by a unique pending push frame. Outside a restart, a Hermes
