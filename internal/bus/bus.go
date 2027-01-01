@@ -485,12 +485,22 @@ func (b *Bus) quietSince(l *listening, now time.Time) bool {
 }
 
 // noticeHeld tells the senders of messages held for a session that isn't
-// running, once each, that they are held. Only the sweep, which notices a
+// running, once each, that they are held. It also takes back what such a
+// session was told of refused letters and never read. Only the sweep, which notices a
 // wake before it looks, passes lapsed: then sessions that went silent count
 // too, not only those that closed.
 func (b *Bus) noticeHeld(ctx context.Context, lapsed bool) {
 	now := time.Now()
-	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed && !b.quiet(now), LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Now: now, Limit: inboxBatch})
+	lapsed = lapsed && !b.quiet(now)
+	b.settleHeld(ctx, HoldQuery{Lapsed: lapsed, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Now: now, Limit: inboxBatch})
+	now = b.now()
+	liveSince := time.UnixMilli(0)
+	if lapsed {
+		liveSince = now.Add(-SessionTTL)
+	}
+	if err := b.store.SettleRefused(ctx, now, liveSince); err != nil && ctx.Err() == nil {
+		b.log.Error("settle notices of refused letters", "err", err)
+	}
 }
 
 // expireHeld expires messages held longer than HoldFor for a session that
@@ -501,7 +511,8 @@ func (b *Bus) expireHeld(ctx context.Context) {
 		return
 	}
 	b.settleHeld(ctx, HoldQuery{Expire: true, Lapsed: true, LiveSince: now.Add(-SessionTTL), UnpinnedBefore: b.unpinnedBefore(now), Before: now.Add(-b.holdFor()), Now: now, Limit: inboxBatch})
-	if err := b.store.ForgetRefusals(ctx, now.Add(-SessionKeep)); err != nil && ctx.Err() == nil {
+	now = b.now()
+	if err := b.store.ForgetRefusals(ctx, now.Add(-SessionKeep), now); err != nil && ctx.Err() == nil {
 		b.log.Error("forget old refusals", "err", err)
 	}
 }
@@ -525,9 +536,13 @@ func (b *Bus) settleHeld(ctx context.Context, q HoldQuery) {
 			}
 		}
 	}
+	var holders []Role
+	if !q.Expire {
+		holders = b.noticeHolders(ctx)
+	}
 	for {
 		held, notices, err := b.store.SettleHeld(ctx, q, func(held []HeldMessage) []Message {
-			return heldNotices(held, q.Expire, agents, b.holdFor(), q.Now)
+			return heldNotices(held, q.Expire, agents, holders, b.holdFor(), q.Now)
 		})
 		if err != nil {
 			if ctx.Err() == nil {
@@ -566,7 +581,7 @@ func plural(n int, one, many string) string {
 
 // heldNotices tells each sender about its messages in held, one notice per
 // thread and pair of sessions, naming every message.
-func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, hold time.Duration, now time.Time) []Message {
+func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, holders []Role, hold time.Duration, now time.Time) []Message {
 	type key struct{ thread, from, fromSession, to, toSession string }
 	var order []key
 	groups := map[key][]HeldMessage{}
@@ -613,6 +628,9 @@ func heldNotices(held []HeldMessage, expired bool, agents map[string]Agent, hold
 		} else {
 			text = fmt.Sprintf("%s: %s to %s %s held. That session isn't running, so %s for that session to come back, for up to %s from when it stopped or you sent %s, whichever is later; after that %s and you'll be told. No other session gets %s. To reach a session that is running, send a new message to its address (list_agents shows them).",
 				RecipientSessionEnded, subject, label, verb, plural(len(ids), "it waits", "they wait"), days(hold), plural(len(ids), "it", "them"), plural(len(ids), "it expires", "they expire"), plural(len(ids), "it", "them"))
+		}
+		if slices.ContainsFunc(g, func(h HeldMessage) bool { return h.Pressing }) {
+			text += elsewhere(holders, Writer{k.from, k.fromSession}, Writer{k.to, k.toSession})
 		}
 		out = append(out, Message{
 			ID:        "msg_" + randHex(12),
@@ -725,7 +743,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if addr.Session != "" {
 		s, more, err := b.findSession(ctx, to, addr)
 		if err != nil {
-			return Message{}, b.keepOutline(ctx, from, in, err)
+			return Message{}, b.keepOutline(ctx, from, in, to, strings.TrimPrefix(addr.String(), to.Name+"/"), err)
 		}
 		if in.InReplyTo != "" && from != to.Name && to.Name == parent.From &&
 			parent.FromSession != "" && parent.FromSession != s.ID && b.running(ctx, to.Name, parent.FromSession) {
@@ -754,7 +772,7 @@ func (b *Bus) Send(ctx context.Context, from string, in SendInput) (Message, err
 	if toSession == "" && !joins && to.Delivery == DeliveryPull && !PicksSession(to) {
 		s, more, err := b.chosenSession(ctx, to)
 		if err != nil {
-			return Message{}, err
+			return Message{}, b.keepOutline(ctx, from, in, to, "", err)
 		}
 		toSession, others, name = s.ID, more, s.Name
 	}

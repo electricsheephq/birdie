@@ -175,16 +175,28 @@ func (b *Bus) tellUnread(ctx context.Context) error {
 		return err
 	}
 	q := UnreadQuery{Now: now, Before: b.unreadBefore(now), LiveSince: now.Add(-SessionTTL), Forget: now.Add(-unreadUpgrade), Holds: map[string]time.Time{}}
+	defaults := map[string]string{} // the session that takes the letters for no session
 	for _, a := range agents {
 		live, err := b.store.LiveSessions(ctx, a.Name, q.LiveSince)
 		if err != nil {
 			return err
 		}
 		if d := defaultSession(live, a); d != nil {
-			q.Holds[a.Name] = d.HoldUntil
+			q.Holds[a.Name], defaults[a.Name] = d.HoldUntil, d.ID
 		}
 	}
-	notices, err := b.store.TellUnread(ctx, q, func(letters []HeldMessage, box Box) Message { return unreadNotice(letters, box, now) })
+	holders := b.noticeHolders(ctx)
+	notices, err := b.store.TellUnread(ctx, q, func(letters []HeldMessage, box Box) Message {
+		n := unreadNotice(letters, box, now)
+		if slices.ContainsFunc(letters, func(l HeldMessage) bool { return l.Pressing }) {
+			to := letters[0].ToSession
+			if to == "" {
+				to = defaults[letters[0].To]
+			}
+			n.Content += elsewhere(holders, Writer{n.To, n.ToSession}, Writer{letters[0].To, to})
+		}
+		return n
+	})
 	if err != nil {
 		return err
 	}

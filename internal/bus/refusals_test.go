@@ -150,10 +150,10 @@ type badStore struct {
 	wrote chan error
 }
 
-func (b badStore) AddRefusal(ctx context.Context, r bus.Refusal, since time.Time) error {
+func (b badStore) AddRefusal(ctx context.Context, r bus.Refusal) error {
 	if b.stall != nil {
 		<-b.stall
-		err := b.Store.AddRefusal(ctx, r, since)
+		err := b.Store.AddRefusal(ctx, r)
 		b.wrote <- err
 		return err
 	}
@@ -213,7 +213,7 @@ func TestARepeatedLetterIsOneOutline(t *testing.T) {
 	s.open("alice/a1", "bob/b1")
 	s.end("bob/b1")
 	for range 5 {
-		s.now = s.now.Add(6 * time.Minute) // each within ten minutes of the one before
+		s.now = s.now.Add(6 * time.Hour) // however far apart
 		s.refuse("alice", "a1", "bob/b1", "again")
 	}
 	var at int64
@@ -222,10 +222,8 @@ func TestARepeatedLetterIsOneOutline(t *testing.T) {
 	}
 	s.refuse("alice", "a2", "bob/b1", "again") // another session
 	s.refuse("alice", "a1", "bob/b1", "other") // another subject
-	s.now = s.now.Add(11 * time.Minute)
-	s.refuse("alice", "a1", "bob/b1", "again") // later
-	if n := s.count("refusals"); n != 4 {
-		t.Fatalf("%d outlines, want 4", n)
+	if n := s.count("refusals"); n != 3 {
+		t.Fatalf("%d outlines, want 3", n)
 	}
 	// What the session was already told doesn't swallow a new letter.
 	s.open("bob/b1")
@@ -234,6 +232,8 @@ func TestARepeatedLetterIsOneOutline(t *testing.T) {
 	s.open("bob/b1")
 	if got := s.notices("bob/b1"); len(got) != 2 || !strings.Contains(got[1].Content, "1 letter to it was refused") {
 		t.Fatalf("got %+v", got)
+	} else {
+		s.contains(got[0].Content, "7 letters to it were refused", "\n- alice/desk#a1: \"again\", 5 times, the last at "+local(time.UnixMilli(at))+"\n")
 	}
 }
 
@@ -251,7 +251,7 @@ func TestOnlyTheLatest200OutlinesOfASessionAreKeptAndOnlyFor30Days(t *testing.T)
 		t.Fatalf("the oldest is %q of %d, %v", first, s.count("refusals"), err)
 	}
 	old := time.Now().Add(-bus.SessionKeep - time.Minute)
-	if err := s.st.AddRefusal(t.Context(), bus.Refusal{At: old, From: "alice", To: "carol", ToSession: "c1", Subject: "old"}, old); err != nil {
+	if err := s.st.AddRefusal(t.Context(), bus.Refusal{At: old, From: "alice", To: "carol", ToSession: "c1", Subject: "old"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.b.Sweep(t.Context()); err != nil || s.count("refusals") != 201 {
@@ -264,7 +264,7 @@ func TestOnlyTheLatest200OutlinesOfASessionAreKeptAndOnlyFor30Days(t *testing.T)
 func TestOtherRefusalsAndHeldMailLeaveNoOutline(t *testing.T) {
 	s := newShop(t)
 	s.open("bob/b1", "carol/c1", "carol/c2")
-	if err := s.st.SetAgentConfig(t.Context(), "bob", "fallback", "off"); err != nil {
+	if err := s.st.CreateAgent(t.Context(), bus.Agent{Name: "hook", TokenHash: "h", Delivery: "webhook", CreatedAt: s.now}); err != nil {
 		t.Fatal(err)
 	}
 	asked, err := s.b.Send(t.Context(), "bob", bus.SendInput{To: "alice", FromSession: "b1", Content: "question"})
@@ -272,10 +272,13 @@ func TestOtherRefusalsAndHeldMailLeaveNoOutline(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.end("bob/b1")
-	for to, code := range map[string]string{"bob/nobody": bus.RecipientNotFound, "bob": bus.SessionRequired, "carol/desk#c": bus.RecipientAmbiguous} {
-		if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: to, Content: "hi"}); !isAddressError(err, code) {
+	for to, code := range map[string]string{"carol/desk#c": bus.RecipientAmbiguous, "hook/nobody": bus.RecipientNotFound} {
+		if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: to, Content: "hi"}); !isAddressError(err, code) || strings.Contains(err.Error(), "Birdie keeps") {
 			t.Errorf("%s: %v", to, err)
 		}
+	}
+	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "stranger", Content: "hi"}); !errors.Is(err, bus.ErrNotFound) {
+		t.Errorf("an unknown agent: %v", err)
 	}
 	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b1"}); !errors.Is(err, bus.ErrInvalid) {
 		t.Errorf("an empty letter: %v", err)
@@ -607,6 +610,7 @@ func TestASessionThatClosesAgainIsNews(t *testing.T) {
 	open := []string{"alice/a1", "bob/b1", "carol/c1"}
 	for range 2 {
 		s.open("dave/d1")
+		s.notices("dave/d1") // or the letters would still be news
 		s.end("dave/d1")
 		s.now = s.now.Add(time.Second)
 		s.refuse("alice", "a1", "dave/d1", "hello")

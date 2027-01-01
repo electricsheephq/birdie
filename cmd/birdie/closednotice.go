@@ -15,7 +15,7 @@ import (
 )
 
 // closedNoticeCmd sets in the database, so only on this machine, whom birdie
-// tells about closed sessions. The daemon reads it at its next check.
+// tells about closed sessions and refused letters. The daemon reads it at its next check.
 func closedNoticeCmd(ctx context.Context, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("closed-notice", flag.ContinueOnError)
 	db := fs.String("db", defaultDB(), "SQLite database path")
@@ -65,10 +65,10 @@ func closedNoticeCmd(ctx context.Context, args []string, w io.Writer) error {
 		return err
 	}
 	if len(list) == 0 {
-		fmt.Fprintln(w, "Off: birdie tells nobody when a session that holds a role is closed and somebody wants it. To turn it on: birdie closed-notice ROLE=15m")
+		fmt.Fprintln(w, "Off: birdie tells nobody when a session that holds a role is closed and somebody wants it, or when no session of an agent takes a letter. To turn it on: birdie closed-notice ROLE=15m")
 		return nil
 	}
-	fmt.Fprintln(w, "When a session that holds a role is closed and somebody wants it, birdie tells:")
+	fmt.Fprintln(w, "When a session that holds a role is closed and somebody wants it, or no session of an agent takes a letter, birdie tells:")
 	told := false
 	for i, n := range list {
 		who, here := "nobody holds this role now", false

@@ -153,6 +153,14 @@ var addedColumns = []struct{ table, column, def string }{
 	// unread_told is 1 once the sender knows that nobody takes the message, and
 	// else 0. NULL means that an older birdie wrote it, which has no such notice.
 	{"messages", "unread_told", "INTEGER"},
+	// asked is the name a sender wrote that no session of recipient has.
+	// after_seq is the last message there was when the letter was refused.
+	{"refusals", "asked", "TEXT NOT NULL DEFAULT ''"},
+	{"refusals", "after_seq", "INTEGER NOT NULL DEFAULT 0"},
+	// times counts the refusals in the row. notice is the message that showed
+	// it to a session.
+	{"refusals", "times", "INTEGER NOT NULL DEFAULT 1"},
+	{"refusals", "notice", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const (
@@ -196,8 +204,8 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
-	// Older databases gain the session columns in addColumns.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);` + unreadIndexes); err != nil {
+	// Older databases gain the columns of these in addColumns.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS messages_sent ON messages(sender, from_session, seq);` + unreadIndexes + refusalIndex); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
@@ -858,6 +866,10 @@ var digestContent = fmt.Sprintf(`CASE WHEN m.priority = 3 AND %[1]s > %[2]d
 // or claimed with the lease run out.
 const waiting = `(m.status = 'queued' OR (m.status = 'claimed' AND m.lease_until > 0 AND m.lease_until <= ?))`
 
+// pressing is bus.HeldMessage.Pressing, read without the rest of the metadata.
+const pressing = `(m.priority IN (0, 1) OR COALESCE(json_extract(m.meta, '$.kind') IN ('question', 'decision'), 0)
+	OR COALESCE(json_extract(m.meta, '$.proceed_at'), '') != '')`
+
 const pinnedHeldSince = `MAX(m.created_at, COALESCE(CASE WHEN s.ended_at > 0 THEN s.ended_at ELSE s.last_seen END, 0))`
 
 func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]bus.HeldMessage) []bus.Message) ([]bus.HeldMessage, []bus.Message, error) {
@@ -917,7 +929,7 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	// Notices need routing details, not full content or caller-supplied metadata.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.thread_id, m.in_reply_to, m.sender, m.recipient,
 		m.from_session, m.to_session, substr(CAST(m.content AS BLOB), 1, ?), '{}',
-		m.status, m.attempts, m.created_at, m.priority, COALESCE(s.name, '') FROM messages m
+		m.status, m.attempts, m.created_at, m.priority, COALESCE(s.name, ''), `+pressing+` FROM messages m
 		LEFT JOIN sessions s ON s.agent = m.recipient AND s.id = m.to_session
 		WHERE `+where+` ORDER BY m.seq LIMIT ?`, append([]any{4 * bus.PreviewRunes}, args...)...)
 	if err != nil {
@@ -926,13 +938,12 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	var held []bus.HeldMessage
 	for rows.Next() {
 		var h bus.HeldMessage
-		var name string
-		m, err := scanMessage(withName{rows, &name})
+		m, err := scanMessage(withMore{rows, []any{&h.SessionName, &h.Pressing}})
 		if err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		h.Message, h.SessionName = m, name
+		h.Message = m
 		held = append(held, h)
 	}
 	rows.Close()
@@ -960,13 +971,13 @@ func (s *SQLite) SettleHeld(ctx context.Context, q bus.HoldQuery, build func([]b
 	return held, notices, tx.Commit()
 }
 
-// withName scans msgCols followed by one more column into name.
-type withName struct {
+// withMore scans msgCols followed by more columns into more.
+type withMore struct {
 	r    scanner
-	name *string
+	more []any
 }
 
-func (w withName) Scan(dest ...any) error { return w.r.Scan(append(dest, w.name)...) }
+func (w withMore) Scan(dest ...any) error { return w.r.Scan(append(dest, w.more...)...) }
 
 func (s *SQLite) InboxAllowsHeld(ctx context.Context, f bus.ClaimFilter, now time.Time) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})

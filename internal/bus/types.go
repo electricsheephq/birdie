@@ -544,4 +544,7 @@ type HoldQuery struct {
 type HeldMessage struct {
 	Message
 	SessionName string
+	// Pressing: the letter may not be able to wait. It is a p0 or p1, asks
+	// something, or has a deadline.
+	Pressing bool
 }

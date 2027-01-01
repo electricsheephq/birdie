@@ -145,7 +145,8 @@ name goes to the more recently active one, and the sender is told the other's
 address. A message for a session that isn't running is refused (`recipient_not_found`,
 or `recipient_session_ended` if it closed), never given to another one; the
 refusal lists the running sessions. birdie keeps an outline of a letter to a
-closed session (see [Letters to a closed session](#letters-to-a-closed-session)).
+closed session, and of one that no session takes (see
+[Letters to a closed session](#letters-to-a-closed-session)).
 
 Claude Code sessions show as `busy`, `idle 12m`, or `waiting 3m` when they're
 stopped until you answer them, as at a permission prompt; an `idle` one can
@@ -720,9 +721,16 @@ birdie board show 1                               # the card, decisions, latest 
 A letter to a session that has stopped is refused, and its sender is told.
 birdie keeps an outline of it: who wrote, when, and the first line (up to 160
 characters, 200 letters for a session, for 30 days). A repeat of the same first
-line from the same session within 10 minutes counts once. When that session
-comes back, it gets one notice with the last 10 of them. birdie doesn't resend
-anything: the letters were not kept.
+line from the same session only raises a count, until the notice below. When
+that session comes back, it gets one notice with the last 10 of them. birdie
+doesn't resend anything: the letters were not kept.
+
+The same goes for a letter that no session of an agent takes. If it was for the
+agent alone (`session_required`), the next session that takes such letters gets
+the notice, and if it closes or goes silent without reading it, the one after that. If it asked
+for a name that no session has (`recipient_not_found`), no session does. Together
+these are 200 letters for an agent. Letters to webhook and ACP agents leave no
+outline.
 
 To hear about it while the session is still closed, choose who is told:
 
@@ -743,6 +751,25 @@ instead. **While all the holders you chose are closed, nobody is told**, so
 choose at least two roles. After birdie starts or the machine wakes, a session
 that went silent without closing gets another 5 minutes to report. birdie opens
 nothing and moves no role.
+
+The same message names the agents, and the names asked for there, that no
+session took letters for: how often, since when, and up to 5 senders. It names at
+most 10, and the next message names the rest. They need no role. The time counts
+from the first such letter that no session has read. After a role was told, only
+a letter refused more than 24 hours later is news, or one refused after a session
+of that agent read the notice. So an agent whose sessions keep opening, reading and
+closing can bring a role up to one message an hour, and while a session that takes such
+letters runs without looking at its mail, no role hears of them. A letter doesn't count if its sender
+got one through to the same agent within the role's time, or if the role's holder
+wrote it.
+
+While the setting is on, a sender also reads whom it can write to: "If it can't
+wait: write to ADDRESS (@role)." This comes with a refusal, with the notice that a
+letter is held because its session closed, and with the one that nobody took it
+for an hour. The note on a letter that is held as you send it doesn't have it. It
+is the first role on your list whose holder runs, doesn't hold its inbox, and is
+neither the sender nor the recipient. Only a p0, a p1, a question, a decision or
+a letter with a deadline gets this sentence.
 
 ### Weekly inbox report
 
