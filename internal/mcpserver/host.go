@@ -377,9 +377,10 @@ func (h *claudeHost) pushClaim(ctx context.Context, session, at string, msgs []b
 	if len(shown) == 0 {
 		return nil, returned, nil
 	}
-	text = claimFrame(shown, text, bus.MaxPushFrameBytes)
+	text = claimFrame(shown, text, bus.MaxPushFrameBytes-len(asksLine(shown)))
 	returned = append(returned, shown[len(text):]...)
 	shown = shown[:len(text)]
+	text[len(text)-1] += asksLine(shown)
 	frame, err := encodeClaudeFrame(text)
 	if err != nil {
 		return nil, nil, err
@@ -396,7 +397,7 @@ func claimFrame(shown []bus.Message, text []string, limit int) []string {
 	// Keep the claim in order. The first member always goes through,
 	// and PushText already replaces individually oversized bodies.
 	first := slices.IndexFunc(shown, func(m bus.Message) bool { return m.Digest })
-	size := len(text[0]) + len(asksLine(shown))
+	size := len(text[0])
 	if first >= 0 {
 		size += len(fmt.Sprintf(digestHeader+digestNoReply+".\n", digestCount(shown[first:])))
 	}
@@ -414,7 +415,6 @@ func claimFrame(shown []bus.Message, text []string, limit int) []string {
 		}
 		text[first] = header + ".\n" + text[first]
 	}
-	text[len(text)-1] += asksLine(shown)
 	return text
 }
 
@@ -424,8 +424,9 @@ func asksLine(shown []bus.Message) string {
 	const fewest, most = 3, 10
 	var asks []string
 	for _, m := range shown {
-		// A decision can be an answer to the reader. The bridge can't tell, so it doesn't count one.
-		if m.Meta["wanted"] != "" || bus.WantsAnswer(m, []string{m.From}) {
+		// Not a letter that only has a deadline: its sender goes on if nobody objects, and any reply stops that.
+		kind := m.Meta["kind"]
+		if !bus.IsSystemSender(m.From) && (m.Meta["wanted"] != "" || bus.AsksQuestions(m) || kind == "question" || (kind == "decision" && m.InReplyTo == "")) {
 			asks = append(asks, m.ID+" from "+m.From)
 		}
 	}
@@ -436,7 +437,7 @@ func asksLine(shown []bus.Message) string {
 	if n > most {
 		asks, more = asks[:most], fmt.Sprintf(" and %d more", n-most)
 	}
-	return fmt.Sprintf("\n\n%d of these %d letters ask you something, so answer each, even with a short no: %s%s.", n, len(shown), strings.Join(asks, ", "), more)
+	return fmt.Sprintf("\n\n%d of these %d letters are marked as asking you something. Leave none of them without an answer, even if it is a short no: %s%s.", n, len(shown), strings.Join(asks, ", "), more)
 }
 
 func digestCount(msgs []bus.Message) (count int) {
