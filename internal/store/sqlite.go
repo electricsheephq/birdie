@@ -581,7 +581,7 @@ func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string,
 	var p0, fromLead bool
 	var size int64
 	err = q.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (-1, 1) AND NOT (1`+alone(own)+`) THEN m.created_at END),
-		COALESCE(MAX(m.priority = 0), 0), COALESCE(MAX(m.priority = 1 AND (`+lead+`)), 0), COALESCE(SUM(`+contentSize+`), 0)
+		COALESCE(MAX(m.priority = 0), 0), COALESCE(MAX(m.priority = 1 AND (`+lead+`)), 0), COALESCE(SUM(length(m.content)), 0)
 		FROM messages m WHERE`+where, append(leads, args...)...).Scan(&oldest, &p0, &fromLead, &size)
 	if err != nil || !oldest.Valid {
 		return "", due, err
@@ -601,9 +601,14 @@ func heldBundle(ctx context.Context, q querier, f bus.ClaimFilter, where string,
 // both reserve the same digest window. The age checks use the same inbox
 // predicate as the claim, including leases that have run out.
 func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where string, args []any, now time.Time) (gate string, carry bool, err error) {
+	held, midturn := "1, 3", " AND m.priority IN (-1, 0)"
+	if f.Bundle > 0 && f.Thread == "" {
+		// A tagged chat's unranked letters wait for the end of its turn as well, but not the owner's and birdie's.
+		held, midturn = "-1, 1, 3", fmt.Sprintf(" AND (m.priority = 0 OR (m.priority = -1 AND m.sender IN ('me', '%s', '%s')))", bus.SystemSender, bus.LegacySystemSender)
+	}
 	var oldestHeld, oldestP3 sql.NullInt64
 	var ready, p0 bool
-	err = tx.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (1, 3) THEN m.created_at END),
+	err = tx.QueryRowContext(ctx, `SELECT MIN(CASE WHEN m.priority IN (`+held+`) THEN m.created_at END),
 		MIN(CASE WHEN m.priority = 3 THEN m.created_at END),
 		COALESCE(MAX(m.priority IN (-1, 0, 1)), 0),
 		COALESCE(MAX(m.priority = 0), 0) FROM messages m WHERE`+where, args...).Scan(&oldestHeld, &oldestP3, &ready, &p0)
@@ -634,7 +639,7 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		return "", false, nil
 	}
 	if f.At == bus.Midturn && (!oldestHeld.Valid || oldestHeld.Int64 > now.Add(-bus.Valve).UnixMilli()) {
-		return " AND m.priority IN (-1, 0)", false, nil
+		return midturn, false, nil
 	}
 
 	var lastRelease, lastDigest int64
@@ -648,7 +653,7 @@ func positionGate(ctx context.Context, tx *sql.Tx, f bus.ClaimFilter, where stri
 		if lastRelease == 0 || lastRelease <= now.Add(-bus.Valve).UnixMilli() {
 			return "", false, nil
 		}
-		return " AND m.priority IN (-1, 0)", false, nil
+		return midturn, false, nil
 	}
 	if f.At == bus.Turn {
 		var activeAt sql.NullInt64

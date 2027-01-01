@@ -234,7 +234,7 @@ func TestAFullBundleGoesBeforeItsTime(t *testing.T) {
 	for _, at := range atRest {
 		p := newBundled(t, "bob#desk=20m")
 		p.claim(t, at)
-		half := strings.Repeat("x", bus.BundleFull/2)
+		half := strings.Repeat("ก", bus.BundleFull/2) // three bytes each: characters count
 		first, update := p.sendToDesk(t, "alice", "p1", half), p.sendToDesk(t, "alice", "p3", "update")
 		p.pass(t, time.Minute)
 		p.claim(t, at)
@@ -330,17 +330,43 @@ func TestADueDigestTakesTheBundleAlong(t *testing.T) {
 	}
 }
 
-func TestATagChangesNothingInsideATurn(t *testing.T) {
-	for _, tag := range [][]string{nil, {"bob#desk=30m"}} {
+func TestInsideATurnOnlyUnrankedLettersWaitLongerThanWithoutATag(t *testing.T) {
+	for _, tag := range [][]string{nil, {"bob#desk=30m"}, {"bob#desk=0"}} {
 		p := newBundled(t, tag...)
+		p.claim(t, bus.Midturn)
 		answer := p.sendToDesk(t, "alice", "p1", "answer")
-		unranked := p.sendToDesk(t, "alice", "", "unranked")
+		unranked, owner := p.sendToDesk(t, "alice", "", "unranked"), p.sendToDesk(t, "me", "", "from the owner")
 		p.pass(t, time.Minute)
-		p.ack(t, p.claim(t, bus.Midturn, unranked.ID))
+		bundled := len(tag) == 1 && tag[0] == "bob#desk=30m"
+		if bundled {
+			p.ack(t, p.claim(t, bus.Midturn, owner.ID))
+			if !strings.HasPrefix(unranked.Note, "held: bob takes its letters together, when its turn ends") {
+				t.Errorf("an unranked letter reads %q", unranked.Note)
+			}
+		} else {
+			p.ack(t, p.claim(t, bus.Midturn, unranked.ID, owner.ID))
+		}
 		p.pass(t, 31*time.Minute)
 		p.claim(t, bus.Midturn) // due, but only the end of the turn or the valve lets it in
 		p.pass(t, 8*time.Minute)
-		p.claim(t, bus.Midturn, answer.ID)
+		if bundled {
+			p.claim(t, bus.Midturn, answer.ID, unranked.ID)
+		} else {
+			p.claim(t, bus.Midturn, answer.ID)
+		}
+	}
+}
+
+func TestOfTwoTagsTheShorterTimeCountsAndZeroIsTheShortest(t *testing.T) {
+	for _, entries := range [][]string{{"lead=30m", "bob#desk=0"}, {"bob#desk=0", "lead=30m"}} {
+		p := newBundled(t)
+		if _, err := p.SetRole(t.Context(), "lead", "bob/desk"); err != nil {
+			t.Fatal(err)
+		}
+		p.tag(t, entries...)
+		m := p.sendToDesk(t, "alice", "p1", "answer")
+		p.pass(t, bus.Coalesce)
+		p.claim(t, bus.Turn, m.ID)
 	}
 }
 

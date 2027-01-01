@@ -124,20 +124,21 @@ func (b *Bus) Bundles(ctx context.Context) ([]Bundle, error) {
 }
 
 // bundleOf is how old a chat's letters get before they go together, or zero without a tag, and the other
-// tagged chats, whose p1 doesn't wait. Of two tags the shorter time counts.
+// tagged chats, whose p1 doesn't wait. Of two tags the shorter time counts, so also 0.
 func (b *Bus) bundleOf(ctx context.Context, agent, session string) (after time.Duration, leads []Writer, err error) {
 	list, err := b.Bundles(ctx)
 	if errors.Is(err, ErrInvalid) {
 		b.log.Error("read whose letters go together; birdie bundle sets it anew", "err", err)
 		err = nil // a setting nobody can read must not stop the mail
 	}
+	tagged := false
 	for _, e := range list {
 		switch {
 		case e.Session == "" || session == "":
 		case e.Writer != (Writer{agent, session}):
 			leads = append(leads, e.Writer)
-		case e.After > 0 && (after == 0 || e.After < after):
-			after = e.After
+		case !tagged || e.After < after:
+			after, tagged = e.After, true
 		}
 	}
 	return after, leads, err

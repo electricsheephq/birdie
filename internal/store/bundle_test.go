@@ -156,7 +156,6 @@ func TestWithoutATagEveryChoiceIsAsBefore(t *testing.T) {
 					{At: bus.Turn, Digest: bus.DigestEvery, Triage: true, OwnerBusy: true},
 					{At: bus.Boundary, Thread: "t"},
 					{At: bus.Boundary, Thread: "t", Bundle: time.Hour}, // a wait on a thread has no bundle
-					{At: bus.Midturn, Bundle: time.Hour},               // nor has a running turn
 				} {
 					if (f.Thread != "" || f.Bundle > 0) && idle+released > 0 {
 						continue // enough once
@@ -173,7 +172,7 @@ func TestWithoutATagEveryChoiceIsAsBefore(t *testing.T) {
 			}
 		}
 	}
-	if len(gates) != 3 || checked != 171*(9*5+3) {
+	if len(gates) != 3 || checked != 171*(9*5+2) {
 		t.Errorf("%d cases found the gates %v, want all three", checked, gates)
 	}
 }

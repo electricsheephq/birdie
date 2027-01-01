@@ -1575,7 +1575,7 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 				return "goes now; it can go with the next batch", cost, due
 			}
 		}
-		if bundle > 0 && at != "" && (m.Priority == "p1" || ((m.Priority == "" || m.Priority == "p3") && at != Midturn)) {
+		if bundle > 0 && at != "" && (m.Priority == "p1" || m.Priority == "" || (m.Priority == "p3" && at != Midturn)) {
 			if at == Midturn {
 				f.At = Boundary // where it goes once the turn has ended
 			}

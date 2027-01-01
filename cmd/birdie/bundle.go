@@ -63,15 +63,15 @@ func bundleCmd(ctx context.Context, args []string, w io.Writer) error {
 		switch {
 		case e.Session == "":
 			who += ". Without effect now: no chat holds this role"
-		case e.After == 0:
-			who += ". It gets its own letters as they come; its p1 to the others goes at once"
 		case !s.Live(time.Now()):
 			who += ". Without effect now: it isn't running"
-		case s.PullOnly || s.Tier != bus.TierPush:
+		case e.After > 0 && (s.PullOnly || s.Tier != bus.TierPush):
 			who += ". Without effect now: birdie doesn't push letters into it"
+		case e.After == 0:
+			who += ". It gets its own letters as they come; its p1 to the others goes at once"
 		}
 		fmt.Fprintf(w, "- %s: %s\n", e.Typed, who)
 	}
-	fmt.Fprintln(w, "A p0 goes at once and takes along what waits. So does a p1 from one of these chats to another, and a bundle of 29,000 characters. Your letters, birdie's own, and those with a near deadline go at once, too.")
+	fmt.Fprintln(w, "A p0 goes at once and takes along what waits. So does a p1 from one of these chats to another, as soon as no turn runs. 29,000 characters go before their time. Your letters, birdie's own, and those with a near deadline go at once, too.")
 	return nil
 }
