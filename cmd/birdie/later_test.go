@@ -359,3 +359,39 @@ func TestTheWholeWayOfALetterWhoseReaderCloses(t *testing.T) {
 		t.Fatalf("back again, bob got %+v", got)
 	}
 }
+
+func TestAnOlderDaemonsAnswerStopsAReminderThatAlreadyWaits(t *testing.T) {
+	old := oldBirdie(t)
+	m := newMachine(t)
+	m.run(nil, "agent", "add", "alice")
+	m.run(nil, "agent", "add", "bob")
+	stop := m.serve("")
+	alice, bob := m.client("alice", "a1"), m.client("bob", "b1")
+	m.run(nil, "role", "set", "lead", "bob/b1")
+	m.run(nil, "later", "lead")
+	var ids []string
+	for _, text := range []string{"first", "second"} {
+		sent, err := alice.Send(t.Context(), bus.SendInput{To: "bob/b1", Content: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.inbox(bob)
+		ids = append(ids, sent.ID)
+	}
+	for _, id := range ids {
+		if _, err := bob.Sleep(t.Context(), id, bus.LaterInput{Until: bus.NextPause}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	stop = m.serve(old) // bob doesn't read there: the older daemon would hand both over
+	if _, err := bob.Send(t.Context(), bus.SendInput{InReplyTo: ids[0], Content: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	m.serve("")
+	m.report(bob, "b1", "b1-desk")
+	if got := m.inbox(bob); len(got) != 1 || got[0].InReplyTo != ids[1] {
+		t.Errorf("bob got %+v", got)
+	}
+}

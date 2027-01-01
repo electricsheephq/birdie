@@ -19,6 +19,7 @@ import (
 	"log"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -995,8 +996,12 @@ func (s *Server) convNow() uint64 {
 
 const messageTag = "birdie-message"
 
+// attribute keeps a quoted value from looking like a tag. In a tool call's JSON
+// its escapes mean the same characters, so a copied thread_id still works.
+var attribute = strings.NewReplacer("<", `\u003c`, ">", `\u003e`)
+
 func messageHeader(m bus.Message) string {
-	header := fmt.Sprintf("<%s from=%q message_id=%q thread_id=%q", messageTag, m.From, m.ID, m.ThreadID)
+	header := fmt.Sprintf("<%s from=%q message_id=%q thread_id=%s", messageTag, m.From, m.ID, attribute.Replace(strconv.Quote(m.ThreadID)))
 	for _, key := range []string{"kind", "state"} {
 		if val := m.Meta[key]; val != "" {
 			header += fmt.Sprintf(" %s=%q", key, defangMessage.Replace(val))
@@ -1066,7 +1071,7 @@ func messageText(m bus.Message, quietResult bool, server string) string {
 	}
 	quiet, above := noReplyNeeded(m), b.Len()
 	switch {
-	case bus.IsSystemSender(m.From) && m.Meta["notice"] == "slept":
+	case bus.IsSystemSender(m.From) && m.Meta["notice"] == bus.NoticeSlept:
 		b.WriteString("This is a reminder from birdie itself. Answer the letter it names, not the reminder.")
 	case bus.IsSystemSender(m.From):
 		b.WriteString("This is a notice from birdie itself. Don't reply to it; tell your user if it matters.")

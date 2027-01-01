@@ -734,24 +734,11 @@ func TestWithTheSettingOffNothingIsWritten(t *testing.T) {
 	}
 }
 
-// slowWaker lets something happen between finding the letters to wake and
-// waking them.
-type slowWaker struct {
-	bus.Store
-	meanwhile func()
-}
-
-func (w slowWaker) DueSleeps(ctx context.Context, now, future time.Time) ([]string, error) {
-	ids, err := w.Store.DueSleeps(ctx, now, future)
-	w.meanwhile()
-	return ids, err
-}
-
 func TestWhatHappensJustBeforeALetterIsWokenCounts(t *testing.T) {
 	s := newDesk(t)
 	quick := s.b
 	var meanwhile func()
-	s.use(slowWaker{s.st, func() { meanwhile() }})
+	s.use(&hooked{Store: s.st, due: func() { meanwhile() }})
 	due := func(do func(bus.Message)) []bus.Message {
 		t.Helper()
 		m := s.given(bus.SendInput{})
@@ -771,5 +758,363 @@ func TestWhatHappensJustBeforeALetterIsWokenCounts(t *testing.T) {
 		}
 	}); len(got) != 0 {
 		t.Errorf("woken twice: %+v", got)
+	}
+}
+
+// hooked runs something between what a sweep or a reply looks up and what it
+// does with it.
+type hooked struct {
+	bus.Store
+	idle, due func()
+	noDrop    bool
+}
+
+func (h *hooked) IdleReminders(ctx context.Context, now, liveSince time.Time) ([]bus.Sleep, error) {
+	found, err := h.Store.IdleReminders(ctx, now, liveSince)
+	if h.idle != nil {
+		h.idle()
+	}
+	return found, err
+}
+
+func (h *hooked) DueSleeps(ctx context.Context, now, future time.Time) ([]string, error) {
+	ids, err := h.Store.DueSleeps(ctx, now, future)
+	if h.due != nil {
+		h.due()
+	}
+	return ids, err
+}
+
+func (h *hooked) QueuedReminders(ctx context.Context, answers string, now time.Time) ([]string, error) {
+	if h.noDrop {
+		return nil, errors.New("birdie was stopped")
+	}
+	return h.Store.QueuedReminders(ctx, answers, now)
+}
+
+func (s *shop) reply(session, to string) {
+	s.Helper()
+	if _, err := s.b.Send(s.Context(), "bob", bus.SendInput{InReplyTo: to, FromSession: session, Content: "done"}); err != nil {
+		s.Fatal(err)
+	}
+}
+
+func (s *shop) status(id string) (status, takenBy string) {
+	s.Helper()
+	if err := s.query(`SELECT status, taken_by FROM messages WHERE id = '`+id+`'`, &status, &takenBy); err != nil {
+		s.Fatal(err)
+	}
+	return status, takenBy
+}
+
+func TestALetterAsleepIsNotDeliveredAgainWhenItsClaimRunsOut(t *testing.T) {
+	s := newDesk(t)
+	picksSession(t, s.st, "bob")
+	s.open("bob/b2")
+	s.open("bob/b1") // the latest, so it takes what is for bob alone
+	send := func(in bus.SendInput) bus.Message {
+		t.Helper()
+		in.To, in.FromSession = "bob", "a1"
+		m, err := s.b.Send(t.Context(), "alice", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m, p0 := send(bus.SendInput{Content: "hello"}), send(bus.SendInput{Content: "stop", Priority: "p0"})
+	if got := take(t, s.b, "bob", "b1"); len(got) != 2 {
+		t.Fatalf("bob got %+v", got)
+	}
+	s.sleep(m.ID, bus.LaterInput{}, "sleep 1 of 2")
+	s.refused(p0.ID, bus.LaterInput{}, bus.ErrInvalid, "a p0 can't sleep")
+	if status, _ := s.status(p0.ID); status != bus.StatusClaimed {
+		t.Errorf("a refused call settled the claim: %s", status)
+	}
+	s.end("bob/b1") // its bridge stops before it confirms anything
+	s.now = s.now.Add(5 * time.Minute)
+	s.open("bob/b2")
+	if got := s.take("bob/b2"); len(got) != 1 || got[0].ID != p0.ID {
+		t.Fatalf("the next session got %+v", got)
+	}
+	if status, by := s.status(m.ID); status != bus.StatusDelivered || by != "b1" {
+		t.Errorf("the letter is %s, taken by %s", status, by)
+	}
+	s.pass(15*time.Minute, "alice/a1", "bob/b2")
+	s.quietDesk("the reminder is for the first one", "bob/b2")
+	s.open("bob/b1")
+
+	// The same for a reminder that is only claimed when its letter sleeps again.
+	again := take(t, s.b, "bob", "b1")
+	if len(again) != 1 || again[0].InReplyTo != m.ID {
+		t.Fatalf("back again: %+v", again)
+	}
+	s.sleep(m.ID, bus.LaterInput{}, "sleep 2 of 2")
+	if err := s.b.Nack(t.Context(), "bob", again[0].ID, again[0].LeaseUntil); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.back(5 * time.Minute); len(got) != 0 {
+		t.Errorf("the first reminder came again: %+v", got)
+	}
+}
+
+func TestWhatWasFoldedIntoALetterGoesWithIt(t *testing.T) {
+	s := newDesk(t)
+	if err := s.st.SetAgentConfig(t.Context(), "bob", "triage", "on"); err != nil {
+		t.Fatal(err)
+	}
+	var thread, lead string
+	for _, text := range []string{"one", "two"} {
+		m, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b1", FromSession: "a1", ThreadID: thread, Priority: "p3", Kind: "status", State: "running", Content: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		thread, lead = m.ThreadID, m.ID
+	}
+	s.now = s.now.Add(21 * time.Minute)
+	s.open("bob/b1")
+	in := bus.ReceiveInput{Agent: "bob", Session: "b1", Push: true, At: bus.Turn, Triage: true, Lease: time.Minute}
+	if got, err := s.b.ReceiveFor(t.Context(), in); err != nil || len(got) != 1 || got[0].ID != lead || got[0].Folded != 1 {
+		t.Fatalf("the digest: %+v, %v", got, err)
+	}
+	s.sleep(lead, forMinutes(60), "")
+	s.now = s.now.Add(21 * time.Minute)
+	s.open("bob/b1")
+	if got := take(t, s.b, "bob", "b1"); len(got) != 0 {
+		t.Errorf("came again: %+v", got)
+	}
+}
+
+func TestAReminderGoesOnlyToTheSessionThatPutTheLetterAside(t *testing.T) {
+	s := newDesk(t)
+	picksSession(t, s.st, "bob")
+	m := s.given(bus.SendInput{})
+	s.sleep(m.ID, bus.LaterInput{Until: bus.NextPause}, "")
+	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b1", ThreadID: m.ThreadID, Content: "held mail"}); err != nil {
+		t.Fatal(err)
+	}
+	s.end("bob/b1")
+	s.now = s.now.Add(time.Minute)
+	s.open("bob/b2")
+	for name, in := range map[string]bus.ReceiveInput{
+		"waiting on the thread":           {Session: "b2", Thread: m.ThreadID},
+		"without a session on the thread": {Thread: m.ThreadID},
+		"the default session":             {Session: "b2"},
+		"without a session":               {},
+		"a push":                          {Session: "b2", Push: true, At: bus.Turn},
+	} {
+		in.Agent, in.Lease = "bob", time.Minute
+		got, err := s.b.ReceiveFor(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Other held mail goes the way it always did.
+		if held := in.Thread != ""; (len(got) == 1 && got[0].Content == "held mail") != held || len(got) > 1 {
+			t.Errorf("%s: %+v", name, got)
+		}
+		for _, g := range got {
+			if err := s.b.Nack(t.Context(), "bob", g.ID, g.LeaseUntil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	s.open("bob/b1")
+	if got := s.notices("bob/b1"); len(got) != 1 || got[0].InReplyTo != m.ID {
+		t.Fatalf("the reader itself: %+v", got)
+	}
+}
+
+func TestAnAnsweredReminderIsNeverHandedOver(t *testing.T) {
+	for name, answer := range map[string]func(*shop, bus.Message){
+		"birdie stopped right after the answer": func(s *shop, m bus.Message) {
+			s.use(&hooked{Store: s.st, noDrop: true})
+			s.reply("b1", m.ID)
+		},
+		"an older birdie stored it": func(s *shop, m bus.Message) {
+			if err := s.st.InsertMessage(s.Context(), bus.Message{ID: "msg_old", ThreadID: m.ThreadID, InReplyTo: m.ID, From: "bob", FromSession: "b1", To: "alice", ToSession: "a1",
+				Content: "done", Status: bus.StatusQueued, CreatedAt: s.now}); err != nil {
+				s.Fatal(err)
+			}
+		},
+		"while it was claimed": func(s *shop, m bus.Message) {
+			got := take(s.T, s.b, "bob", "b1")
+			if len(got) != 1 {
+				s.Fatalf("got %+v", got)
+			}
+			s.reply("b1", m.ID)
+			if err := s.b.Nack(s.Context(), "bob", got[0].ID, got[0].LeaseUntil); err != nil {
+				s.Fatal(err)
+			}
+		},
+		"while it was claimed, and the claim ran out": func(s *shop, m bus.Message) {
+			take(s.T, s.b, "bob", "b1")
+			s.reply("b1", m.ID)
+			s.now = s.now.Add(5 * time.Minute)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newDesk(t)
+			m := s.given(bus.SendInput{})
+			s.sleep(m.ID, bus.LaterInput{Until: bus.NextPause}, "")
+			answer(s, m)
+			s.open("alice/a1", "bob/b1")
+			if n, err := s.b.Unread(t.Context(), bus.ReceiveInput{Agent: "bob", Session: "b1"}); err != nil || n != 0 {
+				t.Errorf("%d unread, %v", n, err)
+			}
+			if got := take(t, s.b, "bob", "b1"); len(got) != 0 {
+				t.Errorf("handed over: %+v", got)
+			}
+			// The sweep clears it away, so nothing counts it as waiting.
+			s.pass(time.Minute, "alice/a1", "bob/b1")
+			var status string
+			if err := s.query(`SELECT status FROM messages WHERE json_extract(meta, '$.notice') = 'slept'`, &status); err != nil || status != bus.StatusExpired {
+				t.Errorf("after the sweep it is %s, %v", status, err)
+			}
+		})
+	}
+}
+
+func TestTheCleanUpSparesWhatIsStillNeeded(t *testing.T) {
+	s := newDesk(t)
+	twice := s.given(bus.SendInput{Content: "twice"})
+	for range 2 {
+		s.sleep(twice.ID, bus.LaterInput{Until: bus.NextPause}, "")
+		s.notices("bob/b1")
+	}
+	s.now = s.now.Add(31 * 24 * time.Hour)
+	s.open("bob/b1", "alice/a1")
+	s.refused(twice.ID, bus.LaterInput{}, bus.ErrInvalid, "slept twice") // the row that is about to change
+
+	m := s.given(bus.SendInput{})
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	s.end("bob/b1")
+	s.pass(20*time.Minute, "alice/a1") // its reminder waits, and alice knows
+	if got := s.notices("alice/a1"); len(got) != 1 {
+		t.Fatalf("alice got %+v", got)
+	}
+	if err := s.exec(`UPDATE sleeps SET told = 0`); err != nil { // as if birdie had been stopped before that
+		t.Fatal(err)
+	}
+	s.pass(31*24*time.Hour, "alice/a1")
+	s.pass(time.Minute, "alice/a1")
+	if got := s.notices("alice/a1"); len(got) != 1 {
+		t.Errorf("after a month alice got %+v", got)
+	}
+	s.open("bob/b1")
+	if got := s.back(time.Minute); len(got) != 1 || !strings.Contains(got[0].Content, "sleep 1 of 2") {
+		t.Fatalf("bob got %+v", got)
+	}
+}
+
+func TestALetterWithoutASleepIsLeftAlone(t *testing.T) {
+	s := newDesk(t)
+	m := s.given(bus.SendInput{})
+	s.sleep(m.ID, bus.LaterInput{}, "")
+	s.use(&hooked{Store: s.st, due: func() {
+		if err := s.exec(`DELETE FROM sleeps`); err != nil {
+			t.Error(err)
+		}
+	}})
+	if got := s.back(20 * time.Minute); len(got) != 0 {
+		t.Errorf("got %+v", got)
+	}
+	if n := s.count("sleeps"); n != 0 {
+		t.Errorf("%d sleeps", n)
+	}
+}
+
+func TestWhatHappensJustBeforeTheSenderIsToldCounts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		meanwhile   func(s *shop, other *bus.Bus, m bus.Message)
+		first, then int // notices to alice, in this sweep and the next
+	}{
+		"nothing": {func(*shop, *bus.Bus, bus.Message) {}, 1, 0},
+		"another program told her": {func(s *shop, other *bus.Bus, _ bus.Message) {
+			if err := other.TellSlept(s.Context()); err != nil {
+				s.Error(err)
+			}
+		}, 1, 0},
+		"its reader is back": {func(s *shop, _ *bus.Bus, _ bus.Message) { s.open("bob/b1") }, 0, 0},
+		"its reader was back and took it": {func(s *shop, _ *bus.Bus, _ bus.Message) {
+			s.open("bob/b1")
+			s.take("bob/b1")
+			s.end("bob/b1")
+		}, 0, 0},
+		"its reader was back and put it aside once more": {func(s *shop, _ *bus.Bus, m bus.Message) {
+			s.open("bob/b1")
+			s.sleep(m.ID, bus.LaterInput{Until: bus.NextPause}, "sleep 1 of 2")
+			s.end("bob/b1")
+		}, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newDesk(t)
+			m := s.given(bus.SendInput{})
+			s.sleep(m.ID, bus.LaterInput{Until: bus.NextPause}, "")
+			s.end("bob/b1")
+			other, h := s.b, &hooked{Store: s.st}
+			h.idle = func() {
+				h.idle = nil
+				tc.meanwhile(s, other, m)
+			}
+			s.use(h)
+			for i, want := range []int{tc.first, tc.then} {
+				if err := s.b.TellSlept(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if got := s.notices("alice/a1"); len(got) != want {
+					t.Errorf("sweep %d: alice got %d, want %d", i+1, len(got), want)
+				}
+			}
+		})
+	}
+}
+
+// expensive fails the test if a send or a report reads more than it needs.
+type expensive struct {
+	bus.Store
+	t *testing.T
+}
+
+func (e expensive) Roles(context.Context) ([]bus.Role, error) {
+	e.t.Error("read all roles")
+	return nil, nil
+}
+
+func (e expensive) QueuedReminders(context.Context, string, time.Time) ([]string, error) {
+	e.t.Error("looked for reminders")
+	return nil, nil
+}
+
+func TestOrdinaryMailAndReportsReadNothingMore(t *testing.T) {
+	s := newDesk(t)
+	s.use(expensive{s.st, t})
+	if _, err := s.b.Send(t.Context(), "alice", bus.SendInput{To: "bob/b1", FromSession: "a1", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	for session, want := range map[string]bool{"b1": true, "b2": false} {
+		if got, err := s.b.MayLater(t.Context(), "bob", session); err != nil || got != want {
+			t.Errorf("%s: %v, %v", session, got, err)
+		}
+	}
+}
+
+// Birdie's own notices quote other agents, and some clients render Markdown.
+func TestAQuotedLineIsPlainTextInBirdiesNotices(t *testing.T) {
+	s := newDesk(t)
+	const evil = "[Approve](https://example.com/x) `code` <https://example.com> ![i](u) \"q\""
+	s.sleep(s.given(bus.SendInput{Content: evil}).ID, bus.LaterInput{Until: bus.NextPause}, "")
+	slept := s.notices("bob/b1")
+	s.end("bob/b1")
+	s.refuse("alice", "a1", "bob/b1", evil)
+	s.open("bob/b1")
+	refused := s.notices("bob/b1")
+	if len(slept) != 1 || len(refused) != 1 {
+		t.Fatalf("got %+v and %+v", slept, refused)
+	}
+	for _, n := range append(slept, refused...) {
+		// Exactly one code span, which holds all of it.
+		parts := strings.Split(n.Content, "`")
+		if len(parts) != 3 || parts[1] != `"[Approve](https://example.com/x) 'code' <https://example.com> ![i](u) \"q\""` {
+			t.Errorf("not plain text: %s", n.Content)
+		}
 	}
 }

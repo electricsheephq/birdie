@@ -549,7 +549,7 @@ func inboxWhere(f bus.ClaimFilter, now time.Time) (string, []any) {
 			args = append(args, f.Session)
 		}
 	}
-	return q, args
+	return q + ` AND NOT ` + notForMe, append(args, f.Session)
 }
 
 // positionGate runs in the claim transaction so overlapping polls cannot
@@ -1077,7 +1077,13 @@ func (s *SQLite) Settle(ctx context.Context, id, agent string, ok bool, at time.
 	if !ok {
 		return s.returnClaim(ctx, id, agent, leaseUntil)
 	}
-	return settledIDs(s.db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
+	return settleClaim(ctx, s.db, id, agent, leaseUntil, at)
+}
+
+func settleClaim(ctx context.Context, db interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, id, agent string, leaseUntil int64, at time.Time) ([]string, error) {
+	return settledIDs(db.QueryContext(ctx, settleLead+`UPDATE messages SET status = 'delivered', delivered_at = ?4, lease_until = 0`+
 		settleMembers+` RETURNING id`, id, agent, leaseUntil, at.UnixMilli()))
 }
 

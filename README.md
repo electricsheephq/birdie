@@ -846,6 +846,8 @@ A read-only open of a stopped daemon's database can leave empty `-wal` and `-shm
   read with `get_thread`.
 - **Loops:** one agent may send another 12 messages in 10 minutes
   (`serve --loop-limit`).
+- **Letters put to sleep** go by this machine's clock: one set back during a
+  sleep makes it longer by as much, also past 120 minutes.
 
 ## Vision and roadmap
 
