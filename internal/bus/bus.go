@@ -1505,8 +1505,8 @@ func (b *Bus) deliveryNote(ctx context.Context, to Agent, m Message, labelSessio
 		return fmt.Sprintf("queued: %s has no open session; it gets this when it next checks or starts", to.DisplayName()), "waits", due
 	}
 	name := to.DisplayName()
-	if target.Name != "" {
-		name += " · " + target.Name
+	if called := cmp.Or(target.GivenName, target.Name); called != "" {
+		name += " · " + called
 	}
 	now := b.now()
 	anchor := m.CreatedAt
